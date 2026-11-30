@@ -1817,3 +1817,32 @@ fn a_pack_travels_between_two_dashboards_and_holds() {
         "{coverage}"
     );
 }
+
+#[test]
+fn the_mission_shows_its_reason_and_an_edit_keeps_it() {
+    let temp = tempfile::tempdir().expect("temp project");
+    init_git(temp.path());
+    draft_rulebook(temp.path());
+    let session = Session::open(start(temp.path(), true));
+    session.command(&json!({"workflow": "change", "accept": true}));
+
+    let reasoned = session.command(&json!({
+        "workflow": "change",
+        "kind": "mission",
+        "content": MISSION,
+        "rationale": "Intent nobody can read is intent nobody keeps."
+    }));
+    assert_eq!(reasoned["state"], "success", "{reasoned}");
+    let view = session.inspect()["data"]["current"].clone();
+    let mission = &view["mission"];
+    assert_eq!(
+        mission["rationale"],
+        "Intent nobody can read is intent nobody keeps."
+    );
+    assert_eq!(mission["edit"]["rationale"], mission["rationale"]);
+    assert_eq!(mission["lifecycle"], "changed", "a new reason is a draft");
+    assert_eq!(
+        view["pending"]["changes"][0]["fields"],
+        json!([{"field": "rationale", "before": null, "after": "Intent nobody can read is intent nobody keeps."}])
+    );
+}

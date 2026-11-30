@@ -226,6 +226,8 @@ struct RulebookFile {
 #[serde(deny_unknown_fields)]
 struct MissionFile {
     statement: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rationale: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -392,10 +394,20 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
     };
     let mission = Mission {
         statement: file.mission.statement,
+        rationale: file.mission.rationale,
     };
     if mission.statement.trim().is_empty() {
         return Err(RulebookError::Invalid(
             "mission.statement: required text is empty".into(),
+        ));
+    }
+    if mission
+        .rationale
+        .as_ref()
+        .is_some_and(|rationale| rationale.trim().is_empty())
+    {
+        return Err(RulebookError::Invalid(
+            "mission.rationale: required text is empty".into(),
         ));
     }
     let mut ids = BTreeSet::new();
@@ -518,6 +530,7 @@ fn to_json(book: &Rulebook) -> Result<Value, RulebookError> {
         schema: RULEBOOK_SCHEMA.into(),
         mission: MissionFile {
             statement: book.mission.statement.clone(),
+            rationale: book.mission.rationale.clone(),
         },
         principles,
         rules,
@@ -972,6 +985,19 @@ mod tests {
         let mut value = rulebook();
         value["mission"]["statement"] = json!(" ");
         assert_eq!(error(&value), "mission.statement: required text is empty");
+        let mut value = rulebook();
+        value["mission"]["rationale"] = json!(" ");
+        assert_eq!(error(&value), "mission.rationale: required text is empty");
+        value["mission"]["rationale"] = json!("Trust is the product.");
+        let book = read(&value).expect("a mission may carry its reason");
+        assert_eq!(
+            book.mission.rationale.as_deref(),
+            Some("Trust is the product.")
+        );
+        assert_eq!(
+            parse(&render(&book).expect("render"), Revision::Uncommitted).expect("round trip"),
+            book
+        );
     }
 
     #[test]

@@ -134,7 +134,7 @@ enum Command {
         /// Typed rule or principle details as a JSON object.
         #[arg(long, value_parser = parse_change_definition)]
         definition: Option<Box<ChangeDefinition>>,
-        /// The rule's or principle's rationale, why a record is retired, or
+        /// The mission's, rule's or principle's rationale, why a record is retired, or
         /// the body of the commit that accepts the drafted edits.
         #[arg(long)]
         rationale: Option<String>,

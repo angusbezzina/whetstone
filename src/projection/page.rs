@@ -100,6 +100,7 @@ pub struct Health {
 #[derive(Debug, Clone, Serialize)]
 pub struct MissionView {
     pub statement: String,
+    pub rationale: Option<String>,
     pub lifecycle: &'static str,
     pub edit: EditBase,
 }
@@ -659,16 +660,17 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
         .filter(|book| !book.mission.statement.trim().is_empty())
         .map(|book| MissionView {
             statement: book.mission.statement.clone(),
-            lifecycle: match input.head.map(|head| head.mission.statement.as_str()) {
-                Some(then) if then == book.mission.statement => "accepted",
-                Some(then) if !then.trim().is_empty() => "changed",
+            rationale: book.mission.rationale.clone(),
+            lifecycle: match input.head.map(|head| &head.mission) {
+                Some(then) if *then == book.mission => "accepted",
+                Some(then) if !then.statement.trim().is_empty() => "changed",
                 _ => "new",
             },
             edit: EditBase {
                 kind: "mission",
                 record_id: None,
                 content: book.mission.statement.clone(),
-                rationale: None,
+                rationale: book.mission.rationale.clone(),
                 definition: Value::Null,
             },
         });

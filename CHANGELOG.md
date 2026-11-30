@@ -9,6 +9,21 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Added
+
+- The mission can carry its reason: `wh change --kind mission --content …
+  --rationale …` writes an optional `rationale` beside the statement in
+  `whetstone/rulebook.json`, as a principle has one. An agent proposing a
+  new mission can now say why without accepting it. The dashboard shows the
+  reason under the mission and edits it in place, and keeps it when only
+  the statement is edited. A mission edit without `--rationale` carries no
+  reason. An earlier `wh` refuses a rulebook whose mission has a reason.
+
+### Fixed
+
+- `wh change --kind mission` no longer refuses `--rationale` with "More
+  owner input is required".
+
 ## [0.18.1] - 2026-11-11
 
 ### Fixed

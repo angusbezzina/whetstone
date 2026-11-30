@@ -25,8 +25,23 @@ function Mission() {
         value={mission.statement}
         pending={mission.lifecycle !== "accepted"}
         className="max-w-[44ch] text-[1.5rem] leading-[1.25] font-medium text-balance sm:text-[1.875rem] lg:text-[2.125rem]"
-        onSave={async (next) => (await run({ kind: "mission", content: next }, "The mission is drafted.")).ok}
+        onSave={async (next) => (await run({ kind: "mission", content: next, rationale: mission.rationale }, "The mission is drafted.")).ok}
       />
+      {editable || mission.rationale ? (
+        <InlineText
+          as="p"
+          editable={editable}
+          multiline
+          label="Why this mission"
+          value={mission.rationale ?? ""}
+          placeholder="Why this mission (optional)"
+          pending={mission.lifecycle !== "accepted"}
+          className="mt-3 max-w-[60ch] text-[1rem] leading-[1.5] text-ink-2"
+          onSave={async (next) =>
+            (await run({ kind: "mission", content: mission.statement, rationale: next || null }, "The mission's reason is drafted.")).ok
+          }
+        />
+      ) : null}
       <p className="mt-3 text-[0.9375rem] text-ink-2 italic">
         Every rule below exists to serve this.
         {editable ? <span className="not-italic text-ink-3"> Click the mission to change it.</span> : null}

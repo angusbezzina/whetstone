@@ -138,10 +138,15 @@ fn statement(entry: &Value) -> String {
 /// the mission first, then principles and rules by id.
 pub fn diff(before: Option<&Value>, after: &Value) -> Vec<EntryChange> {
     let mut changes = Vec::new();
+    // The mission as a whole: its statement and, when given, its reason.
     let mission = |book: Option<&Value>| {
-        book.and_then(|book| book["mission"]["statement"].as_str())
-            .map(str::to_string)
-            .filter(|text| !text.trim().is_empty())
+        book.map(|book| &book["mission"])
+            .filter(|mission| {
+                mission["statement"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty())
+            })
+            .cloned()
     };
     let (old_mission, new_mission) = (mission(before), mission(Some(after)));
     if old_mission != new_mission {
@@ -153,15 +158,10 @@ pub fn diff(before: Option<&Value>, after: &Value) -> Vec<EntryChange> {
             } else {
                 "changed"
             },
-            title: new_mission.clone().unwrap_or_default(),
-            fields: if old_mission.is_some() {
-                vec![FieldChange {
-                    field: "statement".into(),
-                    before: old_mission,
-                    after: new_mission,
-                }]
-            } else {
-                Vec::new()
+            title: new_mission.as_ref().map(statement).unwrap_or_default(),
+            fields: match (&old_mission, &new_mission) {
+                (Some(then), Some(now)) => fields(then, now),
+                _ => Vec::new(),
             },
             reason: None,
         });

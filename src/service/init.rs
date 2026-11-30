@@ -193,6 +193,7 @@ fn agree(
     let mut after = book.unwrap_or_else(|| Rulebook {
         mission: Mission {
             statement: String::new(),
+            rationale: None,
         },
         principles: Vec::new(),
         rules: Vec::new(),

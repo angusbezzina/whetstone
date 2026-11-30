@@ -141,7 +141,7 @@ export type Page = {
   };
   pending: { count: number; summary: string; changes: EntryChange[]; message: { subject: string; body: string } } | null;
   health: { items: HealthItem[]; healthy: string | null };
-  mission: { statement: string; lifecycle: string; edit: EditBase } | null;
+  mission: { statement: string; rationale: string | null; lifecycle: string; edit: EditBase } | null;
   principles: Principle[];
   principle_coverage: Coverage;
   groups: RuleGroup[];

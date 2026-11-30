@@ -116,6 +116,9 @@ pub struct EvidenceRef {
 #[serde(deny_unknown_fields)]
 pub struct Mission {
     pub statement: String,
+    /// Why the project holds this mission, when the owner said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
 }
 
 /// Where a principle comes from: a pstack principle pinned to the pstack

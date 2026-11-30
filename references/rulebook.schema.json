@@ -24,6 +24,9 @@
       "properties": {
         "statement": {
           "$ref": "#/$defs/nonempty"
+        },
+        "rationale": {
+          "$ref": "#/$defs/nonempty"
         }
       }
     },

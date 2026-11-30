@@ -120,7 +120,7 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
     });
     let book = json!({
         "schema": RULEBOOK_SCHEMA,
-        "mission": {"statement": "Ship code people can trust."},
+        "mission": {"statement": "Ship code people can trust.", "rationale": "Trust is the product."},
         "principles": [full_principle],
         "rules": [full_rule],
         "retired": [{"id": "rule.retired", "reason": "Superseded by rule.full."}],

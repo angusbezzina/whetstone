@@ -337,6 +337,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         (None, ChangeKind::Mission) => Rulebook {
             mission: Mission {
                 statement: String::new(),
+                rationale: None,
             },
             principles: Vec::new(),
             rules: Vec::new(),
@@ -353,13 +354,19 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
     };
     let id = match kind {
         ChangeKind::Mission => {
-            if request.rationale.is_some() {
-                return ask(
-                    request_id,
-                    "The mission has no rationale in the rulebook; give the reason when you accept: wh change --accept --rationale <why>.",
-                );
-            }
-            after.mission.statement = content;
+            // The edit replaces the mission whole, as it does a principle:
+            // a statement given without a reason carries none.
+            let rationale = match request.rationale.as_deref().map(str::trim) {
+                None | Some("") => None,
+                Some(_) => match bounded_input(request.rationale.clone(), "rationale", 4_000) {
+                    Ok(rationale) => Some(rationale),
+                    Err(question) => return ask(request_id, question),
+                },
+            };
+            after.mission = Mission {
+                statement: content,
+                rationale,
+            };
             "mission".to_string()
         }
         ChangeKind::Principle | ChangeKind::Rule => {
@@ -832,7 +839,7 @@ pub(super) fn changes(before: Option<&Rulebook>, after: &Rulebook) -> Vec<(Strin
         lines.extend(changes(Some(&empty), after));
         return lines;
     };
-    if before.mission.statement != after.mission.statement {
+    if before.mission != after.mission {
         lines.push(("change the mission".into(), String::new()));
     }
     let ids = |book: &Rulebook| {

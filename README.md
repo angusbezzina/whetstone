@@ -127,6 +127,8 @@ wh change --kind rule --record-id rule.no-dbg \
   --rationale "Debug output is unfinished work." \
   --definition '{"type":"rule","strength":"must","enforcer":{"kind":"ast","language":"rust","query":"((macro_invocation macro: (identifier) @name) @match (#eq? @name \"dbg\"))"},"paths":["src/**"]}'
 wh change --retire rule.no-dbg --rationale "Clippy's dbg_macro lint covers it."
+wh change --kind mission --content "What this project exists to do." \
+  --rationale "Why it exists."   # the reason is kept beside the mission
 wh change --accept --rationale "Why these edits."   # commit whetstone/rulebook.json
 wh change --withdraw        # restore the file's last commit
 ```
@@ -332,7 +334,7 @@ From the top, the page shows:
   installed (with the command that fixes it), an unreadable rulebook, rules
   that read nothing, source files no rule reads, and principles no rule
   serves or rules that serve none;
-- the mission and the principles. Each principle lists the rules that serve
+- the mission, with its reason when it has one, and the principles. Each principle lists the rules that serve
   it, as links that open them. A principle no rule serves is marked, says
   what kind of rule could serve it, and offers to write one: Add rule opens
   with Serves and the enforcer already set;
