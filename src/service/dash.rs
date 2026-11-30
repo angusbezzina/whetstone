@@ -60,30 +60,9 @@ pub(super) fn dash(request: DashRequest) -> ServiceResponse {
         Err(RulebookError::Missing) => Ok(None),
         Err(error) => Err(error),
     };
-    let history = match &log {
-        Ok(log) => history(root, log),
-        Err(_) => Vec::new(),
-    };
     let current = match &book {
         Ok(book) => {
-            let head = committed(root).and_then(Result::ok);
-            let message = match book {
-                Some(book) if book.revision == Revision::Uncommitted => {
-                    let edits = changes(head.as_ref(), book);
-                    (!edits.is_empty()).then(|| message(&edits, None))
-                }
-                _ => None,
-            };
-            let book_json = std::fs::read_to_string(root.join(RULEBOOK_PATH))
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-            let head_json = match &log {
-                Ok(log) if !log.is_empty() => rulebook_texts(root, &["HEAD"])
-                    .ok()
-                    .and_then(|texts| texts.into_iter().next().flatten())
-                    .and_then(|text| serde_json::from_str::<Value>(&text).ok()),
-                _ => None,
-            };
+            let view = current(&layout, book.as_ref(), &log);
             if !book
                 .as_ref()
                 .is_some_and(|book| !book.mission.statement.trim().is_empty())
@@ -97,33 +76,7 @@ pub(super) fn dash(request: DashRequest) -> ServiceResponse {
                     .blocking_questions
                     .push("What should the project's rules be?".into());
             }
-            let coverage = book
-                .as_ref()
-                .map(|book| crate::coverage::coverage(root, book));
-            let view = page::page_view(
-                book.as_ref(),
-                page::PageInput {
-                    project_label: project_label(root),
-                    branch: branch(root),
-                    head: head.as_ref(),
-                    head_json: head_json.as_ref(),
-                    book_json: book_json.as_ref(),
-                    message,
-                    hooks: crate::wire::git_hooks(root),
-                    ci_wired: crate::wire::ci_wired(root),
-                    coverage: coverage.clone(),
-                    starters: crate::starter::starters(root),
-                    catalogue: crate::catalogue::catalogue(root),
-                    history,
-                },
-            );
-            let mut value = serde_json::to_value(&view).unwrap_or(Value::Null);
-            // The full coverage stays in the envelope for agents; the page
-            // shows only its problems, in the health strip.
-            if let (Some(coverage), Some(object)) = (coverage, value.as_object_mut()) {
-                object.insert("coverage".into(), coverage);
-            }
-            Some(value)
+            Some(view)
         }
         Err(error) => {
             response.state = ServiceState::Unknown;
@@ -278,4 +231,81 @@ fn changelog(
         })
         .collect();
     (entries, matching.len() > page_size)
+}
+
+/// Every rule's proof, read without running a command.
+pub(super) fn proofs(
+    layout: &ProjectLayout,
+    book: Option<&rulebook::Rulebook>,
+) -> std::collections::BTreeMap<String, crate::proof::FixtureReport> {
+    book.map(|book| {
+        book.rules
+            .iter()
+            .map(|entry| {
+                (
+                    entry.id.as_str().to_string(),
+                    crate::proof::read(layout, &entry.id, &entry.rule, entry.digest.as_str()),
+                )
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The rulebook as the page and the terminal map show it (`data.current`):
+/// one projection, read without running a rule's command.
+pub(crate) fn current(
+    layout: &ProjectLayout,
+    book: Option<&rulebook::Rulebook>,
+    log: &Result<Vec<RulebookCommit>, String>,
+) -> Value {
+    let root = layout.project_root();
+    let history = match log {
+        Ok(log) => history(root, log),
+        Err(_) => Vec::new(),
+    };
+    let head = committed(root).and_then(Result::ok);
+    let message = match book {
+        Some(book) if book.revision == Revision::Uncommitted => {
+            let edits = changes(head.as_ref(), book);
+            (!edits.is_empty()).then(|| message(&edits, None))
+        }
+        _ => None,
+    };
+    let book_json = std::fs::read_to_string(root.join(RULEBOOK_PATH))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let head_json = match log {
+        Ok(log) if !log.is_empty() => rulebook_texts(root, &["HEAD"])
+            .ok()
+            .and_then(|texts| texts.into_iter().next().flatten())
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok()),
+        _ => None,
+    };
+    let coverage = book.map(|book| crate::coverage::coverage(root, book));
+    let view = page::page_view(
+        book,
+        page::PageInput {
+            project_label: project_label(root),
+            branch: branch(root),
+            head: head.as_ref(),
+            head_json: head_json.as_ref(),
+            book_json: book_json.as_ref(),
+            message,
+            hooks: crate::wire::git_hooks(root),
+            ci_wired: crate::wire::ci_wired(root),
+            coverage: coverage.clone(),
+            starters: crate::starter::starters(root),
+            catalogue: crate::catalogue::catalogue(root),
+            history,
+            proofs: proofs(layout, book),
+        },
+    );
+    let mut value = serde_json::to_value(&view).unwrap_or(Value::Null);
+    // The full coverage stays in the envelope for agents; the page shows
+    // only its problems, in the health strip.
+    if let (Some(coverage), Some(object)) = (coverage, value.as_object_mut()) {
+        object.insert("coverage".into(), coverage);
+    }
+    value
 }

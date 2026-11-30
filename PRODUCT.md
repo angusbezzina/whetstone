@@ -49,9 +49,11 @@ know:
 - which drafts are waiting to be accepted;
 - what changed in the rulebook, when and by whom.
 
-Coding agents read the same file through `--json`; the dashboard is the
-human view of the same rulebook. The dashboard is not a task
-tracker, a fleet console or a CI replacement.
+The terminal is the primary surface ([CLI first](planning/direction.md#cli-first)):
+every fact on the page is a field of the envelope `wh` prints, and every
+action on it is a `wh change` request. Coding agents read the same file
+through `--json`; the dashboard is the person's view of the same envelope.
+The dashboard is not a task tracker, a fleet console or a CI replacement.
 
 ## Surfaces
 
@@ -69,32 +71,42 @@ repository is where rules arrive.
    (`require_served`) is on.
 2. **Pending changes** (only when the working tree's rulebook differs from
    its last commit): the count, a field-level before and after per entry,
-   the commit message accepting would use, Accept (commits the file and only
-   it) and Withdraw (restores it).
-3. **Health** (one line per problem): gates not installed with the fix
-   command, the file unreadable, rules that read nothing, source files no
-   rule reads, principles no rule serves and rules that serve none; one healthy line when nothing is wrong, and nothing at all
-   before there is a rulebook.
+   the principle links the drafts add, remove or re-aim and the gaps they
+   open, the commit message accepting would use, Accept (commits the file
+   and only it) and Withdraw (restores it), each beside its `wh` command.
+3. **Health** (one line per problem): gates not installed, the file
+   unreadable, rules that read nothing, source files no rule reads,
+   principles no rule serves and rules that serve none, and must rules their
+   examples do not prove; each with the exact command that fixes it and
+   links to the records it names. One healthy line when nothing is wrong,
+   and nothing at all before there is a rulebook.
 4. **The rulebook**: the mission as a sentence, then the principles. While
    the rulebook holds none, one button adopts the starting set the packs
-   offer. Each principle lists the rules that serve it, as links that open
-   the rule's row. A principle no rule serves carries the attention mark,
+   offer. Each principle shows its reason and lists the rules that serve it,
+   as links that open the rule's row, each with its proof and what the link
+   checks (how, and where). Strict mode is a switch here. A principle no rule serves carries the attention mark,
    says what kind of rule could serve it, and has a button that opens Add
    rule with Serves and the enforcer set from its pack's hint. Then come the rules, grouped as Hard rules (must) and Soft rules
-   (should) and sorted by id. A row says the rule, how it is checked, where
-   it runs and what happens when it breaks. Opened, a row shows the
-   rationale, the exact command, the paths, the examples, the principle the
+   (should) and sorted by id. A row says the rule, its proof, how it is
+   checked, where it runs and what happens when it breaks. Opened, a row
+   shows the rationale, the exact command, the paths and exclusions, the
+   mode and batching, the examples with what each expects and what the
+   enforcer said, the terminal commands for the row, the principle the
    rule serves (Serves, a picker of the rulebook's principles), the source,
    the sweep fields and the rule's own history. Every value is edited where
    it stands, and each edit writes a draft. Retired rules sit at the end.
    Principles, both groups of rules, Retired and the Changelog each fold to
    one line as they grow. A rule that serves no principle is marked in its
    collapsed row.
-5. **Add rule**, with three tabs:
+5. **Add rule**, with four tabs:
    - Suggested: the starters detected for the repository, and principles
      from the loaded packs (suggestions only: principles are not enforced,
      and a rule can serve one);
-   - Write one: a blank rule form with the same Serves picker;
+   - Write one: a blank rule form with the same Serves picker, a flag and a
+     pass example, and Run the examples, which shows each example's outcome
+     and the command that writes the rule;
+   - From a template: a template's parameters, its rule previewed and
+     proven, then drafted as a soft rule;
    - From your guidelines: pasted guidance compiled into probed drafts.
 6. **Changelog**: every commit that touched the rulebook, newest first,
    with a summary computed by diffing successive versions and the
@@ -142,6 +154,12 @@ repository is where rules arrive.
 - The page's HTML, CSS and JavaScript stay under 600 KiB and its fonts
   under 200 KiB, all served by `wh` itself.
 - CLI and dashboard read the same typed projections; the UI invents no state.
+- The dashboard never computes state, holds logic of its own, or offers an
+  action without a `wh` command behind it; it shows that command, as the
+  envelope gives it, beside the action.
+- Proof is `wh`'s: only `proven` reads as good, and `failing`,
+  `no_evidence`, `unknown` and `not_run` each read differently and never
+  as a pass.
 - The five public commands (`wh init`, `dash`, `change`, `check`, `explain`) support the
   UI and may be progressively disclosed; they are not the human information
   architecture.

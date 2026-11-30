@@ -15,10 +15,12 @@ pub mod layout;
 mod output;
 pub mod probe;
 pub mod projection;
+pub mod proof;
 pub mod rulebook;
 pub mod scripts;
 pub mod service;
 pub mod starter;
+pub mod templates;
 pub mod wire;
 
 pub fn run() -> i32 {

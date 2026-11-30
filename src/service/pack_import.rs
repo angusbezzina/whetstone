@@ -882,7 +882,7 @@ pub(super) fn import(
         response.state = ServiceState::NeedsDecision;
         ask_consent(&mut response, waiting);
     }
-    response.data = data(true, &to_commit);
+    super::change::set_data(&mut response, data(true, &to_commit));
     response.data["probes"] = probes_json(&probed);
     response
 }

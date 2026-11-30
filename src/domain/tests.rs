@@ -12,6 +12,7 @@ fn rule(enforcer: Enforcer) -> Rule {
             expected: ExampleVerdict::Flag,
             reason: "A literal colour".into(),
             path: Some("src/app.css".into()),
+            fixture: None,
         }],
         source: RuleSource::owner(),
         paths: vec!["src/**".into()],

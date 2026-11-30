@@ -6,12 +6,13 @@ import { Command, Prose } from "./marks";
 /** A strip that needs attention, one line per problem: the gates, the CI check, the file, coverage. A
  * single line says so when nothing is wrong. */
 export function Health() {
-  const { data } = useDash();
+  const { data, focusRule } = useDash();
+  const ruleIds = new Set((data?.current?.groups ?? []).flatMap((group) => group.rules.map((rule) => rule.id)));
   const rulebook = data?.rulebook;
   const health = data?.current?.health;
   const items = [...(health?.items ?? [])];
   if (rulebook?.state === "invalid") {
-    items.unshift({ kind: "rulebook", tone: "fail", text: rulebook.detail ?? "The rulebook file cannot be read.", fix: null, detail: [] });
+    items.unshift({ kind: "rulebook", tone: "fail", text: rulebook.detail ?? "The rulebook file cannot be read.", fix: null, detail: [], records: [] });
   }
   if (!items.length && !health?.healthy) return null;
   return (
@@ -46,6 +47,17 @@ export function Health() {
                   <span className="min-w-0 flex-1 basis-48">
                     <Prose text={item.text} />
                   </span>
+                  {item.records.filter((id) => ruleIds.has(id)).slice(0, 3).map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => focusRule(id)}
+                      className="cursor-pointer font-mono text-[0.75rem] underline underline-offset-4"
+                      aria-label={`Open ${id}`}
+                    >
+                      {id}
+                    </button>
+                  ))}
                   {item.fix ? <Command text={item.fix} /> : null}
                   {item.detail.length ? (
                     <CollapsibleTrigger className="group label inline-flex cursor-pointer items-center gap-1 underline-offset-4 hover:underline">

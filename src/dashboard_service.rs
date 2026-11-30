@@ -7,8 +7,8 @@ use serde::Deserialize;
 
 use crate::dashboard::{BackendResponse, DashboardBackend};
 use crate::service::{
-    ChangeDefinition, ChangeKind, ChangeRequest, CommandService, DashRequest, ServiceRequest,
-    ServiceResponse,
+    ChangeDefinition, ChangeKind, ChangeRequest, CommandService, DashRequest, RuleFields,
+    ServiceRequest, ServiceResponse,
 };
 
 /// Keeps the dashboard's project authority fixed at process startup.
@@ -264,6 +264,14 @@ enum DashboardCommand {
         content: Option<String>,
         #[serde(default)]
         definition: Option<Box<ChangeDefinition>>,
+        /// A rule's fields one by one, as `wh change`'s rule flags give them.
+        #[serde(default)]
+        rule: Option<Box<RuleFields>>,
+        /// Draft from a template (`wh change --template`), with its params.
+        #[serde(default)]
+        template: Option<String>,
+        #[serde(default)]
+        params: Vec<String>,
         #[serde(default)]
         rationale: Option<String>,
         #[serde(default)]
@@ -283,6 +291,12 @@ enum DashboardCommand {
         /// Draft a rule from a flag: `<rule id>@<location>` or a fingerprint.
         #[serde(default)]
         from_finding: Option<String>,
+        /// The principle the rule serves (`wh change --serves`).
+        #[serde(default)]
+        serves: Option<String>,
+        /// Draft strict mode on or off (`wh change --require-served`).
+        #[serde(default)]
+        require_served: Option<bool>,
     },
 }
 
@@ -299,6 +313,9 @@ impl DashboardCommand {
             record_id,
             content,
             definition,
+            rule,
+            template,
+            params,
             rationale,
             preview,
             accept,
@@ -307,6 +324,8 @@ impl DashboardCommand {
             allow_unvalidated,
             from_text,
             from_finding,
+            serves,
+            require_served,
         } = self;
         ServiceRequest::Change(ChangeRequest {
             project_dir,
@@ -315,6 +334,9 @@ impl DashboardCommand {
             record_id,
             content,
             definition,
+            rule,
+            template,
+            params,
             rationale,
             preview,
             accept,
@@ -322,20 +344,113 @@ impl DashboardCommand {
             retire,
             actor,
             allow_unvalidated,
-            serves: None,
+            serves,
             from_text,
-            from_file: None,
             from_finding,
-            findings: None,
-            export_pack: None,
-            include_paths: false,
-            principles: false,
-            import_pack: None,
-            require_served: None,
+            require_served,
+            // Everything else is in CLI_ONLY, with the reason.
             ..ChangeRequest::default()
         })
     }
 }
+
+/// The `ChangeRequest` fields a page's `POST /api/command` body sets, by the
+/// same names `wh change` takes as flags.
+pub const FORWARDED: &[&str] = &[
+    "request_id",
+    "kind",
+    "record_id",
+    "content",
+    "definition",
+    "rule",
+    "template",
+    "params",
+    "rationale",
+    "preview",
+    "accept",
+    "withdraw",
+    "retire",
+    "allow_unvalidated",
+    "serves",
+    "from_text",
+    "from_finding",
+    "require_served",
+];
+
+/// The `ChangeRequest` fields the page does not send in `POST /api/command`,
+/// each with the reason. A new field goes in `FORWARDED` or here; the parity
+/// test fails until it does.
+pub const CLI_ONLY: &[(&str, &str)] = &[
+    (
+        "project_dir",
+        "fixed when the dashboard starts; a body never names a project",
+    ),
+    (
+        "actor",
+        "set by the backend from who opened the dashboard; a body cannot claim it",
+    ),
+    (
+        "agent_reason",
+        "the command line's reason for taking the caller for an agent",
+    ),
+    (
+        "from_file",
+        "a file on disk; the page pastes its text as from_text",
+    ),
+    (
+        "from_diff",
+        "reads a commit, a range or a patch file; the page has no history picker",
+    ),
+    (
+        "findings",
+        "a findings file on disk; the page names a finding by fingerprint",
+    ),
+    (
+        "export_pack",
+        "a path to write; the page downloads through POST /api/pack/export",
+    ),
+    (
+        "include_paths",
+        "with export_pack; the page sends it to POST /api/pack/export",
+    ),
+    (
+        "principles",
+        "a principle pack is written to disk; Share and import are frozen",
+    ),
+    (
+        "import_pack",
+        "a path or URL; the page uploads the text through POST /api/pack/import",
+    ),
+    (
+        "import_text",
+        "sent by POST /api/pack/import, not by POST /api/command",
+    ),
+    (
+        "only",
+        "with a pack; sent by POST /api/pack/export and /api/pack/import",
+    ),
+    (
+        "keep_paths",
+        "with export_pack; sent by POST /api/pack/export",
+    ),
+    (
+        "with_files",
+        "with export_pack; sent by POST /api/pack/export",
+    ),
+    (
+        "pack_name",
+        "with export_pack; sent by POST /api/pack/export",
+    ),
+    (
+        "pack_version",
+        "with export_pack; sent by POST /api/pack/export",
+    ),
+    ("map_paths", "with an import; sent by POST /api/pack/import"),
+    (
+        "allow_commands",
+        "with an import; sent by POST /api/pack/import",
+    ),
+];
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -377,6 +492,145 @@ fn invalid_request(summary: String) -> BackendResponse {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// Every field of `ChangeRequest`, by name. The pattern has no `..`, so
+    /// adding a field to `ChangeRequest` stops this compiling until it is
+    /// listed here, and the test below then asks where it goes.
+    macro_rules! every_change_field {
+        ($($field:ident),* $(,)?) => {{
+            let ChangeRequest { $($field: _),* } = ChangeRequest::default();
+            [$(stringify!($field)),*]
+        }};
+    }
+
+    fn change_request_fields() -> Vec<&'static str> {
+        every_change_field!(
+            project_dir,
+            request_id,
+            kind,
+            record_id,
+            content,
+            definition,
+            rule,
+            template,
+            params,
+            rationale,
+            preview,
+            accept,
+            withdraw,
+            retire,
+            actor,
+            agent_reason,
+            allow_unvalidated,
+            serves,
+            from_text,
+            from_file,
+            from_finding,
+            from_diff,
+            findings,
+            export_pack,
+            include_paths,
+            principles,
+            import_pack,
+            import_text,
+            only,
+            keep_paths,
+            with_files,
+            pack_name,
+            pack_version,
+            map_paths,
+            allow_commands,
+            require_served,
+        )
+        .to_vec()
+    }
+
+    #[test]
+    fn every_change_field_is_forwarded_by_the_page_or_listed_as_cli_only() {
+        let cli_only = CLI_ONLY.iter().map(|(field, _)| *field).collect::<Vec<_>>();
+        for field in change_request_fields() {
+            let forwarded = FORWARDED.contains(&field);
+            let listed = cli_only.contains(&field);
+            assert!(
+                forwarded ^ listed,
+                "ChangeRequest.{field} must be in exactly one of FORWARDED and CLI_ONLY"
+            );
+        }
+        for field in FORWARDED.iter().chain(&cli_only) {
+            assert!(
+                change_request_fields().contains(field),
+                "{field} is listed but ChangeRequest has no such field"
+            );
+        }
+        assert!(CLI_ONLY.iter().all(|(_, reason)| !reason.is_empty()));
+    }
+
+    #[test]
+    fn every_forwarded_field_reaches_the_change_request() {
+        let body = serde_json::json!({
+            "workflow": "change",
+            "request_id": "parity",
+            "kind": "rule",
+            "record_id": "rule.parity",
+            "content": "Parity.",
+            "definition": {"type": "rule", "strength": "should", "enforcer": {"kind": "test", "command": "true"}},
+            "rule": {"strength": "must", "paths": ["src/**"]},
+            "template": "naming",
+            "params": ["kind=function"],
+            "rationale": "Why.",
+            "preview": true,
+            "accept": true,
+            "withdraw": true,
+            "retire": "rule.parity",
+            "allow_unvalidated": true,
+            "serves": "principle.parity",
+            "from_text": "Code must be formatted.",
+            "from_finding": "rule.parity@src/lib.rs",
+            "require_served": true,
+        });
+        let sent = body
+            .as_object()
+            .expect("object")
+            .keys()
+            .filter(|key| *key != "workflow")
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        let expected = FORWARDED
+            .iter()
+            .map(|field| field.to_string())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(sent, expected, "the body sets every forwarded field");
+        let command: DashboardCommand = serde_json::from_value(body).expect("a valid body");
+        let ServiceRequest::Change(request) =
+            command.into_service_request(PathBuf::from("."), crate::domain::ActorKind::Person)
+        else {
+            panic!("the page writes only through wh change");
+        };
+        let debug = format!("{request:?}");
+        for (field, shown) in [
+            ("request_id", "request_id: Some(\"parity\")"),
+            ("kind", "kind: Some(Rule)"),
+            ("record_id", "record_id: Some(\"rule.parity\")"),
+            ("content", "content: Some(\"Parity.\")"),
+            ("definition", "definition: Some("),
+            ("rule", "rule: Some("),
+            ("template", "template: Some(\"naming\")"),
+            ("params", "params: [\"kind=function\"]"),
+            ("rationale", "rationale: Some(\"Why.\")"),
+            ("preview", "preview: true"),
+            ("accept", "accept: true"),
+            ("withdraw", "withdraw: true"),
+            ("retire", "retire: Some(\"rule.parity\")"),
+            ("allow_unvalidated", "allow_unvalidated: true"),
+            ("serves", "serves: Some(\"principle.parity\")"),
+            ("from_text", "from_text: Some("),
+            ("from_finding", "from_finding: Some("),
+            ("require_served", "require_served: Some(true)"),
+        ] {
+            assert!(FORWARDED.contains(&field));
+            assert!(debug.contains(shown), "{field} was dropped: {debug}");
+        }
+    }
 
     fn observed_backend() -> (CommandDashboardBackend, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));

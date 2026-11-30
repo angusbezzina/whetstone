@@ -124,6 +124,7 @@ pub(crate) fn examples(rule: &Rule) -> Vec<Value> {
                 "expected": example.expected,
                 "reason": example.reason,
                 "path": example.path,
+                "fixture": example.fixture,
             })
         })
         .collect()

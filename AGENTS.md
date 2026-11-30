@@ -80,14 +80,17 @@ reasons:
 - **The gates are wider than the wired hook.** They run clippy, the tests
   and the build. `.githooks/pre-push` runs all three gates below.
   `scripts/self-check.sh` is the third gate: it runs `wh check --ci` against
-  Whetstone's own `whetstone/rulebook.json`.
+  Whetstone's own `whetstone/rulebook.json`, then `wh check --fixtures`,
+  and fails unless every must rule is proven by its examples.
 - **This file is the agent contract here.** A wired contract block would
   repeat less than this file says.
 - **There is no pre-commit hook.** Pre-push and CI are the gates.
 
-The rulebook holds a mission and three must rules. It holds no principles,
-so its rules name none they serve. Changing any of this is the owner's
-decision. Record it here when it changes.
+The rulebook holds a mission, three pstack principles and three must
+rules, each serving one of them. Each must rule carries a flag and a pass
+example: the AST rule's are source text, and the rustfmt and clippy rules'
+are small crates under `whetstone/fixtures/`. Changing any of this is the
+owner's decision. Record it here when it changes.
 
 ## Product invariants
 
@@ -98,6 +101,12 @@ in every change. Three more that the code keeps:
   typed projections in `src/projection/`, and the page invents no state.
 - A rule changes only by an edit to the file that a person commits.
 - A check's evidence goes under `.git/whetstone/` and is never a record.
+- CLI first: every capability is a `wh` request or an envelope field, and
+  the dashboard holds no logic of its own. The parity tests (in
+  `src/dashboard_service.rs` for the fields of a change, and
+  `every_page_route_is_a_cli_request_with_the_same_answer` in
+  `tests/dashboard_http.rs` for the routes) fail when either has no command
+  behind it.
 
 ## High confidence or silence
 

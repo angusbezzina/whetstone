@@ -13,10 +13,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::{ActorKind, Enforcer, RuleExample, RuleSource, Strength, SweepClass};
-use crate::layout::LayoutError;
+use crate::layout::{LayoutError, ProjectLayout};
 
 mod change;
 pub(crate) mod check;
+mod command_line;
 mod compile;
 mod dash;
 mod explain;
@@ -29,6 +30,7 @@ mod packs;
 mod snapshot;
 mod trail;
 
+pub use command_line::{change_command, quote};
 pub use explain::ExplainRequest;
 pub use pack_export::{pack_plan, pack_text, PackChoice};
 pub use packs::RulePack;
@@ -95,7 +97,9 @@ pub const RESPONSE_SCHEMA: &str = "whetstone.command-response.v1";
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum ServiceRequest {
-    Orientation,
+    /// Bare `wh`: the rulebook map in a repository that has one, and the
+    /// commands otherwise. Read-only.
+    Orientation(PathBuf),
     Init(InitRequest),
     Dash(DashRequest),
     Change(ChangeRequest),
@@ -168,6 +172,51 @@ pub enum ChangeKind {
     Rule,
 }
 
+/// A rule's fields given one by one (`wh change --strength ... --ast ...`,
+/// or the page's rule form): a new rule needs a strength and an enforcer;
+/// an edit to an existing rule changes only the fields given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuleFields {
+    pub strength: Option<Strength>,
+    pub enforcer: Option<Enforcer>,
+    pub paths: Option<Vec<String>>,
+    /// The paths the rule never applies to; an empty list excludes nothing.
+    pub exclude: Option<Vec<String>>,
+    pub mode: Option<crate::domain::RuleMode>,
+    pub batch: Option<BatchField>,
+    pub sweep: Option<SweepClass>,
+    pub sweep_priority: Option<u8>,
+    pub sweep_unsure: Option<Vec<crate::domain::SweepUnsure>>,
+    /// The rule's examples, replacing the ones it has.
+    pub examples: Option<Vec<RuleExample>>,
+}
+
+impl RuleFields {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// How a sweep groups a rule's flags, or `none` for one finding per flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BatchField {
+    ByFile,
+    ByCrate,
+    None,
+}
+
+impl BatchField {
+    pub fn batch(self) -> Option<crate::domain::Batch> {
+        match self {
+            Self::ByFile => Some(crate::domain::Batch::ByFile),
+            Self::ByCrate => Some(crate::domain::Batch::ByCrate),
+            Self::None => None,
+        }
+    }
+}
+
 /// Always stored boxed (`Option<Box<ChangeDefinition>>`), so the rule
 /// variant's size never inflates the requests that carry it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +272,16 @@ pub struct ChangeRequest {
     pub record_id: Option<String>,
     pub content: Option<String>,
     pub definition: Option<Box<ChangeDefinition>>,
+    /// A rule's fields one by one; with `definition`, they must agree.
+    pub rule: Option<Box<RuleFields>>,
+    /// Seed a rule's examples from a reviewer's correction: a commit, a
+    /// range (`a..b`) or a patch file; each hunk's before is a flag example
+    /// and its after a pass example.
+    pub from_diff: Option<String>,
+    /// Draft a rule from a template (`list` lists them), with `params`.
+    pub template: Option<String>,
+    /// With `template`: its parameters as `name=value`.
+    pub params: Vec<String>,
     /// The rule's or principle's rationale, the reason for a retirement, or
     /// the body of the commit that accepts the drafted edits.
     pub rationale: Option<String>,
@@ -321,6 +380,9 @@ pub struct CheckRequest {
     /// so it refuses unless that commit is checked out with no uncommitted
     /// tracked changes; changed paths then come from commits only.
     pub pushed: Option<String>,
+    /// Run the selected rules' fixtures (their examples) instead of the
+    /// tree.
+    pub fixtures: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,6 +399,20 @@ pub enum ServiceState {
 }
 
 impl ServiceState {
+    /// The envelope's own word for the state.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Violated => "violated",
+            Self::Unknown => "unknown",
+            Self::Unavailable => "unavailable",
+            Self::NeedsDecision => "needs_decision",
+            Self::NeedsInput => "needs_input",
+            Self::Stale => "stale",
+            Self::Conflict => "conflict",
+        }
+    }
+
     pub fn exit_code(self) -> i32 {
         match self {
             Self::Success => 0,
@@ -436,7 +512,7 @@ pub struct CommandService;
 impl CommandService {
     pub fn execute(&self, request: ServiceRequest) -> ServiceResponse {
         match request {
-            ServiceRequest::Orientation => orientation(),
+            ServiceRequest::Orientation(project_dir) => orientation(&project_dir),
             ServiceRequest::Init(request) => init::init(request),
             ServiceRequest::Dash(request) => dash::dash(request),
             ServiceRequest::Change(request) => change::change(request),
@@ -447,7 +523,10 @@ impl CommandService {
 }
 
 /// Bare `wh`: honest, read-only orientation.
-fn orientation() -> ServiceResponse {
+fn orientation(project_dir: &std::path::Path) -> ServiceResponse {
+    if let Some(map) = rulebook_map(project_dir) {
+        return map;
+    }
     let mut response = ServiceResponse::new(
         "orientation".into(),
         "orientation",
@@ -468,6 +547,39 @@ fn orientation() -> ServiceResponse {
         "read_only": true,
     });
     response
+}
+
+/// Bare `wh` in a repository with a rulebook: the map, from the same
+/// projection `wh dash --json` reads (`data.current`).
+fn rulebook_map(project_dir: &std::path::Path) -> Option<ServiceResponse> {
+    let layout = ProjectLayout::resolve(project_dir).ok()?;
+    let book = crate::rulebook::load(layout.project_root()).ok()?;
+    let log = rulebook_log(layout.project_root());
+    let current = dash::current(&layout, Some(&book), &log);
+    let header = &current["header"];
+    let mut response = ServiceResponse::new(
+        "orientation".into(),
+        "orientation",
+        ServiceState::Success,
+        format!(
+            "The rulebook: {}",
+            header["summary"].as_str().unwrap_or_default()
+        ),
+    );
+    response.permitted_actions = vec![
+        "wh explain <id> (or mission)".into(),
+        "wh change".into(),
+        "wh check".into(),
+        "wh check --fixtures".into(),
+        "wh dash".into(),
+    ];
+    response.data = json!({
+        "workflows": ["init", "dash", "change", "check", "explain"],
+        "rulebook": crate::rulebook::RULEBOOK_PATH,
+        "current": current,
+        "read_only": true,
+    });
+    Some(response)
 }
 
 /// Current UTC time in RFC 3339 form, second precision.

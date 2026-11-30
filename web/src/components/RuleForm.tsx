@@ -1,11 +1,21 @@
 import { useId, useState } from "react";
-import { slug, type Enforcer, type RuleDefinition } from "@/api";
+import { slug, type Enforcer, type Example, type FixtureReport, type RuleDefinition } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useDash } from "@/state";
+import { Command, Proof } from "./marks";
+
+/** One flag and one pass slot at least, so a rule is written with its
+ * proof. */
+function slots(examples: Example[]): Example[] {
+  const out = [...examples];
+  if (!out.some((example) => example.expected === "flag")) out.push({ input: "", expected: "flag", reason: "", path: "" });
+  if (!out.some((example) => example.expected === "pass")) out.push({ input: "", expected: "pass", reason: "", path: "" });
+  return out;
+}
 
 export type RuleDraft = {
   id: string | null;
@@ -105,8 +115,15 @@ export function RuleForm({
   const [rationale, setRationale] = useState(initial.rationale);
   const [definition, setDefinition] = useState<RuleDefinition>(initial.definition);
   const [paths, setPaths] = useState(initial.definition.paths.join("\n"));
+  const [exclude, setExclude] = useState(
+    initial.definition.exclude == null ? "" : initial.definition.exclude.length ? initial.definition.exclude.join("\n") : "none",
+  );
+  const [examples, setExamples] = useState<Example[]>(slots(initial.definition.examples ?? []));
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string[] | null>(null);
+  const [preview, setPreview] = useState<{ fixtures: FixtureReport[]; command: string | null; summary: string } | null>(null);
+  const setExample = (index: number, next: Partial<Example>) =>
+    setExamples(examples.map((example, other) => (other === index ? { ...example, ...next } : example)));
   const enforcer = definition.enforcer;
   const setEnforcer = (next: Partial<Record<string, string>>) =>
     setDefinition({ ...definition, enforcer: { ...enforcer, ...next } as Enforcer });
@@ -120,30 +137,54 @@ export function RuleForm({
     setDefinition({ ...definition, source: id ? { kind: "principle", reference: id } : fallback });
   };
 
+  const globs = (text: string) =>
+    text
+      .split(/[\n,]/)
+      .map((path) => path.trim())
+      .filter(Boolean);
+  const request = (allowUnvalidated: boolean, dryRun: boolean) => ({
+    kind: "rule" as const,
+    record_id: initial.id ?? `rule.${slug(statement)}`,
+    content: statement.trim(),
+    rationale: rationale.trim() || null,
+    definition: {
+      ...definition,
+      paths: globs(paths),
+      exclude: exclude.trim() === "" ? null : exclude.trim() === "none" ? [] : globs(exclude),
+      examples: examples
+        .filter((example) => example.input.trim())
+        .map((example) => ({
+          ...example,
+          path: example.path?.trim() || null,
+          reason: example.reason.trim() || (example.expected === "flag" ? "The rule must flag it." : "The rule must pass it."),
+        })),
+    } satisfies RuleDefinition,
+    allow_unvalidated: allowUnvalidated || undefined,
+    preview: dryRun || undefined,
+  });
   const save = async (allowUnvalidated: boolean) => {
     setBusy(true);
-    const body: RuleDefinition = {
-      ...definition,
-      paths: paths
-        .split(/[\n,]/)
-        .map((path) => path.trim())
-        .filter(Boolean),
-    };
     const outcome = await run(
-      {
-        kind: "rule",
-        record_id: initial.id ?? `rule.${slug(statement)}`,
-        content: statement.trim(),
-        rationale: rationale.trim() || null,
-        definition: body,
-        allow_unvalidated: allowUnvalidated || undefined,
-      },
+      request(allowUnvalidated, false),
       initial.id ? "Saved as a draft. Review it in the pending changes." : "Added as a draft. Review it in the pending changes.",
     );
     setBusy(false);
     if (outcome.ok) onDone();
     else if (outcome.needsInput)
       setRefusal(outcome.response?.blocking_questions.length ? outcome.response.blocking_questions : [outcome.error ?? "The change was refused."]);
+  };
+  /** Run the probe and the examples, write nothing, and show what the
+   * terminal would type to write it. */
+  const check = async () => {
+    setBusy(true);
+    const outcome = await run(request(false, true));
+    setBusy(false);
+    const data = (outcome.response?.data ?? {}) as { fixtures?: FixtureReport[]; write_command?: string; command?: string };
+    setPreview({
+      fixtures: data.fixtures ?? [],
+      command: data.write_command ?? data.command ?? null,
+      summary: outcome.response?.blocking_questions[0] ?? outcome.response?.summary ?? "",
+    });
   };
 
   return (
@@ -245,6 +286,78 @@ export function RuleForm({
       <Row label="Applies to" htmlFor={uid + "p"} hint="One glob per line. Leave empty for the whole repository.">
         <Textarea id={uid + "p"} value={paths} onChange={(e) => setPaths(e.target.value)} rows={2} placeholder="(empty: the whole repository)" className="font-mono text-[0.8125rem]" />
       </Row>
+      <Row label="Except" htmlFor={uid + "x"} hint="One glob per line; empty leaves out generated code, none leaves out nothing.">
+        <Textarea id={uid + "x"} value={exclude} onChange={(e) => setExclude(e.target.value)} rows={1} placeholder="(empty: generated code)" className="font-mono text-[0.8125rem]" />
+      </Row>
+      <Row label="Checks">
+        <ToggleGroup
+          type="single"
+          value={definition.mode ?? "tree"}
+          onValueChange={(mode) => mode && setDefinition({ ...definition, mode: mode as RuleDefinition["mode"] })}
+          className="flex-wrap justify-start gap-0"
+          aria-label="What the rule checks"
+        >
+          {(
+            [
+              ["tree", "Every file in scope"],
+              ["change", "Only a change against a base"],
+            ] as const
+          ).map(([value, label]) => (
+            <ToggleGroupItem key={value} value={value} className="border border-rule font-serif text-[0.875rem] data-[state=on]:border-frame data-[state=on]:bg-foreground data-[state=on]:text-background">
+              {label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      </Row>
+      <Row label="Examples" hint="An input the rule must flag and one it must pass; each runs against the check before the rule is written. The path picks the language and, outside the rule's paths, proves its scope.">
+        {examples.map((example, index) => (
+          <div key={index} className="grid gap-1.5 border-l border-rule pl-3">
+            <span className={"label " + (example.expected === "flag" ? "text-struck" : "")}>{example.expected === "flag" ? "Must flag" : "Must pass"}</span>
+            <Textarea
+              aria-label={example.expected === "flag" ? "An input the rule must flag" : "An input the rule must pass"}
+              value={example.input}
+              onChange={(e) => setExample(index, { input: e.target.value })}
+              rows={2}
+              className="font-mono text-[0.8125rem]"
+            />
+            <div className="grid gap-2 sm:grid-cols-[14rem_1fr]">
+              <Input aria-label="The file it stands for" placeholder="src/lib.rs" value={example.path ?? ""} onChange={(e) => setExample(index, { path: e.target.value })} className="font-mono text-[0.8125rem]" />
+              <Input aria-label="Why" placeholder="why" value={example.reason} onChange={(e) => setExample(index, { reason: e.target.value })} />
+            </div>
+          </div>
+        ))}
+        <span className="flex flex-wrap gap-2">
+          <Button type="button" variant="ghost" size="sm" className="-ml-3" onClick={() => setExamples([...examples, { input: "", expected: "flag", reason: "", path: "" }])}>
+            Another flag example
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setExamples([...examples, { input: "", expected: "pass", reason: "", path: "" }])}>
+            Another pass example
+          </Button>
+        </span>
+      </Row>
+      {definition.strength === "should" ? (
+        <Row label="Findings">
+          <ToggleGroup
+            type="single"
+            value={definition.batch ?? "none"}
+            onValueChange={(batch) => batch && setDefinition({ ...definition, batch: batch === "none" ? null : (batch as RuleDefinition["batch"]) })}
+            className="flex-wrap justify-start gap-0"
+            aria-label="How a sweep groups the rule's flags"
+          >
+            {(
+              [
+                ["none", "One per flag"],
+                ["by-file", "One per file"],
+                ["by-crate", "One per crate"],
+              ] as const
+            ).map(([value, label]) => (
+              <ToggleGroupItem key={value} value={value} className="border border-rule font-serif text-[0.875rem] data-[state=on]:border-frame data-[state=on]:bg-foreground data-[state=on]:text-background">
+                {label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </Row>
+      ) : null}
       {definition.strength === "should" ? (
         <Row label="When broken">
           <RadioGroup
@@ -280,9 +393,42 @@ export function RuleForm({
           </div>
         </Row>
       ) : null}
+      {preview ? (
+        <div role="status" className="grid gap-2 border border-frame p-3 text-[0.9375rem] sm:ml-[10.5rem]">
+          {preview.fixtures.length ? (
+            preview.fixtures.map((report) => (
+              <div key={report.rule} className="grid gap-1">
+                <span className="flex flex-wrap items-center gap-2">
+                  <Proof state={report.state} />
+                  <span className="text-ink-2">{report.summary}</span>
+                </span>
+                <ul className="grid gap-0.5 text-[0.875rem]">
+                  {report.examples.map((ran) => (
+                    <li key={ran.index}>
+                      <span className={"label mr-2 " + (ran.holds ? "" : "text-struck")}>
+                        {ran.expected === "flag" ? "Must flag" : "Must pass"} · {ran.holds ? "held" : "did not hold"}: {ran.actual}
+                      </span>
+                      {ran.location ? <code className="mr-2">{ran.location}</code> : null}
+                      <span className="text-ink-2">{ran.holds ? ran.reason : ran.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))
+          ) : (
+            <p className="text-ink-2">{preview.summary}</p>
+          )}
+          {preview.command ? (
+            <span className="grid gap-1">
+              <span className="label">The same from a terminal</span>
+              <Command text={preview.command} />
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {refusal ? (
         <div role="alert" className="border border-struck bg-wash p-3 text-[0.9375rem]">
-          <p className="font-medium">Whetstone ran this check once and could not use it here, so nothing was written.</p>
+          <p className="font-medium">Whetstone ran this check or its examples, and nothing was written:</p>
           <ul className="mt-1 list-disc pl-5 text-ink-2">
             {refusal.map((line) => (
               <li key={line}>{line}</li>
@@ -296,6 +442,9 @@ export function RuleForm({
       <div className="flex flex-wrap gap-2 sm:pl-[10.5rem]">
         <Button type="submit" disabled={busy || !statement.trim()}>
           {busy ? "Checking…" : submitLabel}
+        </Button>
+        <Button type="button" variant="outline" disabled={busy || !statement.trim()} onClick={check}>
+          Run the examples
         </Button>
         <Button type="button" variant="ghost" onClick={onCancel}>
           Cancel

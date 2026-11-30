@@ -80,6 +80,30 @@ fn needs_of(root: &Path, tree: &Tree<'_>, entry: &RuleEntry) -> Needs {
             found.files.push(path);
         }
     }
+    // A rule's fixture directories travel with it, under the same consent
+    // as its scripts, so the rule arrives proven.
+    for fixture in entry
+        .rule
+        .examples
+        .iter()
+        .filter_map(|example| example.fixture.as_deref())
+    {
+        let files = tree.under(fixture);
+        if files.is_empty() {
+            found.blocked = Some(format!("its fixture {fixture} is not committed"));
+        }
+        for path in files {
+            if let Some(reason) = refused_path(&path) {
+                found.blocked = Some(format!("its fixture holds {path}, and {reason}"));
+            } else if let Err(reason) = tree.file(&path) {
+                found.blocked = Some(format!(
+                    "its fixture holds a file that cannot travel: {reason}"
+                ));
+            } else if !found.files.contains(&path) {
+                found.files.push(path);
+            }
+        }
+    }
     found.suggested = tree.mentioned(&found.files);
     found.tools = sequences
         .iter()

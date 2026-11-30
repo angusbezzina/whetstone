@@ -76,6 +76,107 @@ pub struct Pending {
     pub changes: Vec<EntryChange>,
     /// The commit message accepting would use.
     pub message: Message,
+    /// The principle links the drafts add, remove or re-aim, and the gaps
+    /// they open.
+    pub links: LinkChanges,
+    /// The terminal's way to settle the drafts: `accept` and `withdraw`.
+    pub commands: Commands,
+}
+
+/// The `wh` command behind each action the page offers on an entry, by the
+/// action's name.
+pub type Commands = std::collections::BTreeMap<&'static str, String>;
+
+/// What a draft does to the chain from principle to rule, from
+/// `Rulebook::coverage()` before and after.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct LinkChanges {
+    /// `{rule, principle}`: a rule now serves a principle it did not.
+    pub added: Vec<Link>,
+    /// `{rule, principle}`: a rule no longer serves the principle.
+    pub removed: Vec<Link>,
+    /// A rule that served one principle now serves another.
+    pub reaimed: Vec<Reaim>,
+    /// Principles no rule serves after the drafts that one did before.
+    pub unserved: Vec<String>,
+    /// Rules that serve no principle after the drafts and did, or were not
+    /// there, before.
+    pub unlinked: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Link {
+    pub rule: String,
+    pub principle: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Reaim {
+    pub rule: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// The chain's changes from `before` (the last commit) to `after`.
+pub fn link_changes(before: Option<&Rulebook>, after: &Rulebook) -> LinkChanges {
+    let links = |book: &Rulebook| {
+        book.rules
+            .iter()
+            .filter_map(|entry| {
+                book.principle_for(&entry.rule).map(|principle| {
+                    (
+                        entry.id.as_str().to_string(),
+                        principle.id.as_str().to_string(),
+                    )
+                })
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let then = before.map(links).unwrap_or_default();
+    let now = links(after);
+    let mut changes = LinkChanges::default();
+    for (rule, principle) in &now {
+        match then.get(rule) {
+            None => changes.added.push(Link {
+                rule: rule.clone(),
+                principle: principle.clone(),
+            }),
+            Some(old) if old != principle => changes.reaimed.push(Reaim {
+                rule: rule.clone(),
+                from: old.clone(),
+                to: principle.clone(),
+            }),
+            Some(_) => {}
+        }
+    }
+    for (rule, principle) in &then {
+        if !now.contains_key(rule) {
+            changes.removed.push(Link {
+                rule: rule.clone(),
+                principle: principle.clone(),
+            });
+        }
+    }
+    let ids = |list: Vec<crate::domain::RecordId>| {
+        list.into_iter()
+            .map(|id| id.as_str().to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let gaps = |book: Option<&Rulebook>| {
+        book.map(|book| {
+            let coverage = book.coverage();
+            (ids(coverage.unserved), ids(coverage.unanchored))
+        })
+        .unwrap_or_default()
+    };
+    let (unserved_then, unanchored_then) = gaps(before);
+    let (unserved_now, unanchored_now) = gaps(Some(after));
+    changes.unserved = unserved_now.difference(&unserved_then).cloned().collect();
+    changes.unlinked = unanchored_now
+        .difference(&unanchored_then)
+        .cloned()
+        .collect();
+    changes
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,9 +186,11 @@ pub struct HealthItem {
     /// `fail` (the rulebook cannot be read) or `warn`.
     pub tone: &'static str,
     pub text: String,
-    /// The command that fixes it, when one does.
+    /// The exact command that fixes it, or that shows what to do.
     pub fix: Option<String>,
     pub detail: Vec<String>,
+    /// The ids of the rules and principles it is about.
+    pub records: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +206,8 @@ pub struct MissionView {
     pub rationale: Option<String>,
     pub lifecycle: &'static str,
     pub edit: EditBase,
+    /// `explain`: the mission, its principles and their proof.
+    pub commands: Commands,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +226,8 @@ pub struct PrincipleView {
     pub enforcer_hint: Option<String>,
     /// What kind of rule could serve it, in plain words.
     pub hint: String,
+    /// `explain`, `retire` and `serve` (a rule serving it).
+    pub commands: Commands,
 }
 
 /// Where the chain from principle to rule breaks (`Rulebook::coverage`).
@@ -210,6 +317,13 @@ pub struct RuleView {
     pub digest: String,
     pub history: Vec<RuleEvent>,
     pub edit: EditBase,
+    /// Whether the rule's examples prove it (`crate::proof`): AST fixtures
+    /// run as the page is read; a command rule's come from its last
+    /// evidence and are `not_run` without it.
+    pub proof: Option<crate::proof::FixtureReport>,
+    /// `explain`, `fixtures` and `retire`: the terminal's way to do what the
+    /// row offers.
+    pub commands: Commands,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -283,6 +397,12 @@ pub struct PageView {
     pub suggestions: Vec<Suggestion>,
     pub history: Vec<HistoryEntry>,
     pub setup: Option<Setup>,
+    /// The rule templates `wh change --template` drafts from.
+    pub templates: Vec<crate::templates::TemplateInfo>,
+    /// The terminal's way to do what the page offers beyond one entry:
+    /// `principle` (write one), `rule` (write one), `strict` (turn strict
+    /// mode the other way) and `map` (the same view in a terminal).
+    pub commands: Commands,
 }
 
 /// What the service reads before projecting the page.
@@ -305,6 +425,8 @@ pub struct PageInput<'a> {
     pub catalogue: crate::catalogue::Catalogue,
     /// The rulebook's Git history, newest first.
     pub history: Vec<HistoryEntry>,
+    /// Each rule's proof, by rule id, read without running a command.
+    pub proofs: std::collections::BTreeMap<String, crate::proof::FixtureReport>,
 }
 
 /// How a rule is checked, in plain words.
@@ -430,6 +552,7 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
             ),
             fix: Some(format!("wh init --action wire {flags}")),
             detail: Vec::new(),
+            records: Vec::new(),
         });
     }
     if let Some(coverage) = &input.coverage {
@@ -445,7 +568,10 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
                     "{} no file in this repository.",
                     plural(dead.len(), "rule reads", "rules read")
                 ),
-                fix: None,
+                fix: dead
+                    .first()
+                    .and_then(|rule| rule["rule"].as_str())
+                    .map(|id| format!("wh explain {id}")),
                 detail: dead
                     .iter()
                     .map(|rule| {
@@ -455,6 +581,10 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
                             rule["why"].as_str().unwrap_or_default()
                         )
                     })
+                    .collect(),
+                records: dead
+                    .iter()
+                    .filter_map(|rule| rule["rule"].as_str().map(str::to_owned))
                     .collect(),
             });
         }
@@ -480,7 +610,16 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
                     plural(files, "source file", "source files"),
                     plural(uncovered.len(), "place", "places")
                 ),
-                fix: None,
+                fix: uncovered.first().map(|group| {
+                    format!(
+                        "wh change --from-text \"Code under {}/ must ...\" --preview",
+                        group["directory"]
+                            .as_str()
+                            .unwrap_or(".")
+                            .trim_end_matches('/')
+                    )
+                }),
+                records: Vec::new(),
                 detail: uncovered
                     .iter()
                     .map(|group| {
@@ -499,14 +638,85 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
             });
         }
     }
-    if let Some(sentence) = book.and_then(|book| book.coverage().sentence()) {
-        items.push(HealthItem {
-            kind: "principles",
-            tone: "warn",
-            text: format!("{sentence}."),
-            fix: None,
-            detail: Vec::new(),
-        });
+    if let Some(book) = book {
+        let coverage = book.coverage();
+        if let Some(sentence) = coverage.sentence() {
+            let fix = match (coverage.unanchored.first(), coverage.unserved.first()) {
+                (Some(rule), Some(principle)) => format!(
+                    "wh change --kind rule --record-id {} --serves {}",
+                    rule.as_str(),
+                    principle.as_str()
+                ),
+                (Some(rule), None) => format!(
+                    "wh change --kind rule --record-id {} --serves <principle id>",
+                    rule.as_str()
+                ),
+                (None, Some(principle)) => format!("wh explain {}", principle.as_str()),
+                (None, None) => "wh explain mission".into(),
+            };
+            items.push(HealthItem {
+                kind: "principles",
+                tone: "warn",
+                text: format!("{sentence}."),
+                fix: Some(fix),
+                detail: coverage
+                    .unserved
+                    .iter()
+                    .map(|id| format!("{}: no rule serves it", id.as_str()))
+                    .chain(
+                        coverage
+                            .unanchored
+                            .iter()
+                            .map(|id| format!("{}: serves no principle", id.as_str())),
+                    )
+                    .collect(),
+                records: coverage
+                    .unserved
+                    .iter()
+                    .chain(&coverage.unanchored)
+                    .map(|id| id.as_str().to_string())
+                    .collect(),
+            });
+        }
+        // A must rule nothing proves can be green and catch nothing.
+        let unproven = book
+            .rules
+            .iter()
+            .filter(|entry| entry.rule.strength == Strength::Must)
+            .filter_map(|entry| {
+                let proof = input.proofs.get(entry.id.as_str())?;
+                matches!(
+                    proof.state,
+                    crate::proof::ProofState::Failing
+                        | crate::proof::ProofState::NoEvidence
+                        | crate::proof::ProofState::Unknown
+                        | crate::proof::ProofState::NotRun
+                )
+                .then_some((entry.id.as_str(), proof))
+            })
+            .collect::<Vec<_>>();
+        if !unproven.is_empty() {
+            let failing = unproven
+                .iter()
+                .any(|(_, proof)| proof.state == crate::proof::ProofState::Failing);
+            items.push(HealthItem {
+                kind: "proof",
+                tone: if failing { "fail" } else { "warn" },
+                text: format!(
+                    "{} not proven by {} examples.",
+                    plural(unproven.len(), "must rule is", "must rules are"),
+                    if unproven.len() == 1 { "its" } else { "their" }
+                ),
+                fix: unproven.first().map(|(_, proof)| proof.command.clone()),
+                detail: unproven
+                    .iter()
+                    .map(|(id, proof)| {
+                        format!("{id} is {}: {}", proof.state.label(), proof.summary)
+                    })
+                    .collect(),
+                records: unproven.iter().map(|(id, _)| (*id).to_string()).collect(),
+            });
+        }
     }
     let healthy = (book.is_some() && items.is_empty()).then(|| {
         "Gates installed at commit, push and CI; every rule reads files here.".to_string()
@@ -673,6 +883,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 rationale: book.mission.rationale.clone(),
                 definition: Value::Null,
             },
+            commands: Commands::from([("explain", "wh explain mission".to_string())]),
         });
     let principles = book
         .map(|book| book.principles.as_slice())
@@ -715,6 +926,20 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                     .as_deref()
                     .unwrap_or("none"),
             ),
+            commands: Commands::from([
+                ("explain", format!("wh explain {}", entry.id.as_str())),
+                (
+                    "retire",
+                    format!("wh change --retire {} --rationale <why>", entry.id.as_str()),
+                ),
+                (
+                    "serve",
+                    format!(
+                        "wh change --kind rule --record-id <rule id> ... --serves {}",
+                        entry.id.as_str()
+                    ),
+                ),
+            ]),
         })
         .collect::<Vec<_>>();
     let mut rules = book
@@ -753,6 +978,15 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 digest: entry.digest.as_str().into(),
                 history: events(id),
                 edit: rule_edit(id, rule),
+                proof: input.proofs.get(id).cloned(),
+                commands: Commands::from([
+                    ("explain", format!("wh explain {id}")),
+                    ("fixtures", crate::proof::rerun_command(id)),
+                    (
+                        "retire",
+                        format!("wh change --retire {id} --rationale <why>"),
+                    ),
+                ]),
             }
         })
         .collect::<Vec<_>>();
@@ -792,6 +1026,13 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                     subject: subject.clone(),
                     body: body.clone(),
                 },
+                links: book
+                    .map(|book| link_changes(input.head, book))
+                    .unwrap_or_default(),
+                commands: Commands::from([
+                    ("accept", "wh change --accept --rationale <why>".to_string()),
+                    ("withdraw", "wh change --withdraw".to_string()),
+                ]),
             })
         }
         _ => None,
@@ -894,5 +1135,24 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
         suggestions: suggestions(&input, book),
         history: input.history.clone(),
         setup,
+        templates: crate::templates::list(),
+        commands: Commands::from([
+            (
+                "principle",
+                "wh change --kind principle --record-id principle.<name> --content <principle> --rationale <why>".to_string(),
+            ),
+            (
+                "rule",
+                "wh change --kind rule --record-id rule.<name> --content <rule> --rationale <why> --strength should --ast <query> --language <language> --flag-example <code> --pass-example <code> --preview".to_string(),
+            ),
+            (
+                "strict",
+                format!(
+                    "wh change --require-served {}",
+                    !book.is_some_and(|book| book.require_served)
+                ),
+            ),
+            ("map", "wh".to_string()),
+        ]),
     }
 }

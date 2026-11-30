@@ -115,7 +115,46 @@ pub fn render(project_root: &Path, data: &Value, base: Option<&str>) -> String {
             command(&mut out, level, None, &title, &note, id);
         }
     }
+    fixtures(&mut out, data);
     out
+}
+
+/// A rule's fixtures that did not prove it, on the rulebook line that names
+/// the rule: `::error` for a must rule
+/// whose fixture failed or reached no verdict, `::warning` otherwise.
+fn fixtures(out: &mut String, data: &Value) {
+    let gates = data
+        .pointer("/fixtures/gates")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for gate in gates {
+        let proof = gate
+            .get("proof")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if proof == "proven" {
+            continue;
+        }
+        let must = gate.get("strength").and_then(Value::as_str) == Some("must");
+        let level = if must && matches!(proof, "failing" | "unknown") {
+            "error"
+        } else {
+            "warning"
+        };
+        let id = gate.get("id").and_then(Value::as_str).unwrap_or_default();
+        let summary = gate
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let place = gate
+            .get("location")
+            .and_then(Value::as_str)
+            .and_then(|location| location.rsplit_once(':'))
+            .map(|(path, line)| (path.to_string(), line.parse().unwrap_or(1)));
+        let title = format!("{id}: fixtures {proof}");
+        command(out, level, place, &title, summary, id);
+    }
 }
 
 fn command(

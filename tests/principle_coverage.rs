@@ -279,3 +279,49 @@ fn a_draft_retired_before_it_was_committed_is_named_in_the_commit() {
         "{accepted}"
     );
 }
+
+#[test]
+fn a_draft_that_reaims_a_rule_shows_the_links_it_moves_and_the_gap_it_opens() {
+    let repo = Repo::new();
+    repo.principle("principle.ship-small", "Ship the smallest change.");
+    repo.principle("principle.prove-it-works", "Prove it works.");
+    repo.rule("rule.passes", "must", "true", Some("ship-small"));
+    repo.rule("rule.other", "must", "true", Some("prove-it-works"));
+    repo.ok(&[
+        "change",
+        "--accept",
+        "--rationale",
+        "Two served principles.",
+    ]);
+
+    // Re-aim rule.passes from ship-small to prove-it-works.
+    repo.rule("rule.passes", "must", "true", Some("prove-it-works"));
+    let links = |pending: &Value| pending["links"].clone();
+    let dash = repo.ok(&["dash"]);
+    let pending = &dash["data"]["current"]["pending"];
+    assert_eq!(
+        links(pending)["reaimed"],
+        serde_json::json!([{"rule": "rule.passes", "from": "principle.ship-small", "to": "principle.prove-it-works"}]),
+        "{pending}"
+    );
+    assert_eq!(ids(&links(pending)["unserved"]), ["principle.ship-small"]);
+    assert_eq!(links(pending)["added"], serde_json::json!([]));
+
+    // `wh change` alone shows the same pending entry, from the same projection.
+    let change = repo.wh(&["change"]);
+    assert_eq!(change["state"], "needs_decision", "{change}");
+    assert_eq!(change["data"]["pending"], *pending);
+
+    // And a person reads it in the terminal: bare `wh` renders the map.
+    let map = repo.wh(&[]);
+    assert_eq!(map["data"]["current"]["pending"], *pending);
+
+    // Strict mode refuses the gap and names the links that opened it.
+    repo.ok(&["change", "--require-served", "true", "--allow-unvalidated"]);
+    let refused = repo.wh(&["change", "--accept"]);
+    assert_eq!(refused["state"], "needs_input", "{refused}");
+    assert_eq!(
+        refused["data"]["links"]["reaimed"][0]["from"],
+        "principle.ship-small"
+    );
+}

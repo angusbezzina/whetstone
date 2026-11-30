@@ -74,6 +74,65 @@
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
     },
-    "data": {}
+    "data": {
+      "description": "The workflow's own payload. Shapes shared across workflows are in $defs: wh change puts the fixtures of every rule it adds or changes in data.fixtures (fixture_report[]); wh check --fixtures puts one fixture_gate per rule in data.gates; wh check --ci --base puts the fixtures of the rules the change touched in data.fixtures ({gates: fixture_gate[], seconds}); wh check --dry-run lists the fixtures that would run in data.fixtures ([{id, command, runs_a_command}]); wh explain <rule id> carries the rule's fixture_report in data.rule.proof; wh dash --json and bare wh carry it as proof on every rule in data.current."
+    }
+  },
+  "$defs": {
+    "proof_state": {
+      "description": "Computed, never stored in the rulebook. Only proven is good.",
+      "enum": ["proven", "failing", "no_evidence", "unknown", "not_run"]
+    },
+    "example_run": {
+      "type": "object",
+      "required": ["index", "expected", "actual", "holds", "reason", "detail"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "expected": { "enum": ["pass", "flag"] },
+        "actual": { "enum": ["pass", "flag", "unknown"] },
+        "holds": { "type": "boolean" },
+        "path": { "type": "string" },
+        "fixture": { "type": "string" },
+        "location": { "type": "string", "description": "path:line where the enforcer flagged the example" },
+        "matched": { "type": "string" },
+        "reason": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "fixture_report": {
+      "type": "object",
+      "required": ["rule", "state", "summary", "counts", "examples", "command"],
+      "properties": {
+        "rule": { "type": "string" },
+        "state": { "$ref": "#/$defs/proof_state" },
+        "summary": { "type": "string" },
+        "counts": {
+          "type": "object",
+          "properties": {
+            "examples": { "type": "integer", "minimum": 0 },
+            "run": { "type": "integer", "minimum": 0 },
+            "held": { "type": "integer", "minimum": 0 },
+            "failing": { "type": "integer", "minimum": 0 },
+            "unknown": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "examples": { "type": "array", "items": { "$ref": "#/$defs/example_run" } },
+        "command": { "type": "string", "description": "The wh check --fixtures --rule <id> that runs them again." },
+        "evidence": { "type": "string", "description": "For a command rule: the evidence file under .git/whetstone/." }
+      }
+    },
+    "fixture_gate": {
+      "type": "object",
+      "required": ["id", "strength", "state", "proof", "summary", "location", "fixtures"],
+      "properties": {
+        "id": { "type": "string" },
+        "strength": { "enum": ["must", "should"] },
+        "state": { "enum": ["success", "violated", "unknown"] },
+        "proof": { "$ref": "#/$defs/proof_state" },
+        "summary": { "type": "string" },
+        "location": { "type": "string", "description": "whetstone/rulebook.json:<line> naming the rule" },
+        "fixtures": { "$ref": "#/$defs/fixture_report" }
+      }
+    }
   }
 }

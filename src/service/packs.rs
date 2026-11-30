@@ -494,6 +494,7 @@ fn starter_rule(
                 expected,
                 reason: reason.into(),
                 path: None,
+                fixture: None,
             })
             .collect(),
         source: RuleSource {
@@ -632,6 +633,41 @@ pub fn built_in(name: &str) -> Option<RulePack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Built-in rules no example can prove from the binary alone: a command
+    /// whose example would need a project to run in, which a built-in pack
+    /// does not carry. They read `no_evidence` until a repository adds a
+    /// fixture.
+    const UNPROVEN_BUILT_INS: [&str; 4] = [
+        "rule.rust-formatted",
+        "rule.rust-tests-pass",
+        "rule.py-formatted",
+        "rule.py-no-unused-imports",
+    ];
+
+    #[test]
+    fn every_built_in_ast_rule_is_proven_by_its_own_examples() {
+        for name in BUILT_IN {
+            for packed in built_in(name).expect("built in").rules {
+                let report = crate::proof::run_ast(&packed.id, &packed.rule);
+                if matches!(packed.rule.enforcer, Enforcer::Ast { .. }) {
+                    assert_eq!(
+                        report.state,
+                        crate::proof::ProofState::Proven,
+                        "{}: {report:#?}",
+                        packed.id
+                    );
+                } else {
+                    assert!(
+                        UNPROVEN_BUILT_INS.contains(&packed.id.as_str()),
+                        "{} is a command rule with no runnable fixture; list it or give it one",
+                        packed.id
+                    );
+                    assert_eq!(report.state, crate::proof::ProofState::NoEvidence);
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_built_in_pack_verifies_and_its_queries_compile() {

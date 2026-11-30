@@ -1,4 +1,5 @@
-//! `wh explain <fingerprint | rule id>`: the rule behind a finding, its exact
+//! `wh explain <fingerprint | rule id | principle id | mission>`: the rule
+//! behind a finding, its proof and the chain up to the mission, its exact
 //! enforcer, what it covers, how a sweep works it, the principle it serves
 //! and the decisions that accepted and last changed it: the commits that
 //! changed the rule in `whetstone/rulebook.json`. Read-only.
@@ -77,7 +78,9 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
             ),
         );
     } else if let Some(principle) = book.principle_named(&target) {
-        return explain_principle(request_id, &book, principle);
+        return explain_principle(request_id, &layout, &book, principle);
+    } else if target == "mission" {
+        return explain_mission(request_id, &layout, &book);
     } else if looks_like_fingerprint(&target) {
         let fingerprint = normalize(&target);
         let found = match from_findings_file(root, request.findings.as_deref(), &fingerprint) {
@@ -107,7 +110,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         return needs(
             request_id,
             format!(
-                "{target} is not a rule or a principle in {RULEBOOK_PATH}, nor a finding fingerprint (sha256:...). Rules here: {}.",
+                "{target} is not a rule or a principle in {RULEBOOK_PATH}, nor the mission or a finding fingerprint (sha256:...). Rules here: {}.",
                 rule_ids.join(", ")
             ),
         );
@@ -124,6 +127,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     };
     let lifecycle = lifecycle(root, entry);
     let principle = principle_of(&book, rule);
+    let proof = crate::proof::read(&layout, &entry.id, rule, entry.digest.as_str());
     let (mechanism, command) = crate::gates::mechanism_label(rule);
     let rule_json = json!({
         "id": rule_id,
@@ -146,7 +150,9 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
             "batch": rule.batch.map(crate::domain::Batch::label),
         },
         "source": rule.source,
+        "proof": proof,
     });
+    let chain = chain(&book, principle.as_ref());
     let text = render_text(
         &rule_id,
         rule,
@@ -154,7 +160,8 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         &resolved,
         principle.as_ref(),
         &decisions,
-    );
+    ) + &proof_text(&proof)
+        + &chain_text(&chain);
     let mut response = ServiceResponse::new(
         request_id,
         "explain",
@@ -170,11 +177,13 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         format!(
             "wh change --kind rule --record-id {rule_id} ... --rationale <why> (a person accepts)"
         ),
+        proof.command.clone(),
     ];
     response.data = json!({
         "target": target,
         "resolved": resolved,
         "rule": rule_json,
+        "chain": chain,
         "principle": principle,
         "decisions": decisions,
         "created": decisions.first(),
@@ -188,6 +197,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
 /// and, when none does, the command that would add one.
 fn explain_principle(
     request_id: String,
+    layout: &ProjectLayout,
     book: &Rulebook,
     principle: &rulebook::PrincipleEntry,
 ) -> ServiceResponse {
@@ -196,11 +206,15 @@ fn explain_principle(
         .served_by(&principle.id)
         .into_iter()
         .map(|entry| {
+            let proof = crate::proof::read(layout, &entry.id, &entry.rule, entry.digest.as_str());
             json!({
                 "id": entry.id.as_str(),
                 "title": entry.rule.statement,
                 "strength": entry.rule.strength.label(),
                 "enforcer": entry.rule.enforcer.kind(),
+                "scope": scope(&entry.rule),
+                "proof": proof.state,
+                "proof_summary": proof.summary,
             })
         })
         .collect::<Vec<_>>();
@@ -213,17 +227,24 @@ fn explain_principle(
     if unserved {
         text.push_str(&format!("No rule serves this principle yet; {add}\n"));
     } else {
-        text.push_str("Served by:\n");
+        text.push_str("Served by (what each link checks):\n");
         for rule in &rules {
             text.push_str(&format!(
-                "  {} ({}, {}): {}\n",
+                "  {} ({}, {}, {}): {}\n    checks {}\n",
                 rule["id"].as_str().unwrap_or_default(),
                 rule["strength"].as_str().unwrap_or_default(),
                 rule["enforcer"].as_str().unwrap_or_default(),
-                rule["title"].as_str().unwrap_or_default()
+                rule["proof"].as_str().unwrap_or_default(),
+                rule["title"].as_str().unwrap_or_default(),
+                rule["scope"].as_str().unwrap_or_default(),
             ));
         }
     }
+    let chain = json!({
+        "principle": {"id": id, "statement": principle.principle.statement},
+        "mission": mission_value(book),
+    });
+    text.push_str(&chain_text(&chain));
     let mut response = ServiceResponse::new(
         request_id,
         "explain",
@@ -239,11 +260,195 @@ fn explain_principle(
         "target": id,
         "resolved": {"kind": "principle", "principle": id},
         "principle": rulebook::principle_value(principle),
+        "chain": chain,
         "rules": rules,
         "unserved": unserved,
         "text": text,
     });
     response
+}
+
+/// The mission: its statement and reason, every principle held with how
+/// many rules serve it and how many of those are proven, and the commits
+/// that changed it.
+fn explain_mission(request_id: String, layout: &ProjectLayout, book: &Rulebook) -> ServiceResponse {
+    use std::fmt::Write as _;
+    let root = layout.project_root();
+    let principles = book
+        .principles
+        .iter()
+        .map(|entry| {
+            let serving = book.served_by(&entry.id);
+            let proven = serving
+                .iter()
+                .filter(|rule| {
+                    crate::proof::read(layout, &rule.id, &rule.rule, rule.digest.as_str())
+                        .state
+                        .is_proven()
+                })
+                .count();
+            json!({
+                "id": entry.id.as_str(),
+                "statement": entry.principle.statement,
+                "rules": serving.len(),
+                "proven": proven,
+            })
+        })
+        .collect::<Vec<_>>();
+    let decisions = match mission_decisions(root) {
+        Ok(decisions) => decisions,
+        Err(error) => return unknown_response("explain", request_id, error),
+    };
+    let mut text = format!("Mission\n  {}\n", book.mission.statement);
+    if let Some(rationale) = &book.mission.rationale {
+        let _ = writeln!(text, "Why: {rationale}");
+    }
+    if principles.is_empty() {
+        let _ = writeln!(
+            text,
+            "No principle is held yet: wh change --kind principle --record-id <id> --content <text>"
+        );
+    } else {
+        let _ = writeln!(text, "Principles (rules serving, proven):");
+        for principle in &principles {
+            let _ = writeln!(
+                text,
+                "  {} ({}, {} proven): {}",
+                principle["id"].as_str().unwrap_or_default(),
+                plural_rules(principle["rules"].as_u64().unwrap_or_default() as usize),
+                principle["proven"].as_u64().unwrap_or_default(),
+                principle["statement"].as_str().unwrap_or_default()
+            );
+        }
+    }
+    let _ = writeln!(text, "Decisions:");
+    if decisions.is_empty() {
+        let _ = writeln!(text, "  none yet: the mission is not committed");
+    }
+    for decision in &decisions {
+        let field = |name: &str| decision[name].as_str().unwrap_or_default().to_string();
+        let commit = field("commit");
+        let _ = writeln!(
+            text,
+            "  {} {} by {} at {}: {}",
+            &commit[..commit.len().min(12)],
+            field("change"),
+            field("by"),
+            field("at"),
+            field("subject")
+        );
+    }
+    let mut response = ServiceResponse::new(
+        request_id,
+        "explain",
+        ServiceState::Success,
+        format!(
+            "The mission, with {} principle(s): {}",
+            principles.len(),
+            book.mission.statement
+        ),
+    );
+    response.permitted_actions = vec![
+        "wh change --kind mission --content <text> --rationale <why> (a person accepts)".into(),
+        "wh explain <principle id>".into(),
+    ];
+    response.data = json!({
+        "target": "mission",
+        "resolved": {"kind": "mission"},
+        "mission": mission_value(book),
+        "principles": principles,
+        "decisions": decisions,
+        "text": text,
+    });
+    response
+}
+
+fn mission_value(book: &Rulebook) -> Value {
+    json!({"statement": book.mission.statement, "rationale": book.mission.rationale})
+}
+
+/// The commits that set or changed the mission, oldest first.
+fn mission_decisions(root: &Path) -> Result<Vec<Value>, String> {
+    let log = rulebook_log(root)?;
+    let mission_at = |revision: &str| -> Option<Value> {
+        Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["show", &format!("{revision}:{RULEBOOK_PATH}")])
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
+            .map(|value| value["mission"].clone())
+    };
+    let mut decisions = Vec::new();
+    for commit in log.iter().rev() {
+        let after = mission_at(&commit.commit);
+        let before = mission_at(&format!("{}^", commit.commit));
+        let change = match (&before, &after) {
+            (None, Some(_)) => "set",
+            (Some(old), Some(new)) if old != new => "changed",
+            _ => continue,
+        };
+        decisions.push(decision(commit, change));
+    }
+    Ok(decisions)
+}
+
+/// What a rule reads, in a few words.
+fn scope(rule: &Rule) -> String {
+    let paths = if rule.paths.is_empty() {
+        "every file".to_string()
+    } else {
+        rule.paths.join(", ")
+    };
+    let (mechanism, command) = crate::gates::mechanism_label(rule);
+    format!("{paths} with {mechanism} ({command})")
+}
+
+/// From a rule up to the mission: the principle it serves, and the
+/// mission.
+fn chain(book: &Rulebook, principle: Option<&Value>) -> Value {
+    json!({
+        "principle": principle.map(|principle| json!({"id": principle["id"], "statement": principle["statement"]})),
+        "mission": mission_value(book),
+    })
+}
+
+fn chain_text(chain: &Value) -> String {
+    let mission = chain["mission"]["statement"].as_str().unwrap_or_default();
+    match chain["principle"]["id"].as_str() {
+        Some(id) => format!(
+            "Chain: serves {id}, which serves the mission: {mission}\n"
+        ),
+        None => format!(
+            "Chain: serves no principle, so nothing links it to the mission ({mission}); wh change --kind rule --record-id <id> --serves <principle id>\n"
+        ),
+    }
+}
+
+fn proof_text(proof: &crate::proof::FixtureReport) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!("Proof: {}: {}\n", proof.state.label(), proof.summary);
+    for example in &proof.examples {
+        let _ = writeln!(
+            out,
+            "  {}. {} expects {}, got {}{}: {}",
+            example.index + 1,
+            if example.holds { "ok  " } else { "FAIL" },
+            crate::proof::verdict_label(example.expected),
+            example.actual.label(),
+            example
+                .location
+                .as_deref()
+                .map(|location| format!(" at {location}"))
+                .unwrap_or_default(),
+            example.reason
+        );
+    }
+    let _ = writeln!(out, "Rerun: {}", proof.command);
+    out
 }
 
 fn plural_rules(count: usize) -> String {

@@ -268,6 +268,124 @@ struct Session {
     can_mutate: bool,
 }
 
+/// Every JSON route the page calls. Each is a `wh` request the terminal can
+/// make too, named by `cli`, and returns the same envelope or text; the
+/// parity test in `tests/dashboard_http.rs` holds that for each one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiRoute {
+    /// The rulebook view.
+    Inspect,
+    /// The rulebook view with a changelog query.
+    Query,
+    /// The decision trail as TSV.
+    Trail,
+    /// What each accepted rule needs to travel in a pack.
+    PackPlan,
+    /// A chosen pack, as a download.
+    PackExport,
+    /// A rulebook edit, accept, withdrawal or retirement.
+    Command,
+    /// A pack's review or import, from its uploaded text.
+    PackImport,
+}
+
+impl ApiRoute {
+    pub const ALL: [Self; 7] = [
+        Self::Inspect,
+        Self::Query,
+        Self::Trail,
+        Self::PackPlan,
+        Self::PackExport,
+        Self::Command,
+        Self::PackImport,
+    ];
+
+    pub fn method_and_path(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Inspect => ("GET", "/api/inspect"),
+            Self::Query => ("POST", "/api/inspect"),
+            Self::Trail => ("GET", "/api/trail.tsv"),
+            Self::PackPlan => ("GET", "/api/pack/plan"),
+            Self::PackExport => ("POST", "/api/pack/export"),
+            Self::Command => ("POST", "/api/command"),
+            Self::PackImport => ("POST", PACK_IMPORT_PATH),
+        }
+    }
+
+    /// The `wh` invocation that does the same from a terminal.
+    pub fn cli(self) -> &'static str {
+        match self {
+            Self::Inspect => "wh dash --json",
+            Self::Query => "wh dash --json --search <text> --as-of <instant> --page-size <n>",
+            Self::Trail => "wh dash --trail",
+            Self::PackPlan => "wh change --export-pack <file> --preview --json (data.plan)",
+            Self::PackExport => "wh change --export-pack <file> --only <id>",
+            Self::Command => "wh change",
+            Self::PackImport => "wh change --import-pack <file> [--preview]",
+        }
+    }
+
+    fn find(method: &str, path: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|route| route.method_and_path() == (method, path))
+    }
+}
+
+fn same_origin_fetch(request: &HttpRequest, expected_origin: &str) -> bool {
+    same_origin(request, expected_origin) && request.header("sec-fetch-site") == Some("same-origin")
+}
+
+fn api_response(
+    route: ApiRoute,
+    request: &HttpRequest,
+    expected_origin: &str,
+    mutations_enabled: bool,
+    state: &Mutex<ServerState>,
+    backend: &dyn DashboardBackend,
+    extra_headers: &mut Vec<(&'static str, String)>,
+) -> BackendResponse {
+    match route {
+        // Local inspection is intentionally credential-free. It is
+        // loopback-only, exact-host checked, and cannot mutate state.
+        ApiRoute::Inspect => backend.inspect(&[]),
+        ApiRoute::Trail => {
+            extra_headers.push((
+                "Content-Disposition",
+                "attachment; filename=\"whetstone-decisions.tsv\"".to_string(),
+            ));
+            backend.trail()
+        }
+        ApiRoute::PackPlan => backend.pack_plan(),
+        ApiRoute::PackExport if same_origin_fetch(request, expected_origin) => {
+            let (response, name) = backend.pack_export(&request.body);
+            if let Some(name) = name {
+                extra_headers.push((
+                    "Content-Disposition",
+                    format!("attachment; filename=\"{name}.pack.json\""),
+                ));
+            }
+            response
+        }
+        ApiRoute::Query if same_origin_fetch(request, expected_origin) => {
+            backend.inspect(&request.body)
+        }
+        ApiRoute::PackExport | ApiRoute::Query => denied("invalid_origin"),
+        ApiRoute::Command => {
+            match editing_session(request, expected_origin, mutations_enabled, state) {
+                Ok(()) => backend.mutate(&request.body),
+                Err(response) => response,
+            }
+        }
+        ApiRoute::PackImport => {
+            match editing_session(request, expected_origin, mutations_enabled, state) {
+                Ok(()) => backend.pack_import(&request.body),
+                Err(response) => response,
+            }
+        }
+    }
+}
+
 fn handle_connection(
     mut stream: TcpStream,
     expected_host: &str,
@@ -302,124 +420,89 @@ fn handle_connection(
         return;
     }
     let mut extra_headers = Vec::new();
-    let response = match (request.method.as_str(), request.path.as_str()) {
-        ("GET", path) if ASSETS.iter().any(|(served, _, _)| *served == path) => {
-            let (_, content_type, body) = ASSETS
-                .iter()
-                .find(|(served, _, _)| *served == path)
-                .expect("the guard found it");
-            BackendResponse {
-                status: 200,
-                content_type,
-                body: body.to_vec(),
+    let response = match ApiRoute::find(&request.method, &request.path) {
+        Some(route) => api_response(
+            route,
+            &request,
+            expected_origin,
+            mutations_enabled,
+            state,
+            backend,
+            &mut extra_headers,
+        ),
+        None => match (request.method.as_str(), request.path.as_str()) {
+            ("GET", path) if ASSETS.iter().any(|(served, _, _)| *served == path) => {
+                let (_, content_type, body) = ASSETS
+                    .iter()
+                    .find(|(served, _, _)| *served == path)
+                    .expect("the guard found it");
+                BackendResponse {
+                    status: 200,
+                    content_type,
+                    body: body.to_vec(),
+                }
             }
-        }
-        ("POST", "/session/bootstrap") => {
-            if !same_origin(&request, expected_origin)
-                || request.header("sec-fetch-site") != Some("same-origin")
-            {
-                denied("invalid_origin")
-            } else {
-                let presented = request.header("x-whetstone-bootstrap").unwrap_or_default();
-                let mut locked = match state.lock() {
-                    Ok(state) => state,
-                    Err(_) => {
-                        let _ = deny(&mut stream, 500, "session_state_unavailable");
-                        return;
-                    }
-                };
-                if !locked
-                    .bootstrap
-                    .as_deref()
-                    .is_some_and(|value| constant_time_eq(value, presented))
+            ("POST", "/session/bootstrap") => {
+                if !same_origin(&request, expected_origin)
+                    || request.header("sec-fetch-site") != Some("same-origin")
                 {
-                    denied("bootstrap_denied")
+                    denied("invalid_origin")
                 } else {
-                    locked.bootstrap = None;
-                    match (random_secret(), random_secret()) {
-                        (Ok(session_id), Ok(csrf)) => {
-                            locked.sessions.insert(
-                                session_id.clone(),
-                                Session {
-                                    csrf: csrf.clone(),
-                                    can_mutate: false,
-                                },
-                            );
-                            extra_headers.push((
+                    let presented = request.header("x-whetstone-bootstrap").unwrap_or_default();
+                    let mut locked = match state.lock() {
+                        Ok(state) => state,
+                        Err(_) => {
+                            let _ = deny(&mut stream, 500, "session_state_unavailable");
+                            return;
+                        }
+                    };
+                    if !locked
+                        .bootstrap
+                        .as_deref()
+                        .is_some_and(|value| constant_time_eq(value, presented))
+                    {
+                        denied("bootstrap_denied")
+                    } else {
+                        locked.bootstrap = None;
+                        match (random_secret(), random_secret()) {
+                            (Ok(session_id), Ok(csrf)) => {
+                                locked.sessions.insert(
+                                    session_id.clone(),
+                                    Session {
+                                        csrf: csrf.clone(),
+                                        can_mutate: false,
+                                    },
+                                );
+                                extra_headers.push((
                                 "Set-Cookie",
                                 format!("{SESSION_COOKIE}={session_id}; HttpOnly; SameSite=Strict; Path=/"),
                             ));
-                            BackendResponse::json(
-                                200,
-                                &serde_json::json!({"csrf_token": csrf, "mode": "inspect"}),
-                            )
+                                BackendResponse::json(
+                                    200,
+                                    &serde_json::json!({"csrf_token": csrf, "mode": "inspect"}),
+                                )
+                            }
+                            _ => denied("session_entropy_unavailable"),
                         }
-                        _ => denied("session_entropy_unavailable"),
                     }
                 }
             }
-        }
-        // Local inspection is intentionally credential-free. It is
-        // loopback-only, exact-host checked, and cannot mutate state.
-        ("GET", "/api/inspect") => backend.inspect(&[]),
-        ("GET", "/api/trail.tsv") => {
-            extra_headers.push((
-                "Content-Disposition",
-                "attachment; filename=\"whetstone-decisions.tsv\"".to_string(),
-            ));
-            backend.trail()
-        }
-        ("GET", "/api/pack/plan") => backend.pack_plan(),
-        ("POST", "/api/pack/export") => {
-            if !same_origin(&request, expected_origin)
-                || request.header("sec-fetch-site") != Some("same-origin")
-            {
-                denied("invalid_origin")
-            } else {
-                let (response, name) = backend.pack_export(&request.body);
-                if let Some(name) = name {
-                    extra_headers.push((
-                        "Content-Disposition",
-                        format!("attachment; filename=\"{name}.pack.json\""),
-                    ));
-                }
-                response
-            }
-        }
-        ("POST", "/api/inspect") => {
-            if !same_origin(&request, expected_origin)
-                || request.header("sec-fetch-site") != Some("same-origin")
-            {
-                denied("invalid_origin")
-            } else {
-                backend.inspect(&request.body)
-            }
-        }
-        ("POST", "/session/edit") => match authorized_mutation(&request, expected_origin, state) {
-            Ok(session_id) if mutations_enabled => {
-                if let Ok(mut locked) = state.lock() {
-                    if let Some(session) = locked.sessions.get_mut(&session_id) {
-                        session.can_mutate = true;
+            ("POST", "/session/edit") => {
+                match authorized_mutation(&request, expected_origin, state) {
+                    Ok(session_id) if mutations_enabled => {
+                        if let Ok(mut locked) = state.lock() {
+                            if let Some(session) = locked.sessions.get_mut(&session_id) {
+                                session.can_mutate = true;
+                            }
+                        }
+                        BackendResponse::json(200, &serde_json::json!({"mode": "edit"}))
                     }
+                    Ok(_) => denied("read_only"),
+                    Err(response) => response,
                 }
-                BackendResponse::json(200, &serde_json::json!({"mode": "edit"}))
             }
-            Ok(_) => denied("read_only"),
-            Err(response) => response,
+            _ => denied_status(404, "not_found"),
         },
-        ("POST", "/api/command") => {
-            match editing_session(&request, expected_origin, mutations_enabled, state) {
-                Ok(()) => backend.mutate(&request.body),
-                Err(response) => response,
-            }
-        }
-        ("POST", PACK_IMPORT_PATH) => {
-            match editing_session(&request, expected_origin, mutations_enabled, state) {
-                Ok(()) => backend.pack_import(&request.body),
-                Err(response) => response,
-            }
-        }
-        _ => denied_status(404, "not_found"),
     };
     let borrowed = extra_headers
         .iter()

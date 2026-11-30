@@ -9,8 +9,56 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Changed
+
+- CLI first, decided by the owner on 2026-11-30 and recorded in
+  `planning/direction.md`: every capability is a `wh` request or a field of
+  the envelope, and the dashboard renders the envelope and writes only
+  through `wh change`.
+
 ### Added
 
+- Rules prove themselves. A rule's examples are its fixtures:
+  `wh check --fixtures [--rule <id>]` runs each example against the rule's
+  own enforcer and reports the rule's proof (`proven`, `failing`,
+  `no_evidence`, `unknown`, `not_run`; only `proven` is good). An AST
+  example is parsed in memory; a command rule's example names a `fixture`
+  directory (new optional field on an example) that the command runs in,
+  in a scratch copy under `.git/whetstone/`. `wh change` runs the fixtures
+  of every rule it writes and refuses one whose example fails or reaches no
+  verdict (`--allow-unvalidated` writes it anyway). `wh check --ci --base`
+  runs the fixtures of every rule the change touched; a must rule's
+  failing fixture fails `whetstone/policy`, and annotations name it on the
+  rulebook line. Proof is computed, never stored.
+- The map in the terminal. Bare `wh` in a repository with a rulebook prints
+  the mission, each principle with the rules that serve it and their proof,
+  rules that serve none, health with a command per problem, and pending
+  drafts with the principle links they add, remove or re-aim. `--json`
+  carries the same as `wh dash --json` (`data.current`). `wh change` alone
+  shows the pending drafts. `wh explain mission` and the chain from every
+  rule and principle up to the mission.
+- Rules written with plain flags: `--strength`, one of `--ast`/`--language`,
+  `--lint`/`--code`, `--formatter`, `--test`, `--validator`, `--path`,
+  `--exclude`, `--mode`, `--batch`, `--sweep-class`, `--sweep-priority`,
+  `--unsure-*`, and `--flag-example`/`--pass-example` with their paths,
+  reasons or fixtures. An edit to an existing rule changes only the fields
+  it names; `--definition` still takes the whole rule as JSON.
+- Rule templates as data (`wh change --template list`): `import-boundary`,
+  `forbidden-api`, `naming` and `script`, each drafting a soft rule with a
+  flag and a pass example that prove it.
+- `wh change --from-diff <commit | a..b | patch>` seeds a fixture pair from
+  a reviewer's correction.
+- The authoring loop in the envelope: candidates from prose name their
+  templates and the exact preview command, and every preview carries
+  `data.loop` (the proof, why an example fails, the repository's matches,
+  the next step). The agent contract block teaches it.
+- Every `wh change` answer carries the command line that makes it
+  (`data.command`, and `data.write_command` for a preview); the page shows
+  it beside each action. The page shows each rule's proof, its examples
+  with what the enforcer said, the principle links a draft changes, and
+  edits examples, exclusions, mode, batching and strict mode, and drafts
+  from a template.
+- Every Health item names the records it is about and an exact command.
 - The mission can carry its reason: `wh change --kind mission --content …
   --rationale …` writes an optional `rationale` beside the statement in
   `whetstone/rulebook.json`, as a principle has one. An agent proposing a
@@ -21,6 +69,11 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ### Fixed
 
+- The dashboard styles a flag example as one (it tested for a label the
+  data never carries).
+- The dashboard can set `--serves` and `--require-served`, which it
+  silently dropped; parity tests now fail when a change field or a page
+  route has no command behind it.
 - `wh change --kind mission` no longer refuses `--rationale` with "More
   owner input is required".
 

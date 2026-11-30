@@ -134,6 +134,12 @@ pub struct RuleExample {
     /// token or surface parser), for example `src/app.css`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// For a command enforcer: a repository directory holding a small
+    /// project the rule's command runs in (by convention
+    /// `whetstone/fixtures/<rule>/<name>/`). The command's verdict there is
+    /// the example's actual verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixture: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,6 +415,18 @@ impl Rule {
                 if !safe_relative_path(path) {
                     return Err(DomainError::InvalidField(
                         "example paths must be repository-relative",
+                    ));
+                }
+            }
+            if let Some(fixture) = &example.fixture {
+                if !safe_relative_path(fixture.trim_end_matches('/')) || fixture.contains('\\') {
+                    return Err(DomainError::InvalidField(
+                        "an example's fixture is a directory inside the repository",
+                    ));
+                }
+                if matches!(self.enforcer, Enforcer::Ast { .. }) {
+                    return Err(DomainError::InvalidField(
+                        "an AST rule's example is its input; a fixture directory is for a command enforcer",
                     ));
                 }
             }

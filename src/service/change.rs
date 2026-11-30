@@ -13,6 +13,7 @@ use crate::domain::{
 };
 use crate::layout::ProjectLayout;
 use crate::probe::ProbeReport;
+use crate::proof::{FixtureReport, ProofState};
 use crate::rulebook::{
     self, PrincipleEntry, RetiredEntry, Revision, RuleEntry, Rulebook, RulebookError, RULEBOOK_PATH,
 };
@@ -22,7 +23,37 @@ use super::{
     ChangeKind, ChangeRequest, ServiceResponse, ServiceState,
 };
 
+/// Every change answers with the `wh change` command line that makes it
+/// (`data.command`), and a preview also with the one that writes it
+/// (`data.write_command`), so the page can show the terminal's way beside
+/// each action.
 pub(super) fn change(request: ChangeRequest) -> ServiceResponse {
+    let command = super::command_line::change_command(&request);
+    let write_command = request
+        .preview
+        .then(|| {
+            super::command_line::change_command(&ChangeRequest {
+                preview: false,
+                ..request.clone()
+            })
+        })
+        .flatten();
+    let mut response = respond(request);
+    if response.data.is_null() {
+        response.data = json!({});
+    }
+    if let Some(data) = response.data.as_object_mut() {
+        if let Some(command) = command {
+            data.insert("command".into(), json!(command));
+        }
+        if let Some(write) = write_command {
+            data.insert("write_command".into(), json!(write));
+        }
+    }
+    response
+}
+
+fn respond(request: ChangeRequest) -> ServiceResponse {
     let layout = match ProjectLayout::resolve(&request.project_dir) {
         Ok(layout) => layout,
         Err(error) => return project_error("change", request.request_id, error),
@@ -57,7 +88,438 @@ pub(super) fn change(request: ChangeRequest) -> ServiceResponse {
     {
         return super::compile::compile(&layout, request_id, &request);
     }
+    if let Some(spec) = request.from_diff.as_deref() {
+        return from_diff(root, request_id, spec, &request);
+    }
+    if let Some(name) = request.template.as_deref() {
+        return template(root, request_id, name, &request, Vec::new());
+    }
+    if nothing_asked(&request) {
+        if let Some(response) = pending(&layout, request_id.clone()) {
+            return response;
+        }
+    }
     edit(root, request_id, &request)
+}
+
+/// `wh change --template <name> --param k=v`: the rule a template drafts,
+/// written (or previewed) through the same edit every rule goes through, so
+/// its probe and its fixtures run. Template rules start as should. A
+/// template's script is written beside it, and removed again when the draft
+/// is only previewed or is refused.
+fn template(
+    root: &Path,
+    request_id: String,
+    name: &str,
+    request: &ChangeRequest,
+    extra_examples: Vec<crate::domain::RuleExample>,
+) -> ServiceResponse {
+    if name == "list" {
+        let templates = crate::templates::list();
+        let mut response = ServiceResponse::new(
+            request_id,
+            "change",
+            ServiceState::Success,
+            format!(
+                "{} rule templates: {}.",
+                templates.len(),
+                templates
+                    .iter()
+                    .map(|template| template.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+        response.permitted_actions = templates
+            .iter()
+            .map(|template| template.command.clone())
+            .collect();
+        response.data = json!({"templates": templates});
+        return response;
+    }
+    if request.definition.is_some() {
+        return ask(
+            request_id,
+            "--template and --definition both describe the rule; give one of them.",
+        );
+    }
+    let params = match crate::templates::parse_params(&request.params) {
+        Ok(params) => params,
+        Err(question) => return ask(request_id, question),
+    };
+    let expanded = match crate::templates::expand(name, &params, request.record_id.as_deref()) {
+        Ok(expanded) => expanded,
+        Err(question) => {
+            let mut response = ask(request_id, question);
+            response.data = json!({"templates": crate::templates::list()});
+            return response;
+        }
+    };
+    let mut written = Vec::new();
+    for (path, text) in &expanded.files {
+        let target = root.join(path);
+        match std::fs::read_to_string(&target) {
+            Ok(existing) if existing == *text => {}
+            Ok(_) => {
+                return ask(
+                    request_id,
+                    format!("{path} exists and differs from what the {name} template writes; pick another --param name, or move it."),
+                )
+            }
+            Err(_) => {
+                let created = target
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&target, text));
+                if let Err(error) = created {
+                    return unknown_response(
+                        "change",
+                        request_id,
+                        format!("{path} could not be written: {error}"),
+                    );
+                }
+                written.push(target);
+            }
+        }
+    }
+    let given = request.rule.as_deref().cloned().unwrap_or_default();
+    let fields = super::RuleFields {
+        strength: given.strength.or(Some(crate::domain::Strength::Should)),
+        enforcer: given.enforcer.clone().or(Some(expanded.enforcer.clone())),
+        paths: given.paths.clone().or(Some(expanded.paths.clone())),
+        exclude: given.exclude.clone().or(expanded.exclude.clone()),
+        examples: given.examples.clone().or(Some(
+            expanded
+                .examples
+                .iter()
+                .cloned()
+                .chain(extra_examples)
+                .collect(),
+        )),
+        ..given
+    };
+    let drafted = ChangeRequest {
+        kind: Some(ChangeKind::Rule),
+        record_id: Some(expanded.record_id.clone()),
+        content: request.content.clone().or(Some(expanded.statement.clone())),
+        rationale: request
+            .rationale
+            .clone()
+            .or(Some(expanded.rationale.clone())),
+        rule: Some(Box::new(fields)),
+        template: None,
+        params: Vec::new(),
+        ..request.clone()
+    };
+    let mut response = edit(root, request_id, &drafted);
+    let kept = !request.preview && response.state == ServiceState::Success;
+    if !kept {
+        for path in &written {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    if response.data.is_null() {
+        response.data = json!({});
+    }
+    response.data["template"] = json!({
+        "name": expanded.template,
+        "params": params,
+        "record_id": expanded.record_id,
+        "files": expanded.files.iter().map(|(path, text)| json!({"path": path, "text": text, "written": kept})).collect::<Vec<_>>(),
+    });
+    if kept && !expanded.files.is_empty() {
+        response.permitted_actions.insert(
+            0,
+            format!(
+                "git add {} (accepting commits the rulebook only)",
+                expanded
+                    .files
+                    .iter()
+                    .map(|(path, _)| path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        );
+    }
+    response
+}
+
+/// The most hunks `--from-diff` turns into examples.
+const MAX_DIFF_HUNKS: usize = 8;
+
+/// `wh change --from-diff <commit | a..b | patch file>`: each hunk's before
+/// as a flag example and its after as a pass example, with the file's path,
+/// from Git alone. With an enforcer (flags, `--definition` or a template)
+/// the rule is drafted and proven against them; without one, the candidate
+/// comes back in the shape `--from-text` gives one that needs an enforcer.
+fn from_diff(
+    root: &Path,
+    request_id: String,
+    spec: &str,
+    request: &ChangeRequest,
+) -> ServiceResponse {
+    let text = match diff_text(root, spec) {
+        Ok(text) => text,
+        Err(question) => return ask(request_id, question),
+    };
+    let scope = request
+        .rule
+        .as_deref()
+        .and_then(|fields| fields.paths.clone())
+        .unwrap_or_default();
+    let hunks = hunks(&text)
+        .into_iter()
+        .filter(|hunk| {
+            scope.is_empty()
+                || scope.iter().any(|glob| {
+                    crate::domain::entry_point_matches(glob.trim_start_matches("./"), &hunk.path)
+                })
+        })
+        .collect::<Vec<_>>();
+    if hunks.is_empty() {
+        return ask(
+            request_id,
+            format!(
+                "{spec} changes no line{}, so there is no example to take from it.",
+                if scope.is_empty() {
+                    String::new()
+                } else {
+                    format!(" under {}", scope.join(", "))
+                }
+            ),
+        );
+    }
+    let left_out = hunks.len().saturating_sub(MAX_DIFF_HUNKS);
+    let mut examples = Vec::new();
+    for hunk in hunks.iter().take(MAX_DIFF_HUNKS) {
+        if !hunk.before.trim().is_empty() {
+            examples.push(crate::domain::RuleExample {
+                input: hunk.before.clone(),
+                expected: crate::domain::ExampleVerdict::Flag,
+                reason: format!("What the reviewer corrected in {spec}."),
+                path: Some(hunk.path.clone()),
+                fixture: None,
+            });
+        }
+        if !hunk.after.trim().is_empty() {
+            examples.push(crate::domain::RuleExample {
+                input: hunk.after.clone(),
+                expected: crate::domain::ExampleVerdict::Pass,
+                reason: format!("The correction in {spec}."),
+                path: Some(hunk.path.clone()),
+                fixture: None,
+            });
+        }
+    }
+    let note = if left_out > 0 {
+        format!(" {left_out} more hunk(s) were left out (the first {MAX_DIFF_HUNKS} are taken).")
+    } else {
+        String::new()
+    };
+    let has_enforcer = request.definition.is_some()
+        || request
+            .rule
+            .as_deref()
+            .is_some_and(|fields| fields.enforcer.is_some());
+    let mut response = if let Some(name) = request.template.as_deref() {
+        let without = ChangeRequest {
+            from_diff: None,
+            ..request.clone()
+        };
+        template(root, request_id, name, &without, examples.clone())
+    } else if has_enforcer
+        || request.kind == Some(ChangeKind::Rule)
+            && request.record_id.as_deref().is_some_and(|id| {
+                rulebook::load(root)
+                    .is_ok_and(|book| book.rules.iter().any(|entry| entry.id.as_str() == id))
+            })
+    {
+        let mut fields = request.rule.as_deref().cloned().unwrap_or_default();
+        if fields.examples.is_none() {
+            fields.examples = Some(examples.clone());
+        }
+        let drafted = ChangeRequest {
+            kind: Some(ChangeKind::Rule),
+            rule: Some(Box::new(fields)),
+            from_diff: None,
+            ..request.clone()
+        };
+        edit(root, request_id, &drafted)
+    } else {
+        let id = request
+            .record_id
+            .clone()
+            .unwrap_or_else(|| "rule.<name>".into());
+        let paths = hunks
+            .iter()
+            .map(|hunk| hunk.path.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mut response = ServiceResponse::new(
+            request_id,
+            "change",
+            ServiceState::NeedsInput,
+            format!(
+                "{} example(s) from {spec}: the before of each hunk to flag, the after to pass. The rule still needs an enforcer.{note}",
+                examples.len()
+            ),
+        );
+        response.blocking_questions =
+            vec!["Which enforcer tells the before from the after? Give it with the rule flags or a template, and repeat with --from-diff.".into()];
+        response.permitted_actions = vec![
+            format!("wh change --from-diff {spec} --kind rule --record-id {id} --content <what must hold> --rationale <why> --strength should --ast <query> --language <language> --preview"),
+            format!("wh change --from-diff {spec} --template <name> --param ... --record-id {id} --preview (wh change --template list)"),
+        ];
+        response.data = json!({
+            "needs_enforcer": [{
+                "prose": format!("What {spec} corrected."),
+                "strength": "should",
+                "paths": paths,
+                "suggested_record_id": id,
+                "examples": examples,
+                "templates": crate::templates::list(),
+                "next": response.permitted_actions[0],
+            }],
+            "left_out": left_out,
+            "written": false,
+        });
+        return response;
+    };
+    if response.data.is_null() {
+        response.data = json!({});
+    }
+    response.data["from_diff"] =
+        json!({"source": spec, "examples": examples.len(), "left_out": left_out});
+    if left_out > 0 {
+        response.summary.push_str(&note);
+    }
+    response
+}
+
+/// The unified diff a spec names: a patch file, a range, or a commit
+/// against its parent. Git is only read.
+fn diff_text(root: &Path, spec: &str) -> Result<String, String> {
+    let file = root.join(spec);
+    if !spec.starts_with('-') && file.is_file() {
+        return std::fs::read_to_string(&file)
+            .map_err(|error| format!("{spec} could not be read: {error}"));
+    }
+    if spec.starts_with('-') || spec.contains(char::is_whitespace) {
+        return Err(format!("{spec} is not a commit, a range or a patch file."));
+    }
+    let args: Vec<&str> = if spec.contains("..") {
+        vec!["diff", "-U0", "--no-color", "--no-ext-diff", spec, "--"]
+    } else {
+        vec![
+            "show",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--format=",
+            spec,
+            "--",
+        ]
+    };
+    git(root, &args)
+        .map_err(|error| format!("{spec} is not a commit, a range or a patch file here: {error}"))
+}
+
+/// One hunk: the file, the lines it took out and the lines it put in.
+struct Hunk {
+    path: String,
+    before: String,
+    after: String,
+}
+
+fn hunks(text: &str) -> Vec<Hunk> {
+    let mut found: Vec<Hunk> = Vec::new();
+    let mut path = String::new();
+    let mut open = false;
+    for line in text.lines() {
+        if let Some(target) = line.strip_prefix("+++ ") {
+            path = target.trim().trim_start_matches("b/").to_string();
+            open = false;
+        } else if line.starts_with("--- ")
+            || line.starts_with("diff ")
+            || line.starts_with("index ")
+        {
+            open = false;
+        } else if line.starts_with("@@") {
+            if path != "/dev/null" && !path.is_empty() {
+                found.push(Hunk {
+                    path: path.clone(),
+                    before: String::new(),
+                    after: String::new(),
+                });
+                open = true;
+            }
+        } else if open {
+            let Some(hunk) = found.last_mut() else {
+                continue;
+            };
+            if let Some(removed) = line.strip_prefix('-') {
+                hunk.before.push_str(removed);
+                hunk.before.push('\n');
+            } else if let Some(added) = line.strip_prefix('+') {
+                hunk.after.push_str(added);
+                hunk.after.push('\n');
+            } else if let Some(context) = line.strip_prefix(' ') {
+                hunk.before.push_str(context);
+                hunk.before.push('\n');
+                hunk.after.push_str(context);
+                hunk.after.push('\n');
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter(|hunk| hunk.before != hunk.after)
+        .collect()
+}
+
+/// Whether the request names no change at all (`wh change` alone).
+fn nothing_asked(request: &ChangeRequest) -> bool {
+    request.kind.is_none()
+        && request.record_id.is_none()
+        && request.content.is_none()
+        && request.definition.is_none()
+        && request.rule.is_none()
+        && request.serves.is_none()
+        && request.from_diff.is_none()
+}
+
+/// `wh change` with nothing else, while the rulebook has drafts: the
+/// pending entries, their field-level before and after, the principle links
+/// they change, the commit message accepting would use, and the two
+/// commands that settle them. Without drafts, `None`.
+fn pending(layout: &ProjectLayout, request_id: String) -> Option<ServiceResponse> {
+    let book = rulebook::load(layout.project_root()).ok()?;
+    if book.revision != Revision::Uncommitted {
+        return None;
+    }
+    let log = super::rulebook_log(layout.project_root());
+    let current = super::dash::current(layout, Some(&book), &log);
+    let pending = current
+        .get("pending")
+        .filter(|pending| !pending.is_null())?;
+    let mut response = ServiceResponse::new(
+        request_id,
+        "change",
+        ServiceState::NeedsDecision,
+        format!(
+            "{RULEBOOK_PATH} has drafts: {}",
+            pending["summary"].as_str().unwrap_or_default()
+        ),
+    );
+    response.blocking_questions =
+        vec!["Accept these drafts (one commit of the rulebook), or withdraw them?".into()];
+    response.permitted_actions = vec![
+        "wh change --accept --rationale <why>".into(),
+        "wh change --withdraw".into(),
+    ];
+    response.data = json!({"pending": pending, "path": RULEBOOK_PATH});
+    Some(response)
 }
 
 /// Without `--request-id`, the id is derived from what the change says, so
@@ -232,6 +694,145 @@ fn unvalidated(request_id: String, probes: &[Probed]) -> ServiceResponse {
     response
 }
 
+/// Run the fixtures of every rule `after` adds or changes (its digest
+/// differs from the rulebook on disk): AST examples in memory, command
+/// fixtures in a scratch directory.
+pub(super) fn fixtures_changed(root: &Path, after: &Rulebook) -> Vec<FixtureReport> {
+    let before = rulebook::load(root).ok();
+    let Ok(layout) = ProjectLayout::resolve(root) else {
+        return Vec::new();
+    };
+    after
+        .rules
+        .iter()
+        .filter(|entry| {
+            !before.as_ref().is_some_and(|book| {
+                book.rules
+                    .iter()
+                    .any(|old| old.id == entry.id && old.digest == entry.digest)
+            })
+        })
+        .map(|entry| crate::proof::run(&layout, &entry.id, &entry.rule, entry.digest.as_str()))
+        .collect()
+}
+
+/// The fixtures as the envelope carries them.
+pub(super) fn fixtures_json(fixtures: &[FixtureReport]) -> Value {
+    json!(fixtures)
+}
+
+/// Set a drafted response's data and keep the fixtures [`draft`] ran.
+pub(super) fn set_data(response: &mut ServiceResponse, data: Value) {
+    let kept = ["fixtures", "loop"].map(|key| (key, response.data.get(key).cloned()));
+    response.data = data;
+    for (key, value) in kept {
+        if let Some(value) = value {
+            response.data[key] = value;
+        }
+    }
+}
+
+/// What the authoring loop reads after each preview: the rule's proof, the
+/// examples that do not hold and why, what the enforcer matches in the
+/// repository (bounded), and the next step.
+pub(super) fn loop_json(probes: &[Probed], fixtures: &[FixtureReport]) -> Value {
+    json!(fixtures
+        .iter()
+        .map(|report| {
+            let probe = probes
+                .iter()
+                .find(|probed| probed.id.as_str() == report.rule)
+                .map(|probed| &probed.report);
+            let next = match report.state {
+                ProofState::Proven => "Both kinds of example hold. Check that the repository's matches are the ones intended, write it (repeat without --preview), and stop for a person to accept.",
+                ProofState::NoEvidence => "Add a flag and a pass example (--flag-example, --pass-example), then preview again.",
+                ProofState::Failing => "An example does not do what it expects: correct the enforcer (or the example), then preview again.",
+                _ => "The enforcer reached no verdict on an example: make the example parse, or the command runnable here, then preview again.",
+            };
+            json!({
+                "rule": report.rule,
+                "proof": report.state,
+                "failing": report
+                    .examples
+                    .iter()
+                    .filter(|example| !example.holds)
+                    .map(|example| json!({
+                        "index": example.index,
+                        "expected": example.expected,
+                        "actual": example.actual,
+                        "why": example.detail,
+                    }))
+                    .collect::<Vec<_>>(),
+                "repository": probe.map(|probe| json!({
+                    "files_in_scope": probe.files_in_scope,
+                    "matched": probe.matched,
+                    "samples": probe.samples,
+                })),
+                "next": next,
+            })
+        })
+        .collect::<Vec<_>>())
+}
+
+/// A change refused because a rule's examples do not do what they expect,
+/// or reach no verdict here.
+fn unproven(request_id: String, probes: &[Probed], fixtures: &[FixtureReport]) -> ServiceResponse {
+    let refused = fixtures
+        .iter()
+        .filter(|report| matches!(report.state, ProofState::Failing | ProofState::Unknown))
+        .collect::<Vec<_>>();
+    let failing = refused
+        .iter()
+        .any(|report| report.state == ProofState::Failing);
+    let mut response = ServiceResponse::new(
+        request_id,
+        "change",
+        if failing {
+            ServiceState::NeedsInput
+        } else {
+            ServiceState::Unavailable
+        },
+        format!(
+            "{}; the rulebook was not changed. Correct the enforcer or the example and try again, or pass --allow-unvalidated with --rationale to write it anyway.",
+            refused
+                .iter()
+                .map(|report| format!("{} is {}: {}", report.rule, report.state.label(), report.summary))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+    );
+    response.blocking_questions = refused
+        .iter()
+        .flat_map(|report| {
+            report
+                .examples
+                .iter()
+                .filter(|example| !example.holds)
+                .map(|example| {
+                    format!(
+                        "{} example {} expects {} and the enforcer said {}: {}",
+                        report.rule,
+                        example.index + 1,
+                        crate::proof::verdict_label(example.expected),
+                        example.actual.label(),
+                        example.detail
+                    )
+                })
+        })
+        .collect();
+    response.permitted_actions = vec![
+        "correct the enforcer or the example, then repeat the change with --preview".into(),
+        "repeat with --allow-unvalidated --rationale <why> to write it unproven".into(),
+    ];
+    response.data = json!({
+        "written": false,
+        "probes": probes_json(probes),
+        "fixtures": fixtures_json(fixtures),
+        "loop": loop_json(probes, fixtures),
+    });
+    response
+}
+
 /// How [`draft`] treats the probes of the rules a change adds or re-aims.
 #[derive(Default)]
 pub(super) struct Probing<'a> {
@@ -260,6 +861,36 @@ pub(super) fn draft(
     if !probing.allow_unvalidated && probes.iter().any(|probed| !probed.report.validatable) {
         return Err(Box::new(unvalidated(request_id, &probes)));
     }
+    let fixtures = fixtures_changed(root, &checked);
+    if !probing.allow_unvalidated
+        && fixtures
+            .iter()
+            .any(|report| matches!(report.state, ProofState::Failing | ProofState::Unknown))
+    {
+        return Err(Box::new(unproven(request_id, &probes, &fixtures)));
+    }
+    let unproven_note = fixtures
+        .iter()
+        .filter(|report| report.state == ProofState::NoEvidence)
+        .map(|report| report.rule.clone())
+        .collect::<Vec<_>>();
+    let note = |response: &mut ServiceResponse| {
+        response.data = json!({
+            "fixtures": fixtures_json(&fixtures),
+            "loop": loop_json(&probes, &fixtures),
+        });
+        if !unproven_note.is_empty() {
+            response.summary.push_str(&format!(
+                " No example proves {} yet (no_evidence): add a flag and a pass example to its definition's examples.",
+                unproven_note.join(", ")
+            ));
+            for id in &unproven_note {
+                response.permitted_actions.push(format!(
+                    "wh change --kind rule --record-id {id} --definition '{{\"type\":\"rule\",\"examples\":[{{\"input\":\"...\",\"expected\":\"flag\",\"reason\":\"...\"}},{{\"input\":\"...\",\"expected\":\"pass\",\"reason\":\"...\"}}]}}' --preview"
+                ));
+            }
+        }
+    };
     if preview {
         let mut response = ServiceResponse::new(
             request_id,
@@ -273,6 +904,7 @@ pub(super) fn draft(
             "repeat this exact request without --preview to write it".into(),
             "cancel without changing the rulebook".into(),
         ];
+        note(&mut response);
         return Ok((checked, response, probes));
     }
     let written = rulebook::write(root, after).map_err(|error| {
@@ -288,6 +920,7 @@ pub(super) fn draft(
         "wh change --withdraw".into(),
         "wh check".into(),
     ];
+    note(&mut response);
     Ok((written, response, probes))
 }
 
@@ -306,32 +939,59 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
     let Some(kind) = request.kind else {
         return ask(request_id, "Missing --kind (mission, principle or rule).");
     };
+    let before = match rulebook::load(root) {
+        Ok(book) => Some(book),
+        Err(RulebookError::Missing) => None,
+        Err(error) => return rulebook_unreadable(request_id, &error),
+    };
+    // An edit to a rule that exists keeps what it does not name.
+    let existing = (kind == ChangeKind::Rule)
+        .then(|| {
+            let id = request.record_id.as_deref()?.trim();
+            before
+                .as_ref()?
+                .rules
+                .iter()
+                .find(|entry| entry.id.as_str() == id)
+                .map(|entry| entry.rule.clone())
+        })
+        .flatten();
     let missing = [
         (
             "--record-id",
             kind != ChangeKind::Mission && request.record_id.is_none(),
         ),
-        ("--content", request.content.is_none()),
+        ("--content", request.content.is_none() && existing.is_none()),
         (
             "--rationale",
-            kind == ChangeKind::Rule && request.rationale.is_none(),
+            kind == ChangeKind::Rule && request.rationale.is_none() && existing.is_none(),
         ),
     ]
     .into_iter()
     .filter_map(|(flag, absent)| absent.then_some(flag))
     .collect::<Vec<_>>();
     if !missing.is_empty() {
-        return ask(request_id, format!("Missing {}.", missing.join(", ")));
+        let mut question = format!("Missing {}.", missing.join(", "));
+        if kind == ChangeKind::Rule {
+            question = format!("{question} {}", shortest_rule_command(root, request));
+        }
+        return ask(request_id, question);
     }
-    let content = match bounded_input(request.content.clone(), "content", 16_000) {
-        Ok(content) => content,
-        Err(question) => return ask(request_id, question),
+    let content = match request.content.clone() {
+        None => existing
+            .as_ref()
+            .map(|rule| rule.statement.clone())
+            .unwrap_or_default(),
+        given => match bounded_input(given, "content", 16_000) {
+            Ok(content) => content,
+            Err(question) => return ask(request_id, question),
+        },
     };
-    let before = match rulebook::load(root) {
-        Ok(book) => Some(book),
-        Err(RulebookError::Missing) => None,
-        Err(error) => return rulebook_unreadable(request_id, &error),
-    };
+    let mut request = request.clone();
+    if request.rationale.is_none() {
+        request.rationale = existing.as_ref().map(|rule| rule.rationale.clone());
+    }
+    let request = &request;
     let mut after = match (&before, kind) {
         (Some(book), _) => book.clone(),
         (None, ChangeKind::Mission) => Rulebook {
@@ -393,11 +1053,16 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             }
             if kind == ChangeKind::Rule {
                 let current = after.rules.iter().find(|entry| entry.id == id);
-                let entry =
-                    match rule_of(request, content, current.map(|entry| &entry.rule), &after) {
-                        Ok(rule) => RuleEntry::new(id.clone(), rule),
-                        Err(question) => return ask(request_id, question),
-                    };
+                let entry = match rule_of(
+                    root,
+                    request,
+                    content,
+                    current.map(|entry| &entry.rule),
+                    &after,
+                ) {
+                    Ok(rule) => RuleEntry::new(id.clone(), rule),
+                    Err(question) => return ask(request_id, question),
+                };
                 match entry {
                     Ok(entry) => {
                         after.rules.retain(|entry| entry.id != id);
@@ -463,20 +1128,38 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
     if let Some(probed) = probes.first() {
         response.summary = format!("{} {}", probed.report.summary, response.summary);
     }
-    response.data = json!({
-        "record_id": id,
-        "path": RULEBOOK_PATH,
-        "preview_only": request.preview,
-        "written": !request.preview,
-        "reinstated": reinstated,
-        "revision": written.revision,
-        "diff": diff,
-        "digest": {
-            "before": before.as_ref().and_then(|book| digest_of(book, &id)),
-            "after": digest_of(&written, &id),
-        },
-        "probes": probes_json(&probes),
-    });
+    // The field-level before and after, as the page's pending band shows it.
+    let as_json = |book: &Rulebook| {
+        rulebook::render(book)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    };
+    let changes = as_json(&after)
+        .map(|after_json| {
+            crate::projection::diff::diff(before.as_ref().and_then(as_json).as_ref(), &after_json)
+                .into_iter()
+                .filter(|change| change.id == id)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    set_data(
+        &mut response,
+        json!({
+            "changes": changes,
+            "record_id": id,
+            "path": RULEBOOK_PATH,
+            "preview_only": request.preview,
+            "written": !request.preview,
+            "reinstated": reinstated,
+            "revision": written.revision,
+            "diff": diff,
+            "digest": {
+                "before": before.as_ref().and_then(|book| digest_of(book, &id)),
+                "after": digest_of(&written, &id),
+            },
+            "probes": probes_json(&probes),
+        }),
+    );
     response
 }
 
@@ -529,12 +1212,64 @@ fn principle_of(
 }
 
 fn rule_of(
+    root: &Path,
     request: &ChangeRequest,
     content: String,
     current: Option<&Rule>,
     book: &Rulebook,
 ) -> Result<Rule, String> {
-    let Some(ChangeDefinition::Rule {
+    let fields = request.rule.as_deref().cloned().unwrap_or_default();
+    let defined =
+        match request.definition.as_deref() {
+            Some(ChangeDefinition::Rule {
+                strength,
+                enforcer,
+                examples,
+                source,
+                paths,
+                exclude,
+                mode,
+                batch,
+                sweep,
+                sweep_priority,
+                sweep_unsure,
+            }) => {
+                conflicts(&fields, request.definition.as_deref())?;
+                Some((
+                    *strength,
+                    enforcer.clone(),
+                    examples.clone(),
+                    source.clone(),
+                    paths.clone(),
+                    exclude.clone(),
+                    *mode,
+                    *batch,
+                    *sweep,
+                    *sweep_priority,
+                    sweep_unsure.clone(),
+                ))
+            }
+            Some(ChangeDefinition::Principle { .. }) => return Err(
+                "A rule takes a rule definition ({\"type\": \"rule\", ...}), not a principle's."
+                    .into(),
+            ),
+            None => current.map(|rule| {
+                (
+                    rule.strength,
+                    rule.enforcer.clone(),
+                    rule.examples.clone(),
+                    Some(rule.source.clone()),
+                    rule.paths.clone(),
+                    rule.exclude.clone(),
+                    rule.mode,
+                    rule.batch,
+                    rule.sweep,
+                    rule.sweep_priority,
+                    rule.sweep_unsure.clone(),
+                )
+            }),
+        };
+    let (
         strength,
         enforcer,
         examples,
@@ -546,10 +1281,45 @@ fn rule_of(
         sweep,
         sweep_priority,
         sweep_unsure,
-    }) = request.definition.as_deref()
-    else {
-        return Err("Provide the rule's strength and its one enforcer as a rule definition: {\"type\": \"rule\", \"strength\": \"must\", \"enforcer\": {\"kind\": \"test\", \"command\": \"cargo test\"}}.".into());
+    ) = match (defined, fields.strength, fields.enforcer.clone()) {
+        (Some(defined), _, _) => defined,
+        (None, Some(strength), Some(enforcer)) => (
+            strength,
+            enforcer,
+            Vec::new(),
+            None,
+            Vec::new(),
+            None,
+            crate::domain::RuleMode::Tree,
+            None,
+            None,
+            None,
+            Vec::new(),
+        ),
+        (None, _, _) => return Err(shortest_rule_command(root, request)),
     };
+    // Flags (or the page's fields) change only what they name.
+    let strength = fields.strength.unwrap_or(strength);
+    let enforcer = fields.enforcer.clone().unwrap_or(enforcer);
+    let examples = fields.examples.clone().unwrap_or(examples);
+    let paths = fields.paths.clone().unwrap_or(paths);
+    let exclude = fields.exclude.clone().map_or(exclude, Some);
+    let mode = fields.mode.unwrap_or(mode);
+    let batch = fields.batch.map_or(batch, super::BatchField::batch);
+    let sweep = fields.sweep.or(sweep);
+    let sweep_priority = fields.sweep_priority.or(sweep_priority);
+    let sweep_unsure = fields.sweep_unsure.clone().unwrap_or(sweep_unsure);
+    let source = &source;
+    let enforcer = &enforcer;
+    let examples = &examples;
+    let paths = &paths;
+    let exclude = &exclude;
+    let mode = &mode;
+    let batch = &batch;
+    let sweep = &sweep;
+    let sweep_priority = &sweep_priority;
+    let sweep_unsure = &sweep_unsure;
+    let strength = &strength;
     if let crate::domain::Enforcer::Test { command }
     | crate::domain::Enforcer::Validator { command } = enforcer
     {
@@ -626,6 +1396,109 @@ fn rule_of(
     rule.validate()
         .map_err(|error| format!("The rule is not valid: {error}"))?;
     Ok(rule)
+}
+
+/// A flag that says something else than the `--definition` given with it.
+fn conflicts(
+    fields: &super::RuleFields,
+    definition: Option<&ChangeDefinition>,
+) -> Result<(), String> {
+    let Some(ChangeDefinition::Rule {
+        strength,
+        enforcer,
+        examples,
+        paths,
+        exclude,
+        mode,
+        batch,
+        sweep,
+        sweep_priority,
+        sweep_unsure,
+        ..
+    }) = definition
+    else {
+        return Ok(());
+    };
+    let mut clashes = Vec::new();
+    let mut clash = |name: &str, differs: bool| {
+        if differs {
+            clashes.push(name.to_string());
+        }
+    };
+    clash(
+        "--strength",
+        fields.strength.is_some_and(|value| value != *strength),
+    );
+    clash(
+        "the enforcer flag",
+        fields
+            .enforcer
+            .as_ref()
+            .is_some_and(|value| value != enforcer),
+    );
+    clash(
+        "the example flags",
+        fields
+            .examples
+            .as_ref()
+            .is_some_and(|value| value != examples),
+    );
+    clash(
+        "--path",
+        fields.paths.as_ref().is_some_and(|value| value != paths),
+    );
+    clash(
+        "--exclude",
+        fields
+            .exclude
+            .as_ref()
+            .is_some_and(|value| Some(value) != exclude.as_ref()),
+    );
+    clash("--mode", fields.mode.is_some_and(|value| value != *mode));
+    clash(
+        "--batch",
+        fields.batch.is_some_and(|value| value.batch() != *batch),
+    );
+    clash(
+        "--sweep",
+        fields.sweep.is_some_and(|value| Some(value) != *sweep),
+    );
+    clash(
+        "--sweep-priority",
+        fields
+            .sweep_priority
+            .is_some_and(|value| Some(value) != *sweep_priority),
+    );
+    clash(
+        "the unsure flags",
+        fields
+            .sweep_unsure
+            .as_ref()
+            .is_some_and(|value| value != sweep_unsure),
+    );
+    if clashes.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} and --definition say different things; give one of them.",
+            clashes.join(", ")
+        ))
+    }
+}
+
+/// What a person types to write a whole rule here: the shortest complete
+/// command, with this repository's test command when it has one.
+fn shortest_rule_command(root: &Path, request: &ChangeRequest) -> String {
+    let id = request.record_id.as_deref().unwrap_or("rule.<name>");
+    let enforcer = match crate::starter::detected_test_command(root) {
+        Some((command, _)) => format!("--test \"{command}\""),
+        None => {
+            "--ast '<tree-sitter query with @match>' --language <rust|typescript|python>".into()
+        }
+    };
+    format!(
+        "A new rule needs a strength and an enforcer. The shortest complete command here: wh change --kind rule --record-id {id} --content \"<what must hold>\" --rationale \"<why>\" --strength must {enforcer} --flag-example '<code it flags>' --pass-example '<code it passes>' --preview (or the --ast, --lint/--code, --formatter, --test or --validator flag that fits; --definition takes the same as JSON)."
+    )
 }
 
 /// Take a rule or principle out of the rulebook and record why in its
@@ -723,17 +1596,20 @@ fn retire(
         Ok(drafted) => drafted,
         Err(response) => return *response,
     };
-    response.data = json!({
-        "retire": target,
-        "title": title,
-        "reason": reason,
-        "path": RULEBOOK_PATH,
-        "preview_only": request.preview,
-        "written": !request.preview,
-        "revision": written.revision,
-        "diff": {"before": entry_json(&before, target), "after": Value::Null},
-        "digest": {"before": digest_of(&before, target), "after": Value::Null},
-    });
+    set_data(
+        &mut response,
+        json!({
+            "retire": target,
+            "title": title,
+            "reason": reason,
+            "path": RULEBOOK_PATH,
+            "preview_only": request.preview,
+            "written": !request.preview,
+            "revision": written.revision,
+            "diff": {"before": entry_json(&before, target), "after": Value::Null},
+            "digest": {"before": digest_of(&before, target), "after": Value::Null},
+        }),
+    );
     response
 }
 
@@ -774,13 +1650,16 @@ fn require_served(
         Ok(drafted) => drafted,
         Err(response) => return *response,
     };
-    response.data = json!({
-        "require_served": strict,
-        "path": RULEBOOK_PATH,
-        "preview_only": request.preview,
-        "written": !request.preview,
-        "revision": written.revision,
-    });
+    set_data(
+        &mut response,
+        json!({
+            "require_served": strict,
+            "path": RULEBOOK_PATH,
+            "preview_only": request.preview,
+            "written": !request.preview,
+            "revision": written.revision,
+        }),
+    );
     response
 }
 
@@ -1106,12 +1985,17 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
             "wh change --retire <id> --rationale <why>".into(),
             "wh change --require-served false".into(),
         ];
+        let links = crate::projection::page::link_changes(
+            committed(root).and_then(Result::ok).as_ref(),
+            &current,
+        );
         response.data = json!({
             "require_served": true,
             "coverage": {
                 "unserved": coverage.unserved.iter().map(RecordId::as_str).collect::<Vec<_>>(),
                 "unanchored": coverage.unanchored.iter().map(RecordId::as_str).collect::<Vec<_>>(),
             },
+            "links": links,
         });
         return response;
     }

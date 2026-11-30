@@ -406,7 +406,12 @@
           "$ref": "#/$defs/nonempty"
         },
         "path": {
-          "type": "string"
+          "type": "string",
+          "description": "The file the input stands for: it picks the language, and a path the rule's paths do not cover proves scope (the rule must pass it). For a script that reads WH_PATHS, the input is written at this path and the script runs over it."
+        },
+        "fixture": {
+          "type": "string",
+          "description": "For a command enforcer (lint, formatter, test, validator): a repository directory holding a small project, by convention whetstone/fixtures/<rule>/<name>/. The rule's command runs in a scratch copy of it; non-zero exit (or the lint code reported) is flag, zero is pass, exit 69, a timeout or a missing tool is unknown. Not allowed on an AST rule."
         }
       }
     },
