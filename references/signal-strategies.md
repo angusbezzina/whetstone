@@ -131,6 +131,31 @@ run to a result, and an unexplained failure must not read as a violation.
 Whetstone holds no agent-desktop code; the tool is one command a
 repository's own script calls.
 
+## Proving a rule
+
+Every enforcer above is only as good as what it was shown. Before a rule is
+written, give it at least one input it must flag and one it must pass, and
+run them against the rule's own enforcer:
+
+1. Write the narrowest rule that fits, as `should`: one enforcer, a flag
+   example and a pass example (`--flag-example`, `--pass-example`, each with
+   the path the input stands for; a command rule takes a fixture directory
+   instead). A template (`wh change --template list`) fills all of this in
+   from a few parameters, and `wh change --from-diff <commit>` turns a
+   reviewer's correction into the pair.
+2. Preview (`--preview --json`) and read `data.loop`: the proof, why an
+   example does not hold (no match, or matched at line N), and what the
+   enforcer matches across the repository. Correct the query, the command
+   or the example, and preview again, until the proof is `proven` and the
+   repository's matches are the ones intended.
+3. Write the draft and stop. A person accepts it, and makes it `must` once
+   it has been trialled.
+
+A sentence of guidance that holds several checks becomes several narrow
+rules, each serving the same principle. What no enforcer can check stays in
+the principle's text and the rule's rationale: it is never presented as
+enforced.
+
 ## Raw patterns
 
 Raw regex is not an enforcement strategy. Use a native-tool binding or an

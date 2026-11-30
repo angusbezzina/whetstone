@@ -384,10 +384,10 @@ fn the_file_holds_only_valid_rules_and_an_agent_never_widens_a_sweep() {
         "Something.",
     ]);
     assert_eq!(missing["state"], "needs_input");
-    assert_eq!(
-        missing["blocking_questions"],
-        json!(["Missing --rationale."])
-    );
+    assert!(missing["blocking_questions"][0]
+        .as_str()
+        .expect("question")
+        .starts_with("Missing --rationale. A new rule needs a strength and an enforcer."));
     let before = repo.text();
     let invalid = repo.wh(&[
         "change",
@@ -475,5 +475,295 @@ fn the_file_holds_only_valid_rules_and_an_agent_never_widens_a_sweep() {
             .as_str()
             .is_some_and(|summary| summary.contains("missing field `mission`")),
         "{broken}"
+    );
+}
+
+fn dbg_rule(examples: Value) -> String {
+    let mut definition: Value = serde_json::from_str(&rule_definition("must")).expect("JSON");
+    definition["examples"] = examples;
+    definition.to_string()
+}
+
+fn with_mission(repo: &Repo) {
+    let mission = repo.wh(&[
+        "change",
+        "--kind",
+        "mission",
+        "--content",
+        "Ship working code.",
+    ]);
+    assert_eq!(mission["state"], "success", "{mission:#}");
+}
+
+fn change_rule(repo: &Repo, definition: &str, extra: &[&str]) -> Value {
+    let mut args = vec![
+        "change",
+        "--kind",
+        "rule",
+        "--record-id",
+        "rule.no-dbg",
+        "--content",
+        "No dbg! is left in the source.",
+        "--rationale",
+        "Debug output is unfinished work.",
+        "--definition",
+        definition,
+    ];
+    args.extend_from_slice(extra);
+    repo.wh(&args)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_draft_runs_its_fixtures_and_a_failing_example_is_refused() {
+    let repo = Repo::new();
+    with_mission(&repo);
+    let before = repo.text();
+    let proven = dbg_rule(json!([
+        {"input": "fn f() { dbg!(1); }\n", "expected": "flag", "reason": "A debug macro.", "path": "src/lib.rs"},
+        {"input": "fn f() {}\n", "expected": "pass", "reason": "Nothing left.", "path": "src/lib.rs"},
+        {"input": "fn f() { dbg!(1); }\n", "expected": "pass", "reason": "Out of scope.", "path": "tests/a.rs"},
+    ]));
+
+    // Preview: expected against actual per example, nothing written.
+    let preview = change_rule(&repo, &proven, &["--preview"]);
+    assert_eq!(preview["state"], "needs_decision", "{preview:#}");
+    let report = &preview["data"]["fixtures"][0];
+    assert_eq!(report["rule"], "rule.no-dbg");
+    assert_eq!(report["state"], "proven", "{report:#}");
+    assert_eq!(report["examples"][0]["actual"], "flag");
+    assert_eq!(report["examples"][0]["location"], "src/lib.rs:1");
+    assert_eq!(report["examples"][2]["actual"], "pass");
+    assert_eq!(repo.text(), before);
+
+    // A failing example is refused with the example named.
+    let failing = dbg_rule(json!([
+        {"input": "fn f() { todo!(); }\n", "expected": "flag", "reason": "Wrong macro.", "path": "src/lib.rs"},
+        {"input": "fn f() {}\n", "expected": "pass", "reason": "Nothing left.", "path": "src/lib.rs"},
+    ]));
+    let refused = change_rule(&repo, &failing, &[]);
+    assert_eq!(refused["state"], "needs_input", "{refused:#}");
+    assert_eq!(refused["data"]["written"], false);
+    assert_eq!(refused["data"]["fixtures"][0]["state"], "failing");
+    assert!(refused["blocking_questions"][0]
+        .as_str()
+        .expect("question")
+        .starts_with("rule.no-dbg example 1 expects flag and the enforcer said pass"));
+    assert_eq!(repo.text(), before);
+
+    // A person may write it unproven, saying why.
+    let forced = change_rule(&repo, &failing, &["--allow-unvalidated"]);
+    assert_eq!(forced["state"], "success", "{forced:#}");
+    assert_eq!(forced["data"]["fixtures"][0]["state"], "failing");
+    assert_ne!(repo.text(), before);
+
+    // The proven definition replaces it and is written.
+    let written = change_rule(&repo, &proven, &[]);
+    assert_eq!(written["state"], "success", "{written:#}");
+    assert_eq!(written["data"]["fixtures"][0]["state"], "proven");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rule_without_examples_is_written_and_told_it_has_no_evidence() {
+    let repo = Repo::new();
+    with_mission(&repo);
+    let response = draft_rule(&repo, "must");
+    assert_eq!(response["state"], "success", "{response:#}");
+    assert_eq!(response["data"]["fixtures"][0]["state"], "no_evidence");
+    assert!(response["summary"]
+        .as_str()
+        .expect("summary")
+        .contains("No example proves rule.no-dbg yet"));
+    assert!(response["permitted_actions"]
+        .as_array()
+        .expect("actions")
+        .iter()
+        .any(|action| action
+            .as_str()
+            .is_some_and(|action| action.contains("--record-id rule.no-dbg")
+                && action.contains("\"expected\":\"flag\""))));
+}
+
+#[cfg(unix)]
+#[test]
+fn every_enforcer_kind_is_drafted_previewed_and_edited_with_flags_only() {
+    let repo = Repo::new();
+    with_mission(&repo);
+    for (path, text) in [
+        ("tools/ok.sh", "#!/bin/sh\nexit 0\n"),
+        ("whetstone/checks/ok.sh", "#!/bin/sh\nexit 0\n"),
+    ] {
+        let target = repo.root.join(path);
+        fs::create_dir_all(target.parent().expect("parent")).expect("dir");
+        fs::write(target, text).expect("write");
+    }
+    let query = "((macro_invocation macro: (identifier) @name) @match (#eq? @name \"dbg\"))";
+    let cases: Vec<(&str, Vec<&str>, Value)> = vec![
+        (
+            "rule.ast",
+            vec![
+                "--ast",
+                query,
+                "--language",
+                "rust",
+                "--path",
+                "src/**",
+                "--flag-example",
+                "fn f() { dbg!(1); }\n",
+                "--flag-path",
+                "src/lib.rs",
+                "--pass-example",
+                "fn f() {}\n",
+                "--pass-path",
+                "src/lib.rs",
+            ],
+            json!({"kind": "ast", "query": query, "language": "rust"}),
+        ),
+        (
+            "rule.lint",
+            vec!["--lint", "sh tools/ok.sh", "--code", "X1"],
+            json!({"kind": "lint", "tool": "sh tools/ok.sh", "code": "X1"}),
+        ),
+        (
+            "rule.fmt",
+            vec!["--formatter", "sh tools/ok.sh"],
+            json!({"kind": "formatter", "tool": "sh tools/ok.sh"}),
+        ),
+        (
+            "rule.test",
+            vec!["--test", "sh tools/ok.sh"],
+            json!({"kind": "test", "command": "sh tools/ok.sh"}),
+        ),
+        (
+            "rule.script",
+            vec![
+                "--validator",
+                "sh whetstone/checks/ok.sh",
+                "--mode",
+                "change",
+                "--batch",
+                "by-file",
+                "--exclude",
+                "none",
+            ],
+            json!({"kind": "validator", "command": "sh whetstone/checks/ok.sh"}),
+        ),
+    ];
+    for (id, flags, enforcer) in cases {
+        let mut args = vec![
+            "change",
+            "--kind",
+            "rule",
+            "--record-id",
+            id,
+            "--content",
+            "It holds.",
+            "--rationale",
+            "It matters.",
+            "--strength",
+            "must",
+        ];
+        args.extend(flags.iter().copied());
+        let mut preview = args.clone();
+        preview.push("--preview");
+        let previewed = repo.wh(&preview);
+        assert_eq!(previewed["state"], "needs_decision", "{id}: {previewed:#}");
+        let written = repo.wh(&args);
+        assert_eq!(written["state"], "success", "{id}: {written:#}");
+        let rule = |book: &Value| {
+            book["rules"]
+                .as_array()
+                .expect("rules")
+                .iter()
+                .find(|rule| rule["id"] == id)
+                .cloned()
+                .expect("the rule")
+        };
+        let drafted = rule(&repo.rulebook());
+        assert_eq!(drafted["enforcer"], enforcer, "{id}");
+        assert_eq!(drafted["strength"], "must");
+
+        // An edit names one field and keeps the rest.
+        let edited = repo.wh(&[
+            "change",
+            "--kind",
+            "rule",
+            "--record-id",
+            id,
+            "--strength",
+            "should",
+        ]);
+        assert_eq!(edited["state"], "success", "{id}: {edited:#}");
+        let after = rule(&repo.rulebook());
+        assert_eq!(after["strength"], "should");
+        let mut expected = drafted.clone();
+        expected["strength"] = json!("should");
+        assert_eq!(after, expected, "{id}: only the strength changed");
+    }
+    let script = repo.rulebook()["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .find(|rule| rule["id"] == "rule.script")
+        .cloned()
+        .expect("script rule");
+    assert_eq!(script["mode"], "change");
+    assert_eq!(script["batch"], "by-file");
+    assert_eq!(script["exclude"], json!([]));
+    let ast = repo.rulebook()["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .find(|rule| rule["id"] == "rule.ast")
+        .cloned()
+        .expect("ast rule");
+    assert_eq!(ast["examples"][0]["path"], "src/lib.rs");
+    assert_eq!(ast["paths"], json!(["src/**"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_flag_that_contradicts_the_definition_and_too_little_to_write_a_rule_are_asked_about() {
+    let repo = Repo::new();
+    with_mission(&repo);
+    let clash = repo.wh(&[
+        "change",
+        "--kind",
+        "rule",
+        "--record-id",
+        "rule.no-dbg",
+        "--content",
+        "No dbg!.",
+        "--rationale",
+        "Unfinished.",
+        "--definition",
+        &rule_definition("must"),
+        "--strength",
+        "should",
+    ]);
+    assert_eq!(clash["state"], "needs_input", "{clash:#}");
+    assert!(clash["blocking_questions"][0]
+        .as_str()
+        .expect("question")
+        .contains("--strength and --definition say different things"));
+    let little = repo.wh(&[
+        "change",
+        "--kind",
+        "rule",
+        "--record-id",
+        "rule.new",
+        "--content",
+        "Something.",
+        "--rationale",
+        "Why.",
+    ]);
+    assert_eq!(little["state"], "needs_input");
+    assert!(
+        little["blocking_questions"][0]
+            .as_str()
+            .expect("question")
+            .contains("wh change --kind rule --record-id rule.new --content"),
+        "{little:#}"
     );
 }

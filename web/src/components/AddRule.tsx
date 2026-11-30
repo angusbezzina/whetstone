@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Suggestion } from "@/api";
+import type { FixtureReport, Suggestion, TemplateInfo } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -7,6 +7,100 @@ import { Textarea } from "@/components/ui/textarea";
 import { ChevronDown } from "lucide-react";
 import { useDash } from "@/state";
 import { BLANK, RuleForm, blankServing } from "./RuleForm";
+import { Command, Proof } from "./marks";
+
+/** A rule from a template: its parameters in, the drafted rule and its
+ * examples run (`wh change --template ... --preview`), then written. The
+ * rule starts as a soft rule. */
+function FromTemplate({ templates, onDone }: { templates: TemplateInfo[]; onDone: () => void }) {
+  const { run, composing } = useDash();
+  const [name, setName] = useState(templates[0]?.name ?? "");
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [shown, setShown] = useState<{ fixtures: FixtureReport[]; command: string | null; text: string } | null>(null);
+  const template = templates.find((entry) => entry.name === name);
+  if (!template) return <p className="text-ink-2 italic">No template is available.</p>;
+  const params = template.params
+    .filter((param) => values[param.name]?.trim())
+    .map((param) => `${param.name}=${values[param.name].trim()}`);
+  const ready = template.params.every((param) => !param.required || values[param.name]?.trim());
+  const send = async (preview: boolean) => {
+    setBusy(true);
+    const outcome = await run(
+      { template: name, params, serves: composing?.serves, preview: preview || undefined },
+      "Drafted from the template as a soft rule. Review it in the pending changes.",
+    );
+    setBusy(false);
+    const data = (outcome.response?.data ?? {}) as { fixtures?: FixtureReport[]; write_command?: string; command?: string };
+    if (outcome.ok && !preview) onDone();
+    else
+      setShown({
+        fixtures: data.fixtures ?? [],
+        command: data.write_command ?? data.command ?? null,
+        text: outcome.response?.blocking_questions[0] ?? outcome.response?.summary ?? "",
+      });
+  };
+  return (
+    <div className="grid gap-3">
+      <label className="grid gap-1">
+        <span className="label">Template</span>
+        <select
+          value={name}
+          onChange={(event) => {
+            setName(event.target.value);
+            setValues({});
+            setShown(null);
+          }}
+          className="h-9 border border-rule bg-background px-2 text-[0.9375rem]"
+        >
+          {templates.map((entry) => (
+            <option key={entry.name} value={entry.name}>
+              {entry.name}
+            </option>
+          ))}
+        </select>
+        <span className="text-[0.875rem] text-ink-2">{template.summary}</span>
+      </label>
+      {template.params.map((param) => (
+        <label key={param.name} className="grid gap-1">
+          <span className="label">
+            {param.name}
+            {param.required ? "" : " (optional)"}
+          </span>
+          <input
+            value={values[param.name] ?? ""}
+            placeholder={param.default ?? ""}
+            onChange={(event) => setValues({ ...values, [param.name]: event.target.value })}
+            className="h-8 border border-input bg-background px-2 font-mono text-[0.8125rem]"
+          />
+          <span className="text-[0.8125rem] text-ink-3">{param.help}</span>
+        </label>
+      ))}
+      <Command text={template.command} />
+      {shown ? (
+        <div role="status" className="grid gap-1 border border-frame p-3 text-[0.9375rem]">
+          {shown.fixtures.map((report) => (
+            <span key={report.rule} className="flex flex-wrap items-center gap-2">
+              <Proof state={report.state} />
+              <code>{report.rule}</code>
+              <span className="text-ink-2">{report.summary}</span>
+            </span>
+          ))}
+          {!shown.fixtures.length ? <p className="text-ink-2">{shown.text}</p> : null}
+          {shown.command ? <Command text={shown.command} /> : null}
+        </div>
+      ) : null}
+      <span className="flex flex-wrap gap-2">
+        <Button disabled={busy || !ready} onClick={() => send(false)}>
+          {busy ? "Checking…" : "Add as a draft"}
+        </Button>
+        <Button variant="outline" disabled={busy || !ready} onClick={() => send(true)}>
+          Run the examples
+        </Button>
+      </span>
+    </div>
+  );
+}
 
 function Adopt({ suggestion }: { suggestion: Suggestion }) {
   const { run } = useDash();
@@ -174,6 +268,7 @@ export function AddRule({ onClose }: { onClose: () => void }) {
           {[
             ["suggested", `Suggested (${suggestions.length})`],
             ["write", "Write one"],
+            ["template", "From a template"],
             ["guidelines", "From your guidelines"],
           ].map(([value, label]) => (
             <TabsTrigger
@@ -221,6 +316,9 @@ export function AddRule({ onClose }: { onClose: () => void }) {
         </TabsContent>
         <TabsContent value="write">
           <RuleForm initial={{ id: null, statement: "", rationale: "", definition }} submitLabel="Add as a draft" onDone={onClose} onCancel={onClose} />
+        </TabsContent>
+        <TabsContent value="template">
+          <FromTemplate templates={data?.current?.templates ?? []} onDone={onClose} />
         </TabsContent>
         <TabsContent value="guidelines">
           <Guidelines />

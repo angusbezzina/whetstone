@@ -26,6 +26,7 @@ use super::{
 
 pub(crate) mod findings;
 mod fixes;
+mod proofs;
 mod report;
 
 pub(crate) use report::{code_tree_digest, Finding, SnapshotBinding};
@@ -143,8 +144,42 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         _ => FileSet::repository(&project).unwrap_or_default(),
     }
     .retain(|path| !crate::wire::is_generated(path));
+    // CI proves the rules a change touched: their fixtures run beside the
+    // code's gates.
+    let to_prove = match (request.fixtures, request.ci, request.base.as_deref()) {
+        (true, _, _) => selection.rules.iter().collect::<Vec<_>>(),
+        (false, true, Some(base)) => {
+            proofs::changed_since(&project, base, &selection.rules, &selection.changed_paths)
+        }
+        _ => Vec::new(),
+    };
     if request.dry_run {
-        return dry_run_response(request_id, &request, &rulebook, &selection);
+        let mut response = dry_run_response(request_id, &request, &rulebook, &selection);
+        response.data["fixtures"] = proofs::dry_run_ids(&to_prove);
+        if !to_prove.is_empty() {
+            response.summary.push_str(&format!(
+                "\nThe fixtures of {} rule(s) would run.",
+                to_prove.len()
+            ));
+        }
+        return response;
+    }
+    if request.fixtures {
+        let Some(layout) = layout.as_ref() else {
+            return unknown_response(
+                "check",
+                request_id,
+                "Fixtures run inside a Git repository; this is not one.".into(),
+            );
+        };
+        if selection.rules.is_empty() {
+            return unknown_response(
+                "check",
+                request_id,
+                "No rule is selected, so no fixture ran, which is not a pass.".into(),
+            );
+        }
+        return proofs::fixtures_response(request_id, layout, &rulebook, &selection.rules);
     }
     let snapshot = match compute_check_snapshot(&project, &request.rules) {
         Ok(snapshot) => snapshot,
@@ -336,6 +371,12 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         response.data["coverage"] = coverage_json(coverage);
     }
     attach_findings(&mut response, sweep_findings.as_ref());
+    if let (Some(layout), true) = (layout.as_ref(), request.ci) {
+        let started = std::time::Instant::now();
+        let finder = proofs::line_finder(&project);
+        let gates = proofs::run(layout, &finder, &to_prove);
+        proofs::fold(&mut response, gates, started.elapsed().as_secs_f64());
+    }
     response
 }
 

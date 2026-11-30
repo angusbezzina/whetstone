@@ -37,6 +37,10 @@ host-specific code. A check's evidence (command output) is written under
   `mode` (`tree`, or `change`: checked only against a base), and the sweep
   fields `sweep`, `sweep_priority`, `sweep_unsure` and `batch` (`by-file`,
   `by-crate`);
+  each example is `{input, expected: pass|flag, reason}` with an optional
+  `path` (the file the input stands for) and, for a command enforcer, an
+  optional `fixture` (a repository directory the command runs in, by
+  convention `whetstone/fixtures/<rule>/<name>/`);
 - `retired`: the ids taken out of the rulebook, each with its reason;
 - `require_served` (optional, default false): strict mode, under which
   `wh change --accept` refuses a rulebook in which a principle has no rule
@@ -48,6 +52,14 @@ error naming the field. The writer keeps a stable layout (entries sorted by
 id) so a diff shows only what changed. A revision is the commit that last
 touched the file; a rule's digest is the sha256 of its canonical JSON. A
 host reads the file directly; it never needs `wh` to do so.
+
+A rule's examples are its fixtures: `wh check --fixtures` runs each against
+the rule's own enforcer and reports the rule's proof (`proven`, `failing`,
+`no_evidence`, `unknown`, `not_run`; only `proven` is good). An AST example
+is parsed in memory; a command example runs in a scratch copy of its
+fixture under `.git/whetstone/`, where the report is kept as evidence for
+the rule's digest and the fixture's. Proof is computed, never stored in
+the file.
 
 ### findings.json
 
@@ -85,6 +97,15 @@ Every command with `--json` returns `whetstone.command-response.v1`
 `--json` never prompts. A failed check's findings each carry a repair route
 and the exact `wh check --rule <id>` that rechecks them, so an agent can
 repair and recheck in a loop without knowing anything else about Whetstone.
+
+Bare `wh --json` (and `wh dash --json`) carries the rulebook map in
+`data.current`: the same projection the dashboard renders, with each rule's
+proof and the `wh` command behind each action. Every `wh change` answer
+carries `data.command`, the command line that makes it (and
+`data.write_command` for a preview), and a rule's preview carries
+`data.fixtures` and `data.loop` (the proof, why an example fails, what the
+enforcer matches in the repository, and the next step), so an agent can
+write a rule and prove it from the envelope alone.
 
 ## Rules and enforcers
 

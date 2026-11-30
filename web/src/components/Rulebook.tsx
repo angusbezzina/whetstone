@@ -6,7 +6,7 @@ import type { Principle } from "@/api";
 import { day, useDash } from "@/state";
 import { AddRule, StartingSet, SuggestionRow } from "./AddRule";
 import { InlineText } from "./InlineText";
-import { Delta } from "./marks";
+import { Command, Delta, Proof } from "./marks";
 import { RuleRow } from "./RuleRow";
 import { Section } from "./Section";
 
@@ -59,16 +59,28 @@ function ServedBy({ principle }: { principle: Principle }) {
   );
   if (principle.served_by.length) {
     return (
-      <span className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[0.8125rem] text-ink-2">
-        <span className="label">Served by</span>
-        {principle.served_by.map((id) => {
-          const found = rules.find((entry) => entry.rule.id === id);
-          return (
-            <button key={id} type="button" onClick={() => focusRule(id)} className="cursor-pointer text-left underline decoration-rule underline-offset-4 hover:decoration-foreground">
-              {found ? `${found.number} ${found.rule.statement}` : id}
-            </button>
-          );
-        })}
+      <span className="mt-1 grid gap-1 text-[0.8125rem] text-ink-2">
+        <span className="label">Served by, and what each link checks</span>
+        <ul className="grid gap-1">
+          {principle.served_by.map((id) => {
+            const found = rules.find((entry) => entry.rule.id === id);
+            return (
+              <li key={id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <Proof state={found?.rule.proof?.state} />
+                <button type="button" onClick={() => focusRule(id)} className="cursor-pointer text-left underline decoration-rule underline-offset-4 hover:decoration-foreground">
+                  {found ? `${found.number} ${found.rule.statement}` : id}
+                </button>
+                {found ? (
+                  <span className="text-ink-3">
+                    {found.rule.check.label}
+                    {" in "}
+                    {found.rule.paths.length ? found.rule.paths.map((path) => <code key={path} className="mr-1">{path}</code>) : "every file"}
+                  </span>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
       </span>
     );
   }
@@ -85,19 +97,88 @@ function ServedBy({ principle }: { principle: Principle }) {
   );
 }
 
+/** A principle in the owner's own words, drafted through `wh change`. */
+function OwnPrinciple({ done }: { done: () => void }) {
+  const { run, data } = useDash();
+  const [id, setId] = useState("principle.");
+  const [statement, setStatement] = useState("");
+  const [why, setWhy] = useState("");
+  const ready = id.trim().length > "principle.".length && statement.trim();
+  const command = data?.current?.commands.principle;
+  return (
+    <div className="mt-3 grid max-w-[44rem] gap-2 border border-frame p-3">
+      <label className="label" htmlFor="own-principle-id">Id</label>
+      <input id="own-principle-id" value={id} onChange={(event) => setId(event.target.value)} className="h-8 border border-input bg-background px-2 font-mono text-[0.8125rem]" />
+      <label className="label" htmlFor="own-principle">Principle</label>
+      <input id="own-principle" value={statement} onChange={(event) => setStatement(event.target.value)} className="h-8 border border-input bg-background px-2 text-[0.9375rem]" />
+      <label className="label" htmlFor="own-principle-why">Why (optional)</label>
+      <input id="own-principle-why" value={why} onChange={(event) => setWhy(event.target.value)} className="h-8 border border-input bg-background px-2 text-[0.9375rem]" />
+      {command ? <Command text={command} /> : null}
+      <span className="flex gap-2">
+        <Button
+          size="sm"
+          disabled={!ready}
+          onClick={async () => {
+            const outcome = await run(
+              { kind: "principle", record_id: id.trim(), content: statement.trim(), rationale: why.trim() || null },
+              "The principle is drafted.",
+            );
+            if (outcome.ok) done();
+          }}
+        >
+          Save draft
+        </Button>
+        <Button variant="ghost" size="sm" onClick={done}>Cancel</Button>
+      </span>
+    </div>
+  );
+}
+
+/** Strict mode (`require_served`): accepting refuses a rulebook in which a
+ * principle has no rule or a rule serves none. */
+function Strict() {
+  const { data, editable, run } = useDash();
+  const strict = data?.current?.principle_coverage.require_served ?? false;
+  const command = data?.current?.commands.strict;
+  if (!editable) {
+    return strict ? <p className="label">Every principle served (strict)</p> : null;
+  }
+  return (
+    <div className="grid justify-items-start gap-1">
+      <label className="flex cursor-pointer items-center gap-2 text-[0.875rem]">
+        <input
+          type="checkbox"
+          checked={strict}
+          onChange={() => run({ require_served: !strict }, strict ? "Strict mode is drafted off." : "Strict mode is drafted on: accepting refuses a gap.")}
+          className="size-4 accent-[var(--primary)]"
+        />
+        Accept only when every principle is served (strict)
+      </label>
+      {command ? <Command text={command} /> : null}
+    </div>
+  );
+}
+
 function Principles() {
   const { data, editable, showIds, run } = useDash();
   const principles = data?.current?.principles ?? [];
   const offered = (data?.current?.suggestions ?? []).filter((suggestion) => suggestion.kind === "principle");
-  const [all, setAll] = useState(false);
   const [adopting, setAdopting] = useState(false);
-  const shown = all ? principles : principles.slice(0, 5);
+  const [writing, setWriting] = useState(false);
+  const [retiring, setRetiring] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const shown = principles;
   const pending = new Set((data?.current?.pending?.changes ?? []).filter((change) => change.kind === "principle").map((change) => change.id));
   return (
     <Section
       id="principles"
       title={<span className={heading}>Principles</span>}
-      meta={<p className="text-[0.875rem] text-ink-2">What the rules serve. No tool checks a principle; the rules that serve it do.</p>}
+      meta={
+        <div className="grid gap-2">
+          <p className="text-[0.875rem] text-ink-2">What the rules serve. No tool checks a principle; the rules that serve it do.</p>
+          <Strict />
+        </div>
+      }
       folded={`${principles.length} ${principles.length === 1 ? "principle" : "principles"}`}
     >
       {principles.length ? (
@@ -130,7 +211,41 @@ function Principles() {
                   {principle.source}
                   {showIds ? ` · ${principle.id}` : ""}
                 </span>
+                {principle.rationale ? <span className="mt-0.5 block text-[0.875rem] text-ink-2 italic">{principle.rationale}</span> : null}
                 <ServedBy principle={principle} />
+                {editable && retiring === principle.id ? (
+                  <span className="mt-2 grid max-w-[44rem] gap-2 border border-frame p-3">
+                    <label htmlFor={`retire-${principle.id}`} className="label">Why retire it (required)</label>
+                    <input
+                      id={`retire-${principle.id}`}
+                      value={reason}
+                      onChange={(event) => setReason(event.target.value)}
+                      className="h-8 border border-input bg-background px-2 text-[0.9375rem]"
+                    />
+                    {principle.commands.retire ? <Command text={principle.commands.retire} /> : null}
+                    <span className="flex gap-2">
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        disabled={!reason.trim()}
+                        onClick={async () => {
+                          const outcome = await run({ retire: principle.id, rationale: reason.trim() }, `${principle.id} is retired in the draft.`);
+                          if (outcome.ok) {
+                            setRetiring(null);
+                            setReason("");
+                          }
+                        }}
+                      >
+                        Retire this principle
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => setRetiring(null)}>Cancel</Button>
+                    </span>
+                  </span>
+                ) : editable ? (
+                  <Button variant="ghost" size="sm" className="-ml-3 h-7 text-ink-3" onClick={() => { setRetiring(principle.id); setReason(""); }}>
+                    Retire
+                  </Button>
+                ) : null}
               </span>
             </li>
           ))}
@@ -142,9 +257,9 @@ function Principles() {
         </div>
       )}
       <div className="mt-2 flex flex-wrap gap-2">
-        {principles.length > shown.length ? (
-          <Button variant="ghost" size="sm" className="-ml-3" onClick={() => setAll(true)}>
-            Show all {principles.length}
+        {editable ? (
+          <Button variant="ghost" size="sm" className="-ml-3" aria-expanded={writing} onClick={() => setWriting(!writing)}>
+            <Plus /> {writing ? "Close" : "Write your own principle"}
           </Button>
         ) : null}
         {editable && offered.length ? (
@@ -153,6 +268,7 @@ function Principles() {
           </Button>
         ) : null}
       </div>
+      {writing ? <OwnPrinciple done={() => setWriting(false)} /> : null}
       {adopting ? (
         <ul className="mt-2 border-t border-rule">
           {offered.map((suggestion) => (

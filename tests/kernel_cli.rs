@@ -155,7 +155,15 @@ const AGREEMENT: [&str; 6] = [
 
 #[test]
 fn bare_json_is_truthful_read_only_orientation() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // In a repository with a rulebook, bare `wh` is the map.
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let map = json(&run(&["--json"], repository));
+    assert_eq!(map["workflow"], "orientation");
+    assert_eq!(map["data"]["read_only"], true);
+    assert!(map["data"]["current"]["groups"].is_array(), "{map}");
+    // Elsewhere, it names the commands.
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path();
     let output = run(&["--json"], root);
     assert!(output.status.success());
     let value = json(&output);

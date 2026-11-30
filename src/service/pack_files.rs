@@ -165,6 +165,16 @@ impl<'a> Tree<'a> {
         self.modes.contains_key(path)
     }
 
+    /// The tracked files under `directory`.
+    pub(super) fn under(&self, directory: &str) -> Vec<String> {
+        let prefix = format!("{}/", directory.trim_end_matches('/'));
+        self.modes
+            .keys()
+            .filter(|path| path.starts_with(&prefix))
+            .cloned()
+            .collect()
+    }
+
     /// The file as committed, or why it cannot travel.
     pub(super) fn file(&self, path: &str) -> Result<PackedFile, String> {
         if let Some(known) = self.read.borrow().get(path) {

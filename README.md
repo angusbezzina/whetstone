@@ -28,6 +28,9 @@ host can work.
   `AGENTS.md`: how to check, read the envelope, repair, explain a finding and
   propose a rule. An agent that can run a shell command and read a file needs
   nothing else.
+- **Everything is done with `wh`.** The terminal is the primary surface;
+  `wh dash` is a view of the same envelope for people, and it writes only
+  through `wh change`.
 
 ## Install
 
@@ -60,10 +63,14 @@ the installer put there.
 | `wh init` | Inspect the repository, draft the mission, principles and starter rules, and wire the Git hooks and the CI check. |
 | `wh dash` | Open the local dashboard: the rulebook, the drafts, and the changelog from Git. |
 | `wh change` | Draft an edit to the rulebook, retire a rule, then accept (commit) or withdraw the drafts. |
-| `wh check` | Run the rules and return findings, at pre-commit, pre-push, CI or as a sweep. |
-| `wh explain` | Say why a rule or a finding exists: the rule, its enforcer, what it covers, the principle it serves and the commits that accepted it. |
+| `wh check` | Run the rules and return findings, at pre-commit, pre-push, CI or as a sweep; `--fixtures` runs the rules' own examples. |
+| `wh explain` | Say why a rule, a finding, a principle or the mission exists: the rule, its enforcer and proof, what it covers, the chain up to the mission and the commits that accepted it. |
 
-Bare `wh` is read-only orientation. Every command takes `--json` and then
+Bare `wh` is read-only. In a repository with a rulebook it prints the map:
+the mission, each principle with the rules that serve it and their proof,
+the rules that serve none, health with the command that fixes each
+problem, and any drafts with the principle links they change; elsewhere it
+names the commands. Every command takes `--json` and then
 answers with `whetstone.command-response.v1`
 ([schema](references/command-response-v1.schema.json)): a `state`
 (`success`, `violated`, `unknown`, `unavailable`, `needs_input`,
@@ -125,13 +132,30 @@ Each line below is a separate action, not a sequence to paste:
 wh change --kind rule --record-id rule.no-dbg \
   --content "Source has no dbg! macro." \
   --rationale "Debug output is unfinished work." \
-  --definition '{"type":"rule","strength":"must","enforcer":{"kind":"ast","language":"rust","query":"((macro_invocation macro: (identifier) @name) @match (#eq? @name \"dbg\"))"},"paths":["src/**"]}'
+  --strength must --path 'src/**' \
+  --ast '((macro_invocation macro: (identifier) @name) @match (#eq? @name "dbg"))' --language rust \
+  --flag-example 'fn f() { dbg!(1); }' --flag-path src/lib.rs \
+  --pass-example 'fn f() {}' --pass-path src/lib.rs
+wh change --kind rule --record-id rule.no-dbg --strength should   # an edit changes only what it names
 wh change --retire rule.no-dbg --rationale "Clippy's dbg_macro lint covers it."
 wh change --kind mission --content "What this project exists to do." \
   --rationale "Why it exists."   # the reason is kept beside the mission
 wh change --accept --rationale "Why these edits."   # commit whetstone/rulebook.json
 wh change --withdraw        # restore the file's last commit
 ```
+
+A rule's whole shape has flags, grouped in `wh change --help`: `--strength`;
+one enforcer (`--ast` with `--language`, `--lint` with `--code`,
+`--formatter`, `--test` or `--validator`); `--path` and `--exclude`
+(repeatable; `--exclude none` excludes nothing); `--mode`; `--batch`; the
+sweep fields `--sweep-class`, `--sweep-priority` and `--unsure-path` or
+`--unsure-matching` with `--unsure-reason`; and the examples,
+`--flag-example` and `--pass-example` (text, or `@file`; repeatable), each
+with `--flag-path`/`--pass-path` and `--flag-reason`/`--pass-reason`, or
+`--flag-fixture`/`--pass-fixture` for a command rule. Given examples
+replace the rule's. `--definition` takes the same as one JSON object, the
+compact form an agent may prefer; a flag that says something else is
+refused.
 
 Add `--serves <principle id>` to a rule change to name the principle the
 rule serves (one the rulebook holds). It becomes the rule's source;
@@ -179,10 +203,14 @@ writing anything, the probe included. On a team, the accepted commit goes
 through a pull request like any other change, and the reviewers are whoever
 reviews that file.
 
-Rules can also start from prose or from elsewhere:
+Rules can also start from a template, from prose or from elsewhere:
 
 ```bash
+wh change --template list               # the templates and their parameters
+wh change --template import-boundary --param language=rust \
+  --param from='src/handlers/**' --param forbidden=storage --preview
 wh change --from-file CONTRIBUTING.md   # probed drafts where the text names its check
+wh change --from-diff HEAD              # a reviewer's fix as a flag (before) and a pass (after) example
 wh change --from-finding <fingerprint>  # a must rule from a finding that keeps coming back
 wh change --export-pack rules.pack.json # the committed rules, principles and scripts, for another repository
 wh change --export-pack team.json --principles  # your own principles as a principle pack, like pstack
@@ -192,6 +220,23 @@ wh change --import-pack rust            # a pack (a file, an https URL, rust, ty
 To pick rules by hand, open `wh dash` and choose Share / Import: on Share, tick rules
 in one repository and export the pack; on Import in another, upload it, read what it brings,
 and import what you want.
+
+A template is data (`assets/templates/templates.json`): `import-boundary`
+(files under a glob do not import a module, optionally allowing one path),
+`forbidden-api` (no call or macro of a name), `naming` (function or type
+names match a pattern) and `script` (writes `whetstone/checks/<name>.sh`,
+which flags lines matching a pattern, and a validator rule that runs it).
+Each fills in the rule and a flag and a pass example from its parameters,
+so the draft is proven or refused by its fixtures like any other. A
+template rule starts as `should`; a person makes it `must` once it has
+been trialled.
+
+`--from-diff` takes a commit, a range (`a..b`) or a patch file and reads
+Git only. Each changed hunk's before text becomes a flag example and its
+after text a pass example, with the file's path (only files under
+`--path`, when given; at most eight hunks, and it says how many it left
+out). Without an enforcer it returns the candidate; with the rule flags or
+a template it drafts the rule and proves it against that pair.
 
 `--from-text` and `--from-file` never guess with a model: a rule is drafted
 only where the text names its enforcer (a formatter, a lint code, a command,
@@ -234,6 +279,39 @@ named after the repository and versioned by the rulebook's commit; set its
 license, groups and enforcer hints in the file. Principles picked from a
 pack are left out, because they already have one.
 
+## Proving a rule
+
+A rule's examples are its fixtures. Each says what the rule must do with an
+input: `flag` it or `pass` it. `wh check --fixtures` (with `--rule <id>` for
+one) runs each example against the rule's own enforcer and reports the
+rule's proof:
+
+| Proof | Means |
+| --- | --- |
+| `proven` | at least one flag and one pass example ran, and every example did what it expects |
+| `failing` | an example's actual verdict differs from the one it expects |
+| `no_evidence` | no example can run, or the examples are of one kind only |
+| `unknown` | the enforcer reached no verdict on an example (it does not parse, a tool is missing, exit 69, a timeout) |
+| `not_run` | command fixtures exist, but have not run for this version of the rule |
+
+Only `proven` reads as good. An AST rule's example is source text, parsed in
+memory with the language its `path` names (else the rule's); an example
+whose `path` the rule's `paths` do not cover must pass, so the examples
+prove scope too. A command rule's example names a `fixture`, a directory in
+the repository holding a small project (by convention
+`whetstone/fixtures/<rule>/<name>/`): the command runs in a scratch copy of
+it under `.git/whetstone/`, and its report is kept there as evidence. A
+script under `whetstone/checks/` may instead take the example's input at
+its `path`. Proof is computed and never stored in the rulebook.
+
+`wh check --ci --base` also runs the fixtures of every rule the change
+touched (a rule whose digest differs from the base's rulebook, or whose
+fixture or script changed): a must rule's failing fixture fails the check,
+one that reaches no verdict is not green, and a must rule with no runnable
+example is reported as unproven without changing the verdict. A should
+rule's fixtures are reported and never block. The pre-commit and pre-push
+hooks do not run fixtures.
+
 ## Script enforcers
 
 When no lint code or AST query can express a rule, write a script under
@@ -259,9 +337,10 @@ wh check --base origin/main # what pre-push runs: the change since the base
 wh check --ci --base "$BASE"  # the required CI check, against the committed rulebook only
 wh check --rule rule.no-dbg # one rule
 wh check --dry-run          # which rules and exact commands would run
+wh check --fixtures         # run every rule's examples against its enforcer: its proof
 wh check --sweep > findings.json
 wh check --ci --base "$BASE" --format annotations  # flags as GitHub annotations
-wh explain rule.no-dbg      # or a finding's fingerprint, or a principle id
+wh explain rule.no-dbg      # or a finding's fingerprint, a principle id, or mission
 ```
 
 Locally, `wh check` uses the rulebook in the working tree, drafts included,
@@ -323,31 +402,40 @@ branches and open issues and pull requests. The CI workflow's
 
 `wh dash` opens the rulebook as one page on localhost. `wh` serves it from
 files built into the binary, and the page makes no third-party request.
-From the top, the page shows:
+The page is a view of the same envelope bare `wh` prints: it computes
+nothing, writes only through `wh change`, and shows the `wh` command beside
+each action. From the top, the page shows:
 
 - a one-line header: the project, the branch, the rulebook's revision, how
   many rules block and how many report, whether this tab can edit, and
   whether strict mode (`require_served`) is on;
 - the pending changes, when the rulebook in the working tree differs from
-  its last commit: a before and after per entry, with Accept and Withdraw;
+  its last commit: a before and after per entry, the principle links the
+  drafts add, remove or re-aim, with Accept and Withdraw;
 - the health strip, one line per problem: gates or the CI check not
   installed (with the command that fixes it), an unreadable rulebook, rules
-  that read nothing, source files no rule reads, and principles no rule
-  serves or rules that serve none;
-- the mission, with its reason when it has one, and the principles. Each principle lists the rules that serve
-  it, as links that open them. A principle no rule serves is marked, says
+  that read nothing, source files no rule reads, principles no rule serves
+  or rules that serve none, and must rules their examples do not prove,
+  each with the command that fixes it and links to its records;
+- the mission, with its reason when it has one, and the principles, each
+  with its reason. Each principle lists the rules that serve it, as links
+  that open them, with each rule's proof and what the link checks; strict
+  mode is a switch here. A principle no rule serves is marked, says
   what kind of rule could serve it, and offers to write one: Add rule opens
   with Serves and the enforcer already set;
-- the hard rules (must) and the soft rules (should). Each row says how the
-  rule is checked, and a rule that serves no principle is marked. Opened, a
-  row shows the principle the rule serves and lets you edit every field
-  where it stands;
+- the hard rules (must) and the soft rules (should). Each row shows the
+  rule's proof and how it is checked, and a rule that serves no principle is
+  marked. Opened, a row shows the principle the rule serves and each
+  example with what the enforcer said, and lets you edit every field where
+  it stands: examples, exclusions, mode and batching included;
 - the retired entries and the changelog, which lists every commit that
   touched the rulebook.
 
 Add a rule lets you pick a starter detected in the repository, write a rule
-yourself, or paste your guidelines (From your guidelines) to compile them
-into drafts. Until the rulebook holds a principle, a button adopts the
+yourself with a flag and a pass example (Run the examples shows each one's
+outcome and the command that writes the rule), draft one from a template,
+or paste your guidelines (From your guidelines) to compile them into
+drafts. Until the rulebook holds a principle, a button adopts the
 starting set. Before a mission and a rule are committed, the page is a short
 guided setup that ends in one commit. Every write is a `wh change` and stays
 a draft until it is accepted. `--read-only` serves a page that cannot edit.

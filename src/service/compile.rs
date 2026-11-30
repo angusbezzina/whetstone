@@ -103,17 +103,36 @@ pub(super) fn compile(
     for candidate in &candidates {
         let Some(enforcer) = candidate.enforcer.clone() else {
             let id = fresh_id(&after, &mut taken, &candidate.prose);
+            let paths = candidate
+                .paths
+                .iter()
+                .map(|path| format!(" --path '{path}'"))
+                .collect::<String>();
+            let preview = format!(
+                "wh change --kind rule --record-id {} --content {:?} --rationale <why> --strength {}{paths} --ast '<query with @match>' --language <rust|typescript|python> --flag-example '<code it must flag>' --flag-path <file> --pass-example '<code it must pass>' --pass-path <file> --preview",
+                id.as_str(),
+                candidate.prose,
+                candidate.strength.label()
+            );
             needs_enforcer.push(json!({
                 "line": candidate.line,
                 "prose": candidate.prose,
                 "strength": candidate.strength.label(),
                 "paths": candidate.paths,
                 "suggested_record_id": id.as_str(),
+                "examples": {"flag": [], "pass": []},
+                "templates": crate::templates::list()
+                    .into_iter()
+                    .map(|template| json!({
+                        "name": template.name,
+                        "summary": template.summary,
+                        "params": template.params,
+                        "preview": format!("{} --record-id {}", template.command, id.as_str()),
+                    }))
+                    .collect::<Vec<_>>(),
+                "preview": preview,
                 "next": format!(
-                    "Give it an enforcer: wh change --kind rule --record-id {} --content {:?} --rationale <why> --definition '{{\"type\":\"rule\",\"strength\":\"{}\",\"enforcer\":{{...}}}}' (--preview shows its probe). When no lint code or AST query fits, write a script under whetstone/checks (see whetstone/checks/README.md).",
-                    id.as_str(),
-                    candidate.prose,
-                    candidate.strength.label()
+                    "Give it an enforcer and a flag and a pass example, then preview until both hold and the repository's matches are the ones intended: {preview}. A template may fit (templates[].preview). A sentence that holds several checks becomes several narrow should rules, each with --serves <principle id>. When no lint code or AST query fits, write a script under whetstone/checks (see whetstone/checks/README.md)."
                 ),
             }));
             continue;
@@ -201,7 +220,7 @@ pub(super) fn compile(
         "for each needs_enforcer entry: name an enforcer and draft it with wh change --kind rule"
             .into(),
     ];
-    response.data = data(!request.preview);
+    super::change::set_data(&mut response, data(!request.preview));
     response.data["probes"] = probes_json(&probed);
     response
 }
@@ -302,6 +321,7 @@ fn rule_of(candidate: &Candidate, enforcer: Enforcer, origin: &Origin) -> Rule {
                 expected: ExampleVerdict::Flag,
                 reason: format!("{} flagged this line.", origin.label),
                 path: Some(path.clone()),
+                fixture: None,
             })
             .collect(),
         source: RuleSource {

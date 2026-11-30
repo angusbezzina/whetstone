@@ -1846,3 +1846,294 @@ fn the_mission_shows_its_reason_and_an_edit_keeps_it() {
         json!([{"field": "rationale", "before": null, "after": "Intent nobody can read is intent nobody keeps."}])
     );
 }
+
+/// Every route the page calls is a `wh` request: the page and the terminal
+/// get the same answer. A new route needs an arm here, so it cannot land
+/// without a command behind it.
+#[test]
+fn every_page_route_is_a_cli_request_with_the_same_answer() {
+    use whetstone::dashboard::ApiRoute;
+    let temp = sharing_repository();
+    let root = temp.path();
+    let session = Session::open(start_for_a_person(root));
+    let address = session.handle.address();
+    let host = session.host.clone();
+    let get = |path: &str| {
+        send(
+            address,
+            &format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        )
+    };
+    let post = |path: &str, body: &str| {
+        send(
+            address,
+            &format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nSec-Fetch-Site: same-origin\r\nCookie: {}\r\nX-Whetstone-CSRF: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", session.cookie, session.csrf, body.len()),
+        )
+    };
+    let dash = |search: Option<&str>, trail: bool| {
+        let mut request = DashRequest::basic(root.to_path_buf(), None);
+        request.search = search.map(str::to_string);
+        request.trail = trail;
+        if trail {
+            request.page_size = 1;
+        }
+        service(ServiceRequest::Dash(request))
+    };
+    for route in ApiRoute::ALL {
+        let (method, path) = route.method_and_path();
+        assert!(route.cli().starts_with("wh "), "{route:?} names no command");
+        match route {
+            ApiRoute::Inspect => {
+                let page = response_body(&get(path));
+                let cli = serde_json::to_value(dash(None, false)).expect("JSON");
+                assert_eq!(page["data"], cli["data"], "{method} {path}");
+            }
+            ApiRoute::Query => {
+                let page = response_body(&post(path, r#"{"search":"Ship"}"#));
+                let cli = serde_json::to_value(dash(Some("Ship"), false)).expect("JSON");
+                assert_eq!(page["data"], cli["data"], "{method} {path}");
+            }
+            ApiRoute::Trail => {
+                let page = get(path);
+                let (_, body) = page.split_once("\r\n\r\n").expect("a body");
+                let cli = dash(None, true);
+                assert_eq!(body, cli.data["trail"].as_str().expect("trail"));
+            }
+            ApiRoute::PackPlan => {
+                let page = response_body(&get(path));
+                let cli = service(ServiceRequest::Change(ChangeRequest {
+                    project_dir: root.to_path_buf(),
+                    export_pack: Some("x.json".into()),
+                    preview: true,
+                    ..ChangeRequest::default()
+                }));
+                assert_eq!(page["data"], cli.data["plan"], "{method} {path}");
+            }
+            ApiRoute::PackExport => {
+                let page = response_body(&post(path, r#"{"only":["rule.script"]}"#));
+                let out = tempfile::tempdir().expect("out");
+                let file = out.path().join("team.pack.json");
+                service(ServiceRequest::Change(ChangeRequest {
+                    project_dir: root.to_path_buf(),
+                    export_pack: Some(file.display().to_string()),
+                    only: vec!["rule.script".into()],
+                    ..ChangeRequest::default()
+                }));
+                let cli: Value =
+                    serde_json::from_slice(&std::fs::read(&file).expect("pack")).expect("JSON");
+                assert_eq!(page, cli, "{method} {path}");
+            }
+            ApiRoute::Command => {
+                let page = response_body(&post(
+                    path,
+                    r#"{"workflow":"change","kind":"mission","content":"Ship faster.","preview":true}"#,
+                ));
+                let cli = service(ServiceRequest::Change(ChangeRequest {
+                    project_dir: root.to_path_buf(),
+                    kind: Some(ChangeKind::Mission),
+                    content: Some("Ship faster.".into()),
+                    preview: true,
+                    actor: ActorKind::Person,
+                    ..ChangeRequest::default()
+                }));
+                let cli = serde_json::to_value(cli).expect("JSON");
+                assert_eq!(page["data"], cli["data"], "{method} {path}");
+                assert_eq!(page["state"], cli["state"]);
+            }
+            ApiRoute::PackImport => {
+                let pack = whetstone::service::pack_text(root, &Default::default())
+                    .expect("pack")
+                    .0;
+                let out = tempfile::tempdir().expect("out");
+                let file = out.path().join("team.pack.json");
+                std::fs::write(&file, &pack).expect("pack file");
+                let body = json!({"pack": pack, "mode": "review"}).to_string();
+                let page = response_body(&post(path, &body));
+                let cli = service(ServiceRequest::Change(ChangeRequest {
+                    project_dir: root.to_path_buf(),
+                    import_pack: Some(file.display().to_string()),
+                    preview: true,
+                    actor: ActorKind::Person,
+                    ..ChangeRequest::default()
+                }));
+                assert_eq!(page["state"], json!(cli.state), "{method} {path}");
+                assert_eq!(
+                    page["data"]["review"], cli.data["review"],
+                    "{method} {path}"
+                );
+            }
+        }
+    }
+}
+
+/// The command a page's change names does the same from a terminal: run in
+/// an identical repository, it writes the same draft.
+#[test]
+fn the_command_the_page_shows_writes_the_same_draft_from_a_terminal() {
+    let page_repo = sharing_repository();
+    let terminal_repo = sharing_repository();
+    let session = Session::open(start(page_repo.path(), true));
+    let body = json!({
+        "workflow": "change",
+        "kind": "rule",
+        "record_id": "rule.no-todo",
+        "content": "No todo! is left in.",
+        "rationale": "A placeholder panic is unfinished work.",
+        "serves": "principle.small",
+        "rule": {
+            "strength": "should",
+            "enforcer": {"kind": "ast", "language": "rust", "query": "((macro_invocation macro: (identifier) @name) @match (#eq? @name \"todo\"))"},
+            "examples": [
+                {"input": "fn f() { todo!(); }\n", "expected": "flag", "reason": "Left in.", "path": "src.rs"},
+                {"input": "fn f() {}\n", "expected": "pass", "reason": "Finished.", "path": "src.rs"}
+            ]
+        },
+        "preview": true
+    });
+    let preview = session.command(&body);
+    assert_eq!(preview["state"], "needs_decision", "{preview:#}");
+    let write = preview["data"]["write_command"]
+        .as_str()
+        .expect("a preview names the command that writes it")
+        .to_string();
+    assert!(
+        write.starts_with("wh change --kind rule --record-id rule.no-todo"),
+        "{write}"
+    );
+    assert!(!write.contains("--preview"));
+    let mut written = body.clone();
+    written["preview"] = json!(false);
+    let response = session.command(&written);
+    assert_eq!(response["state"], "success", "{response:#}");
+
+    // Run the same line in a shell, with `wh` on PATH.
+    let bin = tempfile::tempdir().expect("bin");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_whetstone"), bin.path().join("wh"))
+        .expect("link wh");
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new("sh")
+        .args(["-c", &format!("{write} --json")])
+        .current_dir(terminal_repo.path())
+        .env("PATH", path)
+        .output()
+        .expect("sh");
+    let terminal: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(terminal["state"], "success", "{terminal:#}");
+    assert_eq!(
+        std::fs::read_to_string(page_repo.path().join("whetstone/rulebook.json")).expect("page"),
+        std::fs::read_to_string(terminal_repo.path().join("whetstone/rulebook.json"))
+            .expect("terminal"),
+        "the page and the terminal wrote the same draft"
+    );
+    assert_eq!(terminal["data"]["command"], response["data"]["command"]);
+}
+
+/// Everything the rule form and the principles section write from the
+/// page: a rule with a flag and a pass example (run before it is written),
+/// its exclusions, mode and batching, strict mode, a template's rule and
+/// the accept, each through `wh change`.
+#[test]
+fn the_page_writes_a_whole_rule_its_examples_and_strict_mode() {
+    let temp = sharing_repository();
+    let root = temp.path();
+    let session = Session::open(start_for_a_person(root));
+    let query = "((macro_invocation macro: (identifier) @name) @match (#eq? @name \"todo\"))";
+    let rule = |examples: Value, preview: bool| {
+        json!({
+            "workflow": "change",
+            "kind": "rule",
+            "record_id": "rule.no-todo",
+            "content": "No todo! is left in.",
+            "rationale": "A placeholder panic is unfinished work.",
+            "serves": "principle.small",
+            "definition": {
+                "type": "rule", "strength": "must",
+                "enforcer": {"kind": "ast", "language": "rust", "query": query},
+                "examples": examples,
+                "exclude": ["vendor/**"], "mode": "change", "batch": "by-file"
+            },
+            "preview": preview
+        })
+    };
+    let good = json!([
+        {"input": "fn f() { todo!(); }\n", "expected": "flag", "reason": "Left in.", "path": "src.rs"},
+        {"input": "fn f() {}\n", "expected": "pass", "reason": "Finished.", "path": "src.rs"}
+    ]);
+    let previewed = session.command(&rule(good.clone(), true));
+    assert_eq!(
+        previewed["data"]["fixtures"][0]["state"], "proven",
+        "{previewed:#}"
+    );
+    assert_eq!(
+        previewed["data"]["fixtures"][0]["examples"][0]["actual"],
+        "flag"
+    );
+    let wrong = json!([
+        {"input": "fn f() { dbg!(1); }\n", "expected": "flag", "reason": "Not what it checks.", "path": "src.rs"}
+    ]);
+    let refused = session.command(&rule(wrong, false));
+    assert_eq!(refused["state"], "needs_input", "{refused:#}");
+    assert_eq!(refused["data"]["loop"][0]["proof"], "failing");
+    let written = session.command(&rule(good, false));
+    assert_eq!(written["state"], "success", "{written:#}");
+    let view = session.inspect();
+    let current = &view["data"]["current"];
+    let drafted = rule_entry(current, "rule.no-todo");
+    assert_eq!(drafted["proof"]["state"], "proven");
+    assert_eq!(drafted["exclude"], json!(["vendor/**"]));
+    assert_eq!(drafted["mode"], "change");
+    assert_eq!(drafted["batch"], "by-file");
+    assert_eq!(
+        drafted["commands"]["fixtures"],
+        "wh check --fixtures --rule rule.no-todo"
+    );
+
+    // Strict mode from the page.
+    let strict = session.command(&json!({"workflow": "change", "require_served": true}));
+    assert_eq!(strict["state"], "success", "{strict:#}");
+    assert_eq!(strict["data"]["command"], "wh change --require-served true");
+
+    // A template's rule, previewed then written.
+    let template = |preview: bool| {
+        json!({
+            "workflow": "change",
+            "template": "forbidden-api",
+            "params": ["language=rust", "name=unwrap"],
+            "serves": "principle.small",
+            "preview": preview
+        })
+    };
+    let shown = session.command(&template(true));
+    assert_eq!(shown["data"]["fixtures"][0]["state"], "proven", "{shown:#}");
+    assert!(shown["data"]["write_command"]
+        .as_str()
+        .expect("command")
+        .starts_with(
+            "wh change --template forbidden-api --param language=rust --param name=unwrap"
+        ));
+    let from_template = session.command(&template(false));
+    assert_eq!(from_template["state"], "success", "{from_template:#}");
+    assert!(session.inspect()["data"]["current"]["templates"].is_array());
+
+    // Strict mode holds at accept: rule.query serves no principle.
+    let refused = session.command(&json!({"workflow": "change", "accept": true}));
+    assert_eq!(refused["state"], "needs_input", "{refused:#}");
+    let linked = session.command(&json!({
+        "workflow": "change", "kind": "rule", "record_id": "rule.query", "serves": "principle.small",
+        "rule": {"examples": [
+            {"input": "fn f() { dbg!(1); }\n", "expected": "flag", "reason": "Left in.", "path": "src.rs"},
+            {"input": "fn f() {}\n", "expected": "pass", "reason": "Clean.", "path": "src.rs"}
+        ]}
+    }));
+    assert_eq!(linked["state"], "success", "{linked:#}");
+    let accepted = session.command(
+        &json!({"workflow": "change", "accept": true, "rationale": "The page wrote it all."}),
+    );
+    assert_eq!(accepted["state"], "success", "{accepted:#}");
+    assert!(rulebook(root)["require_served"].as_bool().unwrap_or(false));
+}

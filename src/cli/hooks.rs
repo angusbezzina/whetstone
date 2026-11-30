@@ -15,7 +15,7 @@ pub(super) fn run_git_hook(
     let response = service.execute(ServiceRequest::Check(request));
     let elapsed = started.elapsed();
     let label = if pre_commit { "pre-commit" } else { "pre-push" };
-    let rendered = format_human_response(&response);
+    let rendered = super::render::render(&response);
     match response.state {
         ServiceState::Success
             if response.data["gates"]

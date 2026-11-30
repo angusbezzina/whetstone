@@ -29,6 +29,7 @@ fn example(input: &str, expected: ExampleVerdict, reason: &str) -> RuleExample {
         expected,
         reason: reason.into(),
         path: None,
+        fixture: None,
     }
 }
 
@@ -167,9 +168,50 @@ fn conflict_markers() -> Rule {
     }
 }
 
+/// Starters no example can prove: their command needs the repository's
+/// own project to run in.
+pub const UNPROVEN_STARTERS: [&str; 1] = [PROVE_IT_WORKS];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every starter is proven by its own examples, or listed as unproven.
+    #[test]
+    fn every_starter_is_proven_by_its_examples_or_listed() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        assert!(std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(root)
+            .status()
+            .expect("git")
+            .success());
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n").expect("write");
+        let script = root.join(crate::scripts::EXAMPLE);
+        std::fs::create_dir_all(script.parent().expect("dir")).expect("dir");
+        std::fs::write(&script, crate::scripts::EXAMPLE_TEXT).expect("script");
+        let layout = crate::layout::ProjectLayout::resolve(root).expect("layout");
+        let offered = starters(root);
+        assert_eq!(offered.len(), 2, "both starters are offered here");
+        for starter in offered {
+            let id = crate::domain::RecordId::new(starter.id).expect("id");
+            let report = crate::proof::run(&layout, &id, &starter.rule, "sha256:test");
+            if UNPROVEN_STARTERS.contains(&starter.id) {
+                assert_eq!(
+                    report.state,
+                    crate::proof::ProofState::NoEvidence,
+                    "{report:#?}"
+                );
+            } else {
+                assert_eq!(
+                    report.state,
+                    crate::proof::ProofState::Proven,
+                    "{report:#?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn prove_it_works_is_offered_only_with_a_test_command() {

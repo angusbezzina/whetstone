@@ -17,6 +17,8 @@ use crate::service::{
 use crate::{dashboard, dashboard_service, output};
 
 mod hooks;
+mod render;
+mod rule_flags;
 
 use hooks::*;
 
@@ -139,28 +141,28 @@ enum Command {
         #[arg(long)]
         rationale: Option<String>,
         /// Show the exact effect without writing or committing anything.
-        #[arg(long, visible_alias = "dry-run")]
+        #[arg(long, visible_alias = "dry-run", help_heading = "Drafts")]
         preview: bool,
         /// Accept the drafted edits: commit whetstone/rulebook.json, and only it.
-        #[arg(long, conflicts_with_all = ["withdraw", "retire", "kind", "content", "definition"])]
+        #[arg(long, conflicts_with_all = ["withdraw", "retire", "kind", "content", "definition"], help_heading = "Drafts")]
         accept: bool,
         /// Withdraw the drafted edits: restore whetstone/rulebook.json to its last commit.
-        #[arg(long, conflicts_with_all = ["accept", "retire", "kind", "content", "definition"])]
+        #[arg(long, conflicts_with_all = ["accept", "retire", "kind", "content", "definition"], help_heading = "Drafts")]
         withdraw: bool,
         /// Retire a rule or principle: take it out of the rulebook and record
         /// why in its retired list; needs --rationale.
-        #[arg(long, conflicts_with_all = ["accept", "withdraw", "kind", "content", "definition"])]
+        #[arg(long, conflicts_with_all = ["accept", "withdraw", "kind", "content", "definition"], help_heading = "Drafts")]
         retire: Option<String>,
         /// Every rule a change adds or re-aims is probed on this repository
         /// first (the enforcer runs once; nothing is written when it cannot
         /// be checked here). Write it anyway; --rationale says why.
-        #[arg(long)]
+        #[arg(long, help_heading = "Drafts")]
         allow_unvalidated: bool,
         /// The principle this rule serves: a principle id held in the
         /// rulebook (principle.prove-it-works, or prove-it-works). It is
         /// written as the rule's source, and wh explain and every sweep
         /// finding name it.
-        #[arg(long, requires = "kind")]
+        #[arg(long)]
         serves: Option<String>,
         /// Compile rules from prose: list items and sentences that say must,
         /// never, should, avoid or prefer. What names its enforcer (a
@@ -183,27 +185,37 @@ enum Command {
         /// principles and the files their commands name as a rule pack to
         /// this file, for another repository to import as drafts. The
         /// rulebook is not changed.
-        #[arg(long, conflicts_with_all = ["import_pack", "kind", "accept", "withdraw", "retire", "from_text", "from_file", "from_finding"])]
+        #[arg(long, conflicts_with_all = ["import_pack", "kind", "accept", "withdraw", "retire", "from_text", "from_file", "from_finding"], help_heading = "Packs")]
         export_pack: Option<String>,
         /// With --export-pack: keep each rule's repository paths.
-        #[arg(long, requires = "export_pack")]
+        #[arg(long, requires = "export_pack", help_heading = "Packs")]
         include_paths: bool,
         /// With --export-pack: write the rulebook's own principles as a
         /// principle pack (whetstone.principle-pack.v1), the shape pstack
         /// ships in, instead of a rule pack. Another repository installs it
         /// with --import-pack and picks from it in wh init.
-        #[arg(long, requires = "export_pack", conflicts_with = "include_paths")]
+        #[arg(
+            long,
+            requires = "export_pack",
+            conflicts_with = "include_paths",
+            help_heading = "Packs"
+        )]
         principles: bool,
         /// Import a rule pack's rules and principles as drafts (nothing is
         /// accepted), or install a principle pack under whetstone/principles:
         /// a file, an https URL, or a built-in pack (rust, typescript,
         /// python). With --preview it runs nothing and writes nothing. A
         /// file or URL pack's commands and files need --allow-commands.
-        #[arg(long, conflicts_with_all = ["export_pack", "kind", "accept", "withdraw", "retire", "from_text", "from_file", "from_finding"])]
+        #[arg(long, conflicts_with_all = ["export_pack", "kind", "accept", "withdraw", "retire", "from_text", "from_file", "from_finding"], help_heading = "Packs")]
         import_pack: Option<String>,
         /// With --export-pack or --import-pack: only this rule or principle
         /// id (repeatable). A chosen rule brings the principle it serves.
-        #[arg(long = "only", value_name = "ID", conflicts_with = "principles")]
+        #[arg(
+            long = "only",
+            value_name = "ID",
+            conflicts_with = "principles",
+            help_heading = "Packs"
+        )]
         only: Vec<String>,
         /// With --export-pack: this rule keeps its repository paths
         /// (repeatable); --include-paths keeps them for every rule.
@@ -211,7 +223,8 @@ enum Command {
             long = "keep-paths",
             value_name = "RULE ID",
             requires = "export_pack",
-            conflicts_with = "principles"
+            conflicts_with = "principles",
+            help_heading = "Packs"
         )]
         keep_paths: Vec<String>,
         /// With --export-pack: carry this committed file too (repeatable):
@@ -220,28 +233,46 @@ enum Command {
             long = "with-file",
             value_name = "PATH",
             requires = "export_pack",
-            conflicts_with = "principles"
+            conflicts_with = "principles",
+            help_heading = "Packs"
         )]
         with_files: Vec<String>,
         /// With --export-pack: the pack's name.
-        #[arg(long, requires = "export_pack", conflicts_with = "principles")]
+        #[arg(
+            long,
+            requires = "export_pack",
+            conflicts_with = "principles",
+            help_heading = "Packs"
+        )]
         pack_name: Option<String>,
         /// With --export-pack: the pack's version; the rulebook's commit by default.
-        #[arg(long, requires = "export_pack", conflicts_with = "principles")]
+        #[arg(
+            long,
+            requires = "export_pack",
+            conflicts_with = "principles",
+            help_heading = "Packs"
+        )]
         pack_version: Option<String>,
         /// With --import-pack: rewrite a path prefix in the pack's rules
         /// before they are probed (repeatable): --map-path apps/web/src=src.
-        #[arg(long = "map-path", value_name = "FROM=TO", requires = "import_pack")]
+        #[arg(
+            long = "map-path",
+            value_name = "FROM=TO",
+            requires = "import_pack",
+            help_heading = "Packs"
+        )]
         map_paths: Vec<String>,
         /// With --import-pack: a person's consent for the pack's commands to
         /// run and its files to be written, having read them with --preview.
-        #[arg(long, requires = "import_pack")]
+        #[arg(long, requires = "import_pack", help_heading = "Packs")]
         allow_commands: bool,
         /// Draft strict mode on or off: when true, --accept refuses a
         /// rulebook in which a principle has no rule or a rule serves no
         /// principle.
-        #[arg(long, value_name = "true|false", conflicts_with_all = ["kind", "accept", "withdraw", "retire", "from_text", "from_file", "from_finding", "export_pack", "import_pack"])]
+        #[arg(long, value_name = "true|false", conflicts_with_all = ["kind", "accept", "withdraw", "retire", "from_text", "from_file", "from_finding", "export_pack", "import_pack"], help_heading = "Drafts")]
         require_served: Option<bool>,
+        #[command(flatten)]
+        rule_flags: rule_flags::RuleFlags,
     },
 
     /// Run the rules and return actionable findings.
@@ -292,15 +323,21 @@ enum Command {
         /// The commit being pushed (passed by the pre-push hook).
         #[arg(long, hide = true)]
         pushed: Option<String>,
+        /// Run the rules' fixtures (each example against the rule's own
+        /// enforcer) instead of the tree, and report each rule's proof:
+        /// proven, failing, no_evidence or unknown. With --rule, only those.
+        #[arg(long, conflicts_with_all = ["sweep", "staged", "changed", "base", "ci", "hook"])]
+        fixtures: bool,
     },
 
-    /// Explain a finding, a rule or a principle: the rule, its exact
-    /// enforcer, what it covers, the principle it serves and the commits that
-    /// accepted it; for a principle, the rules that serve it.
+    /// Explain a finding, a rule, a principle or the mission: the rule, its
+    /// exact enforcer, what it covers, its proof, the chain up to the
+    /// mission and the commits that accepted it; for a principle, the rules
+    /// that serve it; for the mission, the principles and their proof.
     Explain {
         /// A finding's fingerprint (from findings.json or a pull request), a
-        /// rule id, or a principle id (the rules that serve it, or that none
-        /// does yet).
+        /// rule id, a principle id (the rules that serve it, or that none
+        /// does yet), or `mission`.
         target: String,
         #[arg(long, default_value = ".")]
         project_dir: PathBuf,
@@ -406,7 +443,7 @@ pub fn run() -> i32 {
     let machine = cli.json || output::is_piped();
     let service = CommandService;
     let response = match cli.command {
-        None => service.execute(ServiceRequest::Orientation),
+        None => service.execute(ServiceRequest::Orientation(PathBuf::from("."))),
         Some(Command::Init {
             project_dir,
             action,
@@ -529,40 +566,54 @@ pub fn run() -> i32 {
             map_paths,
             allow_commands,
             require_served,
-        }) => service.execute(ServiceRequest::Change(ChangeRequest {
-            project_dir,
-            request_id,
-            kind: kind.map(Into::into),
-            record_id,
-            content,
-            definition,
-            rationale,
-            preview,
-            accept,
-            withdraw,
-            retire,
-            actor: crate::service::detect_actor(),
-            agent_reason: crate::service::agent_reason(),
-            allow_unvalidated,
-            serves,
-            from_text,
-            from_file,
-            from_finding,
-            findings,
-            export_pack,
-            include_paths,
-            principles,
-            import_pack,
-            import_text: None,
-            only,
-            keep_paths,
-            with_files,
-            pack_name,
-            pack_version,
-            map_paths,
-            allow_commands,
-            require_served,
-        })),
+            mut rule_flags,
+        }) => {
+            let (template, params, from_diff) = rule_flags.take_template();
+            service.execute(ServiceRequest::Change(ChangeRequest {
+                template,
+                params,
+                from_diff,
+                project_dir,
+                request_id,
+                kind: kind.map(Into::into),
+                record_id,
+                content,
+                definition,
+                rule: match rule_flags.into_fields() {
+                    Ok(fields) => fields.map(Box::new),
+                    Err(error) => {
+                        eprintln!("error: {error}");
+                        return 2;
+                    }
+                },
+                rationale,
+                preview,
+                accept,
+                withdraw,
+                retire,
+                actor: crate::service::detect_actor(),
+                agent_reason: crate::service::agent_reason(),
+                allow_unvalidated,
+                serves,
+                from_text,
+                from_file,
+                from_finding,
+                findings,
+                export_pack,
+                include_paths,
+                principles,
+                import_pack,
+                import_text: None,
+                only,
+                keep_paths,
+                with_files,
+                pack_name,
+                pack_version,
+                map_paths,
+                allow_commands,
+                require_served,
+            }))
+        }
         Some(Command::Check {
             project_dir,
             request_id,
@@ -577,6 +628,7 @@ pub fn run() -> i32 {
             ci,
             hook,
             pushed,
+            fixtures,
         }) => {
             match format {
                 Some(CheckFormatArg::Findings | CheckFormatArg::Json) if !sweep => {
@@ -610,6 +662,7 @@ pub fn run() -> i32 {
                 ci,
                 base,
                 pushed,
+                fixtures,
             };
             let findings = sweep && format != Some(CheckFormatArg::Json);
             match hook {
@@ -898,7 +951,7 @@ fn progress_line(response: &ServiceResponse) -> Option<String> {
             let summary = summary
                 .split_once(":check: ")
                 .map_or(summary, |(_, rest)| rest);
-            let state = format!("{:?}", response.state).to_lowercase();
+            let state = response.state.label();
             let summary = summary
                 .strip_suffix(&format!(" ({state})"))
                 .unwrap_or(summary);
@@ -985,7 +1038,7 @@ fn emit_response(response: &ServiceResponse, machine: bool) {
         output::print_json(&value);
         return;
     }
-    print!("{}", format_human_response(response));
+    print!("{}", render::render(response));
 }
 
 /// One line of plain guidance per missing step, matching the dashboard's
@@ -1052,140 +1105,6 @@ fn format_init_walkthrough(response: &ServiceResponse) -> Option<String> {
     Some(out)
 }
 
-fn format_human_response(response: &ServiceResponse) -> String {
-    if response.workflow == "init"
-        && response.data.get("read_only") == Some(&serde_json::Value::Bool(true))
-    {
-        if let Some(walkthrough) = format_init_walkthrough(response) {
-            return walkthrough;
-        }
-    }
-    if response.workflow == "explain" {
-        if let Some(text) = response
-            .data
-            .get("text")
-            .and_then(serde_json::Value::as_str)
-        {
-            return text.to_string();
-        }
-    }
-    let mut rendered = String::new();
-    let _ = writeln!(
-        rendered,
-        "Whetstone · {} · {:?}",
-        response.workflow, response.state
-    );
-    let _ = writeln!(rendered, "{}", response.summary);
-    for question in &response.blocking_questions {
-        let _ = writeln!(rendered, "Needs: {question}");
-    }
-    for action in &response.permitted_actions {
-        let _ = writeln!(rendered, "Next: {action}");
-    }
-    if let Some(gates) = response
-        .data
-        .get("gates")
-        .and_then(serde_json::Value::as_array)
-    {
-        for gate in gates {
-            let text = |field: &str| {
-                gate.get(field)
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            };
-            let _ = writeln!(
-                rendered,
-                "Gate {} · {} · {}",
-                text("state"),
-                text("id"),
-                text("summary")
-            );
-            for failure in gate
-                .get("failures")
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .take(10)
-            {
-                let _ = writeln!(
-                    rendered,
-                    "  {}: {}",
-                    failure
-                        .get("location")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("?"),
-                    failure
-                        .get("message")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("")
-                );
-            }
-        }
-        if let Some(root) = response
-            .data
-            .get("evidence_root")
-            .and_then(serde_json::Value::as_str)
-        {
-            if let Some(run) = response
-                .data
-                .get("run_id")
-                .and_then(serde_json::Value::as_str)
-            {
-                let _ = writeln!(rendered, "Evidence: {root}/{run}");
-            }
-        }
-    }
-    for detail in finding_detail_lines(&response.data) {
-        let _ = writeln!(rendered, "{detail}");
-    }
-    rendered
-}
-
-/// Each finding in a check report, with what was observed, what the rule
-/// expects, why, how to repair it and how to recheck the repair.
-fn finding_detail_lines(data: &serde_json::Value) -> Vec<String> {
-    let mut lines = Vec::new();
-    let Some(results) = data
-        .pointer("/report/results")
-        .and_then(serde_json::Value::as_array)
-    else {
-        return lines;
-    };
-    for finding in results
-        .iter()
-        .filter_map(|result| result.get("findings").and_then(serde_json::Value::as_array))
-        .flatten()
-        .take(20)
-    {
-        let file = finding
-            .get("file")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("?");
-        let line = finding
-            .get("line")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let rule = finding
-            .get("rule_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("unknown-rule");
-        lines.push(format!("Finding: {file}:{line} [{rule}]"));
-        for (label, field) in [
-            ("Observed", "observed"),
-            ("Expected", "expected"),
-            ("Why", "rationale"),
-            ("Repair", "repair_direction"),
-            ("Recheck", "recheck_command"),
-        ] {
-            if let Some(value) = finding.get(field).and_then(serde_json::Value::as_str) {
-                lines.push(format!("{label}: {value}"));
-            }
-        }
-    }
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1216,7 +1135,7 @@ mod tests {
                 "onboarding": {"starters": [{"id": "rule.prove-it-works", "title": "Prove it works"}]},
             }),
         };
-        let rendered = format_human_response(&response);
+        let rendered = render::render(&response);
         assert!(rendered.contains("no rulebook here yet"), "{rendered}");
         assert!(
             rendered.contains("1. mission — one line: what this project exists to do"),
@@ -1364,7 +1283,7 @@ mod tests {
             }]}]}}),
         };
 
-        let rendered = format_human_response(&response);
+        let rendered = render::render(&response);
         for expected in [
             "Next: repair, then wh check --rule team.lowercase-functions",
             "Finding: src/app.py:7 [team.lowercase-functions]",

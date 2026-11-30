@@ -63,20 +63,29 @@ it in `sweep` mode to count its flags, and files no finding).
 
 1. Write `whetstone/checks/<name>.sh` (POSIX `sh` runs anywhere; any program
    on `PATH` or inside the repository works).
-2. Preview the rule: every rule `wh change` writes is probed first, and
-   `--preview` shows the probe without writing anything:
+2. Preview the rule with a flag and a pass example. Every rule `wh change`
+   writes is probed and its examples run first: for a script, each example's
+   text is written at its path in a scratch directory and the script runs
+   over it. `--preview` shows both and writes nothing:
 
    ```sh
    wh change --kind rule --record-id rule.<name> --content "<the rule>" \
-     --rationale "<why>" --preview --json \
-     --definition '{"type":"rule","strength":"must","enforcer":{"kind":"validator","command":"sh whetstone/checks/<name>.sh"},"paths":["src/**"]}'
+     --rationale "<why>" --strength should --path 'src/**' \
+     --validator "sh whetstone/checks/<name>.sh" \
+     --flag-example '<a line it must flag>' --flag-path src/example.txt \
+     --pass-example '<a line it must pass>' --pass-path src/example.txt \
+     --preview --json
    ```
 
-3. Read the probe's `matched` count and `samples` in `data.probes`. Fix the
-   script until it flags what it should and nothing else.
+3. Read `data.loop`: the rule's proof, each example that does not hold and
+   why, and what the script matches in the repository (`matched`,
+   `samples`). Fix the script until both examples hold and it flags what it
+   should and nothing else. (`wh change --template script` writes a script
+   that flags lines matching a pattern, with its examples.)
 4. Repeat the command without `--preview` to write the draft into
    `whetstone/rulebook.json`, then stop: a person accepts it with
-   `wh change --accept` or in `wh dash`.
+   `wh change --accept` or in `wh dash`. `wh check --fixtures --rule
+   rule.<name>` runs its examples again.
 
 ## Safety
 
@@ -119,6 +128,7 @@ const EARLIER: &[(&str, &[&str])] = &[
             "ec0d0b36c102c427ce8ac2dd681c961abaf4e32c983102193742a4cd41a22619",
             "e9545e6dafcb916261665770e753919b7a03df324cea98293d3e8bc525d985b6",
             "3bb7e65bddb08038d3a6784c92c444a0f5a6ae1802039601defa0db51aaa7f7c",
+            "5ceccbb6f032dd5e3dd3e1f7b7477598a80dc33914c88c82cf5056111f2646ef",
         ],
     ),
     (EXAMPLE, &[]),
@@ -206,8 +216,13 @@ mod tests {
         let temp = tempfile::tempdir().expect("temp");
         let root = temp.path();
         std::fs::create_dir_all(root.join(DIRECTORY)).expect("dir");
-        // The text releases wrote before exit 69 and the graphical session.
+        // The text releases wrote before examples, exit 69 and the graphical
+        // session.
         let earlier = README_TEXT
+            .replace(
+                "2. Preview the rule with a flag and a pass example. Every rule `wh change`\n   writes is probed and its examples run first: for a script, each example's\n   text is written at its path in a scratch directory and the script runs\n   over it. `--preview` shows both and writes nothing:\n\n   ```sh\n   wh change --kind rule --record-id rule.<name> --content \"<the rule>\" \\\n     --rationale \"<why>\" --strength should --path 'src/**' \\\n     --validator \"sh whetstone/checks/<name>.sh\" \\\n     --flag-example '<a line it must flag>' --flag-path src/example.txt \\\n     --pass-example '<a line it must pass>' --pass-path src/example.txt \\\n     --preview --json\n   ```\n\n3. Read `data.loop`: the rule's proof, each example that does not hold and\n   why, and what the script matches in the repository (`matched`,\n   `samples`). Fix the script until both examples hold and it flags what it\n   should and nothing else. (`wh change --template script` writes a script\n   that flags lines matching a pattern, with its examples.)\n4. Repeat the command without `--preview` to write the draft into\n   `whetstone/rulebook.json`, then stop: a person accepts it with\n   `wh change --accept` or in `wh dash`. `wh check --fixtures --rule\n   rule.<name>` runs its examples again.\n\n",
+                "2. Preview the rule: every rule `wh change` writes is probed first, and\n   `--preview` shows the probe without writing anything:\n\n   ```sh\n   wh change --kind rule --record-id rule.<name> --content \"<the rule>\" \\\n     --rationale \"<why>\" --preview --json \\\n     --definition '{\"type\":\"rule\",\"strength\":\"must\",\"enforcer\":{\"kind\":\"validator\",\"command\":\"sh whetstone/checks/<name>.sh\"},\"paths\":[\"src/**\"]}'\n   ```\n\n3. Read the probe's `matched` count and `samples` in `data.probes`. Fix the\n   script until it flags what it should and nothing else.\n4. Repeat the command without `--preview` to write the draft into\n   `whetstone/rulebook.json`, then stop: a person accepts it with\n   `wh change --accept` or in `wh dash`.\n\n",
+            )
             .replace(
                 "- Exit 0 passes. Exit 69 means the script could not reach a verdict (a tool,\n  permission or service it needs is unavailable): the rule is unknown, which\n  is never a pass, and no finding is read. Any other exit fails the rule.\n",
                 "- Exit 0 passes. Any other exit fails the rule.\n",

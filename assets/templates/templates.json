@@ -1,0 +1,130 @@
+{
+  "schema": "whetstone.rule-templates.v1",
+  "templates": [
+    {
+      "name": "import-boundary",
+      "summary": "Files under <from> must not import <forbidden>, optionally allowing <allowed>.",
+      "params": [
+        {"name": "language", "help": "rust, typescript or python", "required": true},
+        {"name": "from", "help": "the files the boundary holds for, a glob such as src/handlers/**", "required": true},
+        {"name": "forbidden", "help": "the module they must not import, such as storage", "required": true},
+        {"name": "allowed", "help": "an import that stays allowed even though it names the forbidden module, such as storage::interface", "required": false}
+      ],
+      "statement": "Files under {from} do not import {forbidden}.",
+      "rationale": "Code under {from} reaches {forbidden} only through its interface, so either side can change alone.",
+      "paths": ["{from}"],
+      "languages": {
+        "rust": {
+          "query": "((use_declaration) @match (#match? @match \"\\\\b{forbidden:regex}\\\\b\"){allowed?: (#not-match? @match \"\\\\b{allowed:regex}\\\\b\")})",
+          "flag": "use crate::{forbidden}::Store;\n",
+          "pass": "use crate::service::Store;\n"
+        },
+        "typescript": {
+          "query": "((import_statement source: (string) @source) @match (#match? @source \"\\\\b{forbidden:regex}\\\\b\"){allowed?: (#not-match? @source \"\\\\b{allowed:regex}\\\\b\")})",
+          "flag": "import { Store } from \"./{forbidden}\";\n",
+          "pass": "import { Store } from \"./service\";\n"
+        },
+        "python": {
+          "query": "((import_from_statement) @match (#match? @match \"\\\\b{forbidden:regex}\\\\b\"){allowed?: (#not-match? @match \"\\\\b{allowed:regex}\\\\b\")}) ((import_statement) @match (#match? @match \"\\\\b{forbidden:regex}\\\\b\"){allowed?: (#not-match? @match \"\\\\b{allowed:regex}\\\\b\")})",
+          "flag": "from {forbidden} import Store\n",
+          "pass": "from service import Store\n"
+        }
+      },
+      "scope_example": "from"
+    },
+    {
+      "name": "forbidden-api",
+      "summary": "Calls or macros named <name> are not allowed under <paths> (everywhere when no paths are given).",
+      "params": [
+        {"name": "language", "help": "rust, typescript or python", "required": true},
+        {"name": "name", "help": "the function, method or macro name, such as unwrap or eval", "required": true},
+        {"name": "paths", "help": "a glob the rule holds for, such as src/** (optional)", "required": false}
+      ],
+      "statement": "No call to {name}{paths?: under {paths}}.",
+      "rationale": "{name} is not used{paths?: under {paths}}; say why with --rationale.",
+      "paths": ["{paths?}"],
+      "languages": {
+        "rust": {
+          "query": "((macro_invocation macro: (identifier) @name) @match (#eq? @name \"{name:string}\")) ((call_expression function: [(identifier) @name (scoped_identifier name: (identifier) @name) (field_expression field: (field_identifier) @name)]) @match (#eq? @name \"{name:string}\"))",
+          "flag": "fn f() {\n    {name}(1);\n}\n",
+          "pass": "fn f() {\n    other(1);\n}\n"
+        },
+        "typescript": {
+          "query": "((call_expression function: [(identifier) @name (member_expression property: (property_identifier) @name)]) @match (#eq? @name \"{name:string}\"))",
+          "flag": "{name}(1);\n",
+          "pass": "other(1);\n"
+        },
+        "python": {
+          "query": "((call function: [(identifier) @name (attribute attribute: (identifier) @name)]) @match (#eq? @name \"{name:string}\"))",
+          "flag": "{name}(1)\n",
+          "pass": "other(1)\n"
+        }
+      },
+      "scope_example": "paths"
+    },
+    {
+      "name": "naming",
+      "summary": "Items of <kind> (function or type) under <paths> have names that match <pattern>.",
+      "params": [
+        {"name": "language", "help": "rust, typescript or python", "required": true},
+        {"name": "kind", "help": "function or type", "required": true},
+        {"name": "pattern", "help": "a regular expression every such name matches, such as ^[a-z][a-z0-9_]*$", "required": true},
+        {"name": "good", "help": "a name that matches the pattern, for the pass example", "required": true},
+        {"name": "bad", "help": "a name that does not, for the flag example", "required": true},
+        {"name": "paths", "help": "a glob the rule holds for (optional)", "required": false}
+      ],
+      "statement": "Every {kind} name{paths?: under {paths}} matches {pattern}.",
+      "rationale": "One naming pattern lets a reader tell what a name is before reading it.",
+      "paths": ["{paths?}"],
+      "languages": {
+        "rust": {
+          "kinds": {
+            "function": "((function_item name: (identifier) @name) @match (#not-match? @name \"{pattern:string}\"))",
+            "type": "((struct_item name: (type_identifier) @name) @match (#not-match? @name \"{pattern:string}\")) ((enum_item name: (type_identifier) @name) @match (#not-match? @name \"{pattern:string}\")) ((trait_item name: (type_identifier) @name) @match (#not-match? @name \"{pattern:string}\"))"
+          },
+          "flags": {"function": "fn {bad}() {}\n", "type": "struct {bad};\n"},
+          "passes": {"function": "fn {good}() {}\n", "type": "struct {good};\n"}
+        },
+        "typescript": {
+          "kinds": {
+            "function": "((function_declaration name: (identifier) @name) @match (#not-match? @name \"{pattern:string}\"))",
+            "type": "((class_declaration name: (type_identifier) @name) @match (#not-match? @name \"{pattern:string}\")) ((interface_declaration name: (type_identifier) @name) @match (#not-match? @name \"{pattern:string}\"))"
+          },
+          "flags": {"function": "function {bad}() {}\n", "type": "class {bad} {}\n"},
+          "passes": {"function": "function {good}() {}\n", "type": "class {good} {}\n"}
+        },
+        "python": {
+          "kinds": {
+            "function": "((function_definition name: (identifier) @name) @match (#not-match? @name \"{pattern:string}\"))",
+            "type": "((class_definition name: (identifier) @name) @match (#not-match? @name \"{pattern:string}\"))"
+          },
+          "flags": {"function": "def {bad}():\n    pass\n", "type": "class {bad}:\n    pass\n"},
+          "passes": {"function": "def {good}():\n    pass\n", "type": "class {good}:\n    pass\n"}
+        }
+      },
+      "scope_example": "paths"
+    },
+    {
+      "name": "script",
+      "summary": "A script under whetstone/checks/<name>.sh flags each line under <paths> matching <pattern>; a validator rule runs it.",
+      "params": [
+        {"name": "name", "help": "the script's name, such as no-secrets", "required": true},
+        {"name": "pattern", "help": "an extended regular expression (grep -E) a line must not match", "required": true},
+        {"name": "flag", "help": "a line the pattern matches, for the flag example", "required": true},
+        {"name": "pass", "help": "a line it does not match, for the pass example", "required": false, "default": "nothing to report here"},
+        {"name": "paths", "help": "a glob the rule holds for (optional)", "required": false}
+      ],
+      "statement": "No line{paths?: under {paths}} matches {pattern}.",
+      "rationale": "Drafted from the script template; say why with --rationale.",
+      "paths": ["{paths?}"],
+      "script": {
+        "path": "whetstone/checks/{name}.sh",
+        "command": "sh whetstone/checks/{name}.sh",
+        "text": "#!/bin/sh\n# Whetstone script enforcer, written by `wh change --template script`.\n# It reads the files in scope from $WH_PATHS, prints `path:line message` for\n# each line matching the pattern, exits 1 when it found one, 0 when it found\n# none, and 69 when it cannot reach a verdict. Contract:\n# whetstone/checks/README.md.\nset -u\npattern='{pattern:shell}'\n[ -n \"${WH_PATHS:-}\" ] && [ -r \"$WH_PATHS\" ] || { echo \"WH_PATHS is not readable\" >&2; exit 69; }\nstatus=0\nwhile IFS= read -r path; do\n  [ -f \"$path\" ] || continue\n  matches=$(grep -nE -- \"$pattern\" \"$path\") || continue\n  printf '%s\\n' \"$matches\" | while IFS=: read -r line _; do\n    echo \"$path:$line matches $pattern\"\n  done\n  status=1\ndone < \"$WH_PATHS\"\nexit $status\n"
+      },
+      "flag": "{flag}\n",
+      "pass": "{pass}\n",
+      "scope_example": "paths"
+    }
+  ]
+}

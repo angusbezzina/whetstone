@@ -218,3 +218,78 @@ fn a_rules_sweep_fields_are_set_through_change_into_the_rulebook() {
         "a refused rule is never written"
     );
 }
+
+#[test]
+fn the_sweep_flags_set_and_edit_a_rules_sweep_fields_one_by_one() {
+    let temp = repository();
+    let root = temp.path();
+    let mission = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "mission",
+            "--content",
+            "Ship.",
+        ],
+    );
+    assert_eq!(mission["state"], "success", "{mission}");
+    // Flags only, through the binary: an agent may set a narrow class.
+    let drafted = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--content",
+            "Prefer logging to print.",
+            "--rationale",
+            "Routable output.",
+            "--strength",
+            "should",
+            "--ast",
+            PRINT,
+            "--language",
+            "python",
+            "--sweep-class",
+            "discuss",
+            "--sweep-priority",
+            "1",
+            "--unsure-path",
+            "scripts/**",
+            "--unsure-reason",
+            "Scripts may print on purpose.",
+        ],
+    );
+    assert_eq!(drafted["state"], "success", "{drafted}");
+    let read = || {
+        let book: Value = serde_json::from_slice(
+            &std::fs::read(root.join("whetstone/rulebook.json")).expect("rulebook"),
+        )
+        .expect("JSON");
+        book["rules"][0].clone()
+    };
+    let rule = read();
+    assert_eq!(rule["sweep"], "discuss", "{rule}");
+    assert_eq!(rule["sweep_priority"], 1);
+    assert_eq!(rule["sweep_unsure"][0]["paths"], json!(["scripts/**"]));
+    // A person widens it with the same fields the flags send; nothing else moves.
+    let widened = CommandService.execute(ServiceRequest::Change(ChangeRequest {
+        project_dir: root.to_path_buf(),
+        actor: ActorKind::Person,
+        kind: Some(ChangeKind::Rule),
+        record_id: Some("rule.print".into()),
+        rule: Some(Box::new(
+            serde_json::from_value(json!({"sweep": "draft_pr"})).expect("fields"),
+        )),
+        ..ChangeRequest::default()
+    }));
+    assert_eq!(widened.state, ServiceState::Success, "{}", widened.summary);
+    let mut expected = rule.clone();
+    expected["sweep"] = json!("draft_pr");
+    assert_eq!(read(), expected);
+}

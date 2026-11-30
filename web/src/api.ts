@@ -41,7 +41,7 @@ export type RuleDefinition = {
   type: "rule";
   strength: "must" | "should";
   enforcer: Enforcer;
-  examples: unknown[];
+  examples: Example[];
   source: unknown;
   paths: string[];
   /** Absent or null: generated code is excluded; [] excludes nothing. */
@@ -52,7 +52,33 @@ export type RuleDefinition = {
   sweep_priority: number | null;
   sweep_unsure: SweepUnsure[];
 };
-export type Example = { input: string; expected: string; reason: string; path: string | null };
+export type ExampleVerdict = "pass" | "flag";
+export type Example = { input: string; expected: ExampleVerdict; reason: string; path?: string | null; fixture?: string | null };
+/** Computed by `wh`, never stored; only proven reads as good. */
+export type ProofState = "proven" | "failing" | "no_evidence" | "unknown" | "not_run";
+export type ExampleRun = {
+  index: number;
+  expected: ExampleVerdict;
+  actual: "pass" | "flag" | "unknown";
+  holds: boolean;
+  path?: string;
+  fixture?: string;
+  location?: string;
+  matched?: string;
+  reason: string;
+  detail: string;
+};
+export type FixtureReport = {
+  rule: string;
+  state: ProofState;
+  summary: string;
+  counts: { examples: number; run: number; held: number; failing: number; unknown: number };
+  examples: ExampleRun[];
+  command: string;
+  evidence?: string;
+};
+/** The `wh` command behind each action the page offers, by action name. */
+export type Commands = Record<string, string>;
 export type RuleEvent = {
   commit: string;
   short: string;
@@ -83,9 +109,11 @@ export type Rule = {
   digest: string;
   history: RuleEvent[];
   edit: EditBase;
+  proof: FixtureReport | null;
+  commands: Commands;
 };
 export type RuleGroup = { strength: "must" | "should"; label: string; hint: string; rules: Rule[] };
-export type HealthItem = { kind: string; tone: "warn" | "fail"; text: string; fix: string | null; detail: string[] };
+export type HealthItem = { kind: string; tone: "warn" | "fail"; text: string; fix: string | null; detail: string[]; records: string[] };
 export type Suggestion = {
   kind: "starter" | "principle";
   id: string;
@@ -124,6 +152,14 @@ export type Principle = {
   served_by: string[];
   enforcer_hint: string | null;
   hint: string;
+  commands: Commands;
+};
+export type LinkChanges = {
+  added: { rule: string; principle: string }[];
+  removed: { rule: string; principle: string }[];
+  reaimed: { rule: string; from: string; to: string }[];
+  unserved: string[];
+  unlinked: string[];
 };
 export type Coverage = {
   unserved: { id: string; statement: string }[];
@@ -139,9 +175,16 @@ export type Page = {
     counts: { rules: number; blocks: number; reports: number; principles: number; retired: number };
     last_change: LastChange | null;
   };
-  pending: { count: number; summary: string; changes: EntryChange[]; message: { subject: string; body: string } } | null;
+  pending: {
+    count: number;
+    summary: string;
+    changes: EntryChange[];
+    message: { subject: string; body: string };
+    links: LinkChanges;
+    commands: Commands;
+  } | null;
   health: { items: HealthItem[]; healthy: string | null };
-  mission: { statement: string; rationale: string | null; lifecycle: string; edit: EditBase } | null;
+  mission: { statement: string; rationale: string | null; lifecycle: string; edit: EditBase; commands: Commands } | null;
   principles: Principle[];
   principle_coverage: Coverage;
   groups: RuleGroup[];
@@ -149,6 +192,8 @@ export type Page = {
   suggestions: Suggestion[];
   history: HistoryEntry[];
   setup: { steps: SetupStep[]; starters: Starter[] } | null;
+  templates: TemplateInfo[];
+  commands: Commands;
 };
 export type Envelope<T = unknown> = {
   state: "success" | "needs_input" | "needs_decision" | "unknown" | "failed" | string;
@@ -205,18 +250,55 @@ export async function startSession(): Promise<{ editable: boolean; reason: strin
   };
 }
 
+/** A rule's fields one by one, as `wh change`'s rule flags send them; an
+ * edit to an existing rule changes only the fields given. */
+export type RuleFields = {
+  strength?: "must" | "should";
+  enforcer?: Enforcer;
+  paths?: string[];
+  exclude?: string[];
+  mode?: "tree" | "change";
+  batch?: "by-file" | "by-crate" | "none";
+  sweep?: "discuss" | "confirm_first" | "draft_pr";
+  sweep_priority?: number;
+  sweep_unsure?: SweepUnsure[];
+  examples?: Example[];
+};
+export type TemplateInfo = {
+  name: string;
+  summary: string;
+  params: { name: string; help: string; required: boolean; default?: string }[];
+  languages: string[];
+  command: string;
+};
+/** What a change answers with: the command that makes it, and for a
+ * preview the one that writes it, beside the fixtures and the loop. */
+export type ChangeData = {
+  command?: string;
+  write_command?: string;
+  fixtures?: FixtureReport[];
+  templates?: TemplateInfo[];
+  [key: string]: unknown;
+};
 export type ChangeCommand = {
   kind?: "mission" | "principle" | "rule";
   record_id?: string | null;
   content?: string;
   rationale?: string | null;
   definition?: unknown;
+  rule?: RuleFields;
+  template?: string;
+  params?: string[];
   accept?: boolean;
   withdraw?: boolean;
   retire?: string;
   preview?: boolean;
   allow_unvalidated?: boolean;
   from_text?: string;
+  from_finding?: string;
+  serves?: string;
+  require_served?: boolean;
+  request_id?: string;
 };
 
 export async function change<T = Record<string, unknown>>(command: ChangeCommand): Promise<Envelope<T>> {

@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, CircleAlert } from "lucide-react";
-import type { Enforcer, Rule, RuleDefinition } from "@/api";
+import type { Enforcer, Example, Rule, RuleDefinition } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { gatePass, leader } from "@/motion";
 import { day, useDash } from "@/state";
 import { InlineText } from "./InlineText";
-import { Command, Delta, Field } from "./marks";
+import { Command, Delta, Field, Proof } from "./marks";
 
 const SWEEP_SHORT: Record<string, string> = { discuss: "Discuss", confirm_first: "Ask first", draft_pr: "Fix PR" };
 const CHECK_SHORT: Record<string, string> = {
@@ -156,6 +156,7 @@ function Retire({ rule, onDone }: { rule: Rule; onDone: () => void }) {
         Why retire it? The reason stays in the rulebook and the commit.
       </label>
       <Textarea id={"retire-" + rule.id} value={why} onChange={(e) => setWhy(e.target.value)} rows={2} required />
+      {rule.commands.retire ? <Command text={rule.commands.retire} /> : null}
       <div className="flex gap-2">
         <Button type="submit" variant="destructive" disabled={busy || !why.trim()}>
           {busy ? "Retiring…" : "Retire this rule"}
@@ -266,7 +267,24 @@ function Detail({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof u
         ) : (
           <span className="text-ink-2">The whole repository</span>
         )}
-        {rule.exclude.length ? (
+        {editable ? (
+          <span className="mt-1 flex flex-wrap items-baseline gap-1.5 text-[0.875rem] text-ink-2">
+            except
+            <InlineText
+              editable
+              label="Paths the rule never applies to, comma separated; none for nothing"
+              value={definition.exclude == null ? "" : definition.exclude.length ? definition.exclude.join(", ") : "none"}
+              placeholder="generated code (the default)"
+              pending={changed.has("exclude")}
+              className={mono}
+              onSave={(next) => {
+                const trimmed = next.trim();
+                const exclude = trimmed === "" ? null : trimmed === "none" ? [] : trimmed.split(/[\n,]/).map((path) => path.trim()).filter(Boolean);
+                return edit.save({ definition: { exclude } }, "The excluded paths are drafted.");
+              }}
+            />
+          </span>
+        ) : rule.exclude.length ? (
           <span className="mt-1 flex flex-wrap items-baseline gap-1.5 text-[0.875rem] text-ink-2">
             except
             {rule.exclude.map((path) => (
@@ -283,6 +301,21 @@ function Detail({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof u
           {rule.mode === "change" ? "on the change since the base only, " : ""}
           {rule.strength === "must" ? "and fails the gate on a violation" : "and reports, never blocks"}
         </span>
+        {editable ? (
+          <span className="mt-2 flex flex-wrap items-center gap-2">
+            <span className="label">Checks</span>
+            <Choice
+              label="What the rule checks"
+              value={rule.mode}
+              changed={changed.has("mode")}
+              options={[
+                { value: "tree", label: "Every file in scope" },
+                { value: "change", label: "Only a change" },
+              ]}
+              onChange={(mode) => edit.save({ definition: { mode: mode as RuleDefinition["mode"] } }, "The mode is drafted.")}
+            />
+          </span>
+        ) : null}
       </Field>
       {rule.strength === "should" ? (
         <Field label="When broken">
@@ -324,6 +357,22 @@ function Detail({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof u
               {rule.sweep.label} <span className="text-ink-3">· priority {rule.sweep.priority}</span>
             </span>
           )}
+          {editable ? (
+            <span className="mt-2 flex flex-wrap items-center gap-2">
+              <span className="label">Findings</span>
+              <Choice
+                label="How a sweep groups the rule's flags"
+                value={rule.batch ?? "none"}
+                changed={changed.has("batch")}
+                options={[
+                  { value: "none", label: "One per flag" },
+                  { value: "by-file", label: "One per file" },
+                  { value: "by-crate", label: "One per crate" },
+                ]}
+                onChange={(batch) => edit.save({ definition: { batch: batch === "none" ? null : (batch as RuleDefinition["batch"]) } }, "The batching is drafted.")}
+              />
+            </span>
+          ) : null}
           {rule.mode === "change" ? (
             <span className="mt-1 block text-[0.875rem] text-ink-2">A sweep counts its flags and files no finding.</span>
           ) : rule.batch ? (
@@ -340,21 +389,7 @@ function Detail({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof u
           ) : null}
         </Field>
       ) : null}
-      {rule.examples.length ? (
-        <Field label="Examples">
-          <ul className="grid gap-2">
-            {rule.examples.map((example, index) => (
-              <li key={index} className="grid gap-1">
-                <span className="text-[0.875rem]">
-                  <span className={"label mr-2 " + (example.expected === "violates" ? "text-struck" : "")}>{example.expected}</span>
-                  {example.reason}
-                </span>
-                <pre className="overflow-x-auto border border-rule bg-card px-2 py-1.5 text-[0.75rem]">{example.input}</pre>
-              </li>
-            ))}
-          </ul>
-        </Field>
-      ) : null}
+      <Examples rule={rule} edit={edit} changed={changed} />
       {editable && principles.length ? (
         <Field label="Serves">
           <select
@@ -418,7 +453,160 @@ function Detail({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof u
           </code>
         </Field>
       ) : null}
+      <Field label="In a terminal">
+        <span className="grid justify-items-start gap-1">
+          {Object.entries(rule.commands)
+            .filter(([action]) => action !== "retire")
+            .map(([action, command]) => (
+              <Command key={action} text={command} />
+            ))}
+        </span>
+      </Field>
     </dl>
+  );
+}
+
+/** A choice of a few values, each change a draft. */
+function Choice({
+  label,
+  value,
+  options,
+  changed,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  changed: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <ToggleGroup
+      type="single"
+      value={value}
+      onValueChange={(next) => next && next !== value && onChange(next)}
+      className={"flex-wrap justify-start gap-0 " + (changed ? "redline" : "")}
+      aria-label={label}
+    >
+      {options.map((option) => (
+        <ToggleGroupItem
+          key={option.value}
+          value={option.value}
+          className="h-7 border border-rule px-2 font-serif text-[0.875rem] data-[state=on]:border-frame data-[state=on]:bg-foreground data-[state=on]:text-background"
+        >
+          {option.label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+}
+
+/** The rule's examples, each with what it expects and what the enforcer
+ * said (from `wh`'s proof), and, when editing, the way to add, change or
+ * remove one. Saving runs them: a failing example is refused like a check
+ * that cannot run. */
+function Examples({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof useRuleEdit>; changed: Set<string> }) {
+  const { editable } = useDash();
+  const [draft, setDraft] = useState<Example | null>(null);
+  const runs = rule.proof?.examples ?? [];
+  const save = (examples: Example[], success: string) => edit.save({ definition: { examples } }, success);
+  if (!rule.examples.length && !editable) {
+    return (
+      <Field label="Examples">
+        <span className="flex flex-wrap items-center gap-2">
+          <Proof state={rule.proof?.state} />
+          <span className="text-[0.875rem] text-ink-2 italic">{rule.proof?.summary ?? "No example proves this rule yet."}</span>
+        </span>
+      </Field>
+    );
+  }
+  return (
+    <Field label="Examples">
+      <div className={"grid gap-2 " + (changed.has("examples") ? "redline" : "")}>
+        <span className="flex flex-wrap items-center gap-2">
+          <Proof state={rule.proof?.state} />
+          <span className="text-[0.875rem] text-ink-2">{rule.proof?.summary}</span>
+        </span>
+        <ul className="grid gap-2">
+          {rule.examples.map((example, index) => {
+            const ran = runs.find((entry) => entry.index === index);
+            return (
+              <li key={index} className="grid gap-1">
+                <span className="flex flex-wrap items-baseline gap-x-2 text-[0.875rem]">
+                  <span className={"label " + (example.expected === "flag" ? "text-struck" : "")}>{example.expected === "flag" ? "Must flag" : "Must pass"}</span>
+                  {ran ? (
+                    <span className={"label " + (ran.holds ? "text-foreground" : "text-struck")}>
+                      {ran.holds ? "held" : "did not hold"}: {ran.actual}
+                      {ran.location ? ` at ${ran.location}` : ""}
+                    </span>
+                  ) : null}
+                  {example.path ? <code>{example.path}</code> : null}
+                  {example.fixture ? <code>{example.fixture}</code> : null}
+                  <span>{example.reason}</span>
+                  {editable ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 text-ink-3"
+                      onClick={() => save(rule.examples.filter((_, other) => other !== index), "The example is removed in the draft.")}
+                    >
+                      Remove
+                    </Button>
+                  ) : null}
+                </span>
+                {ran && !ran.holds ? <span className="text-[0.8125rem] text-ink-2 italic">{ran.detail}</span> : null}
+                <pre className="overflow-x-auto border border-rule bg-card px-2 py-1.5 text-[0.75rem]">{example.input}</pre>
+              </li>
+            );
+          })}
+        </ul>
+        {editable && draft ? (
+          <form
+            className="grid gap-2 border border-frame p-3"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const next: Example = { ...draft, path: draft.path?.trim() || null };
+              if (await save([...rule.examples, next], "The example is drafted, and every example ran.")) setDraft(null);
+            }}
+          >
+            <span className="label">{draft.expected === "flag" ? "An input the rule must flag" : "An input the rule must pass"}</span>
+            <Textarea aria-label="Example input" value={draft.input} onChange={(event) => setDraft({ ...draft, input: event.target.value })} rows={3} className="font-mono text-[0.8125rem]" required />
+            <input
+              aria-label="The file it stands for"
+              placeholder="the file it stands for, such as src/lib.rs"
+              value={draft.path ?? ""}
+              onChange={(event) => setDraft({ ...draft, path: event.target.value })}
+              className="h-8 border border-input bg-background px-2 font-mono text-[0.8125rem]"
+            />
+            <input
+              aria-label="Why"
+              placeholder="why"
+              value={draft.reason}
+              onChange={(event) => setDraft({ ...draft, reason: event.target.value })}
+              className="h-8 border border-input bg-background px-2 text-[0.9375rem]"
+              required
+            />
+            <span className="flex gap-2">
+              <Button type="submit" size="sm" disabled={!draft.input.trim() || !draft.reason.trim()}>
+                Save draft
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setDraft(null)}>
+                Cancel
+              </Button>
+            </span>
+          </form>
+        ) : editable ? (
+          <span className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={() => setDraft({ input: "", expected: "flag", reason: "", path: rule.paths.length ? null : "" })}>
+              Add a flag example
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setDraft({ input: "", expected: "pass", reason: "", path: null })}>
+              Add a pass example
+            </Button>
+          </span>
+        ) : null}
+      </div>
+    </Field>
   );
 }
 
@@ -505,12 +693,15 @@ export function RuleRow({ rule, number }: { rule: Rule; number: string }) {
           {marks}
           <span className="min-w-0">
             <span className={"block text-[1.0625rem] leading-snug font-medium " + (changed.has("statement") ? "redline" : "")}>{rule.statement}</span>
-            {unanchored ? (
-              <span className="mt-0.5 flex items-center gap-1 text-[0.8125rem] text-ink-2">
-                <CircleAlert className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                Serves no principle
-              </span>
-            ) : null}
+            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.8125rem] text-ink-2">
+              <Proof state={rule.proof?.state} />
+              {unanchored ? (
+                <span className="flex items-center gap-1">
+                  <CircleAlert className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                  Serves no principle
+                </span>
+              ) : null}
+            </span>
             {showIds ? <code className="bare mt-0.5 block text-[0.75rem] text-ink-3">{rule.id}</code> : null}
           </span>
           {chevron("mt-1 lg:hidden")}
@@ -532,7 +723,7 @@ export function RuleRow({ rule, number }: { rule: Rule; number: string }) {
             <Detail rule={rule} edit={edit} changed={changed} />
             {edit.refusal ? (
               <div role="alert" className="mt-4 border border-struck bg-wash p-3 text-[0.9375rem]">
-                <p className="font-medium">Whetstone ran this check once and could not use it here, so nothing was written.</p>
+                <p className="font-medium">Whetstone ran this check or its examples, and nothing was written:</p>
                 <ul className="mt-1 list-disc pl-5 text-ink-2">
                   {edit.refusal.lines.map((text) => (
                     <li key={text}>{text}</li>

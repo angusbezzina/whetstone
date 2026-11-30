@@ -44,8 +44,19 @@ order, simple, customisable, versatile, strong and scalable.
 Five commands: `wh init`, `wh dash`, `wh change`, `wh check`, `wh explain`.
 The one hidden command is `wh act`, the runner the reusable GitHub Action
 calls. New behaviour goes into these five, never into new top-level
-commands. Bare `wh` is read-only orientation; `--json` is the agent
-interface.
+commands. Bare `wh` is read-only: the rulebook map where there is one
+(see CLI first), orientation elsewhere; `--json` is the agent interface.
+
+### CLI first
+Decided by the owner on 2026-11-30. Every capability is a field of the
+envelope or a `wh change`, `wh check`, `wh explain` or `wh init` request,
+and is usable in a terminal alone. The dashboard renders the envelope and
+writes only through `wh change`; nothing is reachable only from the page.
+In a repository with a rulebook, bare `wh` prints the rulebook map (the
+mission, the principles and the rules that serve them, each rule's proof,
+health and pending drafts), still read-only. Share and import, the
+catalogues, `wh act` and `wh dash --export` are frozen: maintained, with no
+new features.
 
 ### The rulebook is the store
 `whetstone/rulebook.json` (`whetstone.rulebook.v1`) holds the mission, the
@@ -86,6 +97,12 @@ holds, the gates enforce the principles through the rules.
 - The optional `require_served` field (strict mode) makes
   `wh change --accept` refuse a rulebook with a gap.
 - Principles carry no strength, priority or metric.
+- Decided by the owner on 2026-11-30, after a trial that decomposed a
+  fuzzy principle into narrow proven rules: what no checker covers stays in
+  the principle's text and each rule's rationale, never in a field that
+  could read as enforced; a principle no rule serves keeps its Health
+  warning (there is no review-only status); and a rule may serve more than
+  one principle (not built yet; today the rule's source names one).
 
 ### Findings
 The contract does not change shape: fields are added, never changed. One

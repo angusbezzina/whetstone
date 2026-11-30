@@ -395,18 +395,21 @@ fn agree(
         ];
     }
     let progress = progress(layout, Some(&written));
-    response.data = json!({
-        "drafted": drafted,
-        "entries": drafted
-            .iter()
-            .map(|id| rulebook::entry(&written, id))
-            .collect::<Vec<_>>(),
-        "path": RULEBOOK_PATH,
-        "dry_run": request.dry_run,
-        "written": !request.dry_run,
-        "progress": progress,
-        "onboarding": progress.onboarding,
-        "probes": probes_json(&probes),
-    });
+    super::change::set_data(
+        &mut response,
+        json!({
+            "drafted": drafted,
+            "entries": drafted
+                .iter()
+                .map(|id| rulebook::entry(&written, id))
+                .collect::<Vec<_>>(),
+            "path": RULEBOOK_PATH,
+            "dry_run": request.dry_run,
+            "written": !request.dry_run,
+            "progress": progress,
+            "onboarding": progress.onboarding,
+            "probes": probes_json(&probes),
+        }),
+    );
     response
 }

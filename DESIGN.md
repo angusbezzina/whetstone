@@ -222,7 +222,7 @@ Ink on a sheet on a desk, with one orange that means "this differs from the last
 ### Primary
 - **Whetstone Orange** (`primary`): the primary button fill, the delta mark on drafted rows and the mission, the pending band's Δ, the active tab underline, the checked switch, the text caret, selection and the focus ring (`ring`). The same value in light and dark.
 - **Pressed Orange** (`primary-hover`, `dark-primary-hover`): the primary button on hover; lighter in dark so it still lifts off the sheet.
-- **Struck Orange** (`struck`, `dark-struck`): the deeper orange used for text-weight marks: the STONE half of the wordmark, struck-through old values (`.del`), the destructive outline button, action labels in diffs ("Added", "Changed"), "violates" in examples and the health line's problem icons. In dark it is the lighter `#ef7d4e` so it holds contrast.
+- **Struck Orange** (`struck`, `dark-struck`): the deeper orange used for text-weight marks: the STONE half of the wordmark, struck-through old values (`.del`), the destructive outline button, action labels in diffs ("Added", "Changed"), "Must flag" in examples, a Failing proof and the health line's problem icons. In dark it is the lighter `#ef7d4e` so it holds contrast.
 - **Revision Wash** (`wash`, `dark-wash`): the pending band's background and the 1.2s flash behind a notice that just changed. It is the only tinted surface.
 
 ### Neutral
@@ -357,7 +357,10 @@ The `#share` view keeps the title block, drops the pending and health bands (acc
 **Pack text is literal.** Statements, commands and file text from a pack render as plain text. Nothing is interpreted, and `Prose` is not used on them.
 
 ### Command
-A copyable command: mono text on `card` inside a 1px `rule` border, with a copy button behind a `rule` divider that swaps to a check for 1.4s.
+A copyable command: mono text on `card` inside a 1px `rule` border, with a copy button behind a `rule` divider that swaps to a check for 1.4s. Every action on the sheet has one beside it, with the text the envelope gives; the page never builds a command.
+
+### Proof Mark
+A rule's proof as `wh` computed it, a chip in Oswald caps beside the rule: **Proven** is a strong chip (`frame` border, ink text) with a check; **Failing** is `struck` text and border; **No evidence** and **Not run** are quiet chips with a dashed `rule` border; **Unknown** is a quiet chip with a solid `rule` border. Nothing on the sheet is green, and only Proven carries the strong border. An opened row lists each example with Must flag or Must pass, then held or did not hold with what the enforcer said and where, the example's text inset on `card`.
 
 ### Motion
 Anime.js, one grammar: lines draw, then text follows, ease `outExpo`. The frame plots edge by edge (scale 0 to 1, 520ms, the bottom and right edges 180ms later), title-block cells fade up from 160ms, requirement rows arrive left to right in rank order (360ms, 16ms stagger from 240ms), and the leader and stamp behave as above. The gate pass is the focal moment: opening a rule runs a 1px `primary` line under its stage cells, commit to push to CI (520ms, quad in-out), filling each gate the rule runs at as the line reaches it, then fades the line (360ms). It says where the rule bites. A changed notice flashes `wash` to transparent over 1.2s. Every element is visible before its animation runs, and under `prefers-reduced-motion` no animation runs, CSS animations and transitions drop to 0.01ms, and the stage cells and redline simply appear.

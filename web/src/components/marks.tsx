@@ -75,3 +75,30 @@ export function Prose({ text }: { text: string }) {
     </>
   );
 }
+
+const PROOF: Record<string, { label: string; title: string; className: string }> = {
+  proven: {
+    label: "Proven",
+    title: "Every example did what it expects: it flags what it should and passes what it should.",
+    className: "border-frame text-foreground",
+  },
+  failing: { label: "Failing", title: "An example does not do what it expects.", className: "border-struck text-struck" },
+  no_evidence: { label: "No evidence", title: "No example proves this rule catches anything.", className: "border-rule text-ink-3 border-dashed" },
+  unknown: { label: "Unknown", title: "The enforcer reached no verdict on an example here.", className: "border-rule text-ink-3" },
+  not_run: { label: "Not run", title: "Its command fixtures have not run for this version of the rule.", className: "border-rule text-ink-3 border-dashed" },
+};
+
+/** A rule's proof as `wh` computed it. Only proven reads as good; the
+ * other states are quiet and never look like a pass. */
+export function Proof({ state, className }: { state: string | null | undefined; className?: string }) {
+  const proof = PROOF[state ?? "not_run"] ?? PROOF.not_run;
+  return (
+    <span
+      title={proof.title}
+      className={cn("label inline-flex h-5 shrink-0 items-center gap-1 border px-1.5 whitespace-nowrap", proof.className, className)}
+    >
+      {state === "proven" ? <Check className="size-3" aria-hidden="true" /> : null}
+      {proof.label}
+    </span>
+  );
+}
