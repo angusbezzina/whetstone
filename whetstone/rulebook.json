@@ -45,6 +45,20 @@
         "kind": "formatter",
         "tool": "cargo fmt --all --check"
       },
+      "examples": [
+        {
+          "input": "A crate whose src/lib.rs rustfmt would rewrite.",
+          "expected": "flag",
+          "reason": "rustfmt --check fails on unformatted code.",
+          "fixture": "whetstone/fixtures/rust-formatted/flag"
+        },
+        {
+          "input": "The same crate as rustfmt writes it.",
+          "expected": "pass",
+          "reason": "rustfmt has nothing to change.",
+          "fixture": "whetstone/fixtures/rust-formatted/pass"
+        }
+      ],
       "source": {
         "kind": "principle",
         "reference": "principle.minimize-reader-load"
@@ -61,6 +75,20 @@
         "tool": "cargo clippy --all-targets --all-features -- -D warnings",
         "code": "dead_code"
       },
+      "examples": [
+        {
+          "input": "A crate with a private function nothing calls.",
+          "expected": "flag",
+          "reason": "clippy reports dead_code for it.",
+          "fixture": "whetstone/fixtures/rust-no-dead-code/flag"
+        },
+        {
+          "input": "The same crate without it.",
+          "expected": "pass",
+          "reason": "Everything is used.",
+          "fixture": "whetstone/fixtures/rust-no-dead-code/pass"
+        }
+      ],
       "source": {
         "kind": "principle",
         "reference": "principle.subtract-before-you-add"
@@ -77,6 +105,32 @@
         "query": "((macro_invocation macro: (identifier) @name) @match (#any-of? @name \"dbg\" \"todo\" \"unimplemented\"))",
         "language": "rust"
       },
+      "examples": [
+        {
+          "input": "fn parse() -> u8 {\n    dbg!(1)\n}\n",
+          "expected": "flag",
+          "reason": "Debug output was left in.",
+          "path": "src/parse.rs"
+        },
+        {
+          "input": "fn parse() -> u8 {\n    todo!()\n}\n",
+          "expected": "flag",
+          "reason": "A placeholder panic.",
+          "path": "src/parse.rs"
+        },
+        {
+          "input": "fn parse() -> u8 {\n    1\n}\n",
+          "expected": "pass",
+          "reason": "Finished code.",
+          "path": "src/parse.rs"
+        },
+        {
+          "input": "fn helper() -> u8 {\n    dbg!(1)\n}\n",
+          "expected": "pass",
+          "reason": "Tests are outside the rule.",
+          "path": "tests/helper.rs"
+        }
+      ],
       "source": {
         "kind": "principle",
         "reference": "principle.prove-it-works"
