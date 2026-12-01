@@ -65,7 +65,8 @@ jobs:
           test -L "$root/bin/wh"
           test "$(readlink "$root/bin/wh")" = "$root/bin/whetstone"
           "$root/bin/wh" --version | grep -q '^whetstone '
-          orientation=$("$root/bin/wh" --json)
+          # Outside a repository with a rulebook, bare wh names the commands.
+          orientation=$(cd "$root" && "$root/bin/wh" --json)
           echo "$orientation" | jq -e '
             .schema == "whetstone.command-response.v1" and
             .schema_version == 1 and
@@ -74,6 +75,12 @@ jobs:
             .data.read_only == true and
             .data.workflows == ["init", "dash", "change", "check", "explain"] and
             .permitted_actions == ["wh init", "wh dash", "wh change", "wh check", "wh explain"]
+          ' >/dev/null
+          # Here, in a repository with a rulebook, it prints the map.
+          "$root/bin/wh" --json | jq -e '
+            .workflow == "orientation" and
+            .data.read_only == true and
+            (.data.current.groups | type) == "array"
           ' >/dev/null
           if "$root/bin/wh" status >/dev/null 2>&1; then
             echo 'retired command unexpectedly executed' >&2
