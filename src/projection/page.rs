@@ -921,10 +921,15 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 .map(|rule| rule.id.as_str().to_string())
                 .collect(),
             enforcer_hint: pack_hint(&input, &entry.principle.source),
-            hint: hint_text(
-                pack_hint(&input, &entry.principle.source)
-                    .as_deref()
-                    .unwrap_or("none"),
+            // A pack's hint says what kind of rule could serve it; the
+            // owner's own principle has none, so the page says what any
+            // narrow rule could do.
+            hint: pack_hint(&input, &entry.principle.source).map_or_else(
+                || {
+                    "A narrow rule can check part of it: a code pattern, a lint, a test or a script"
+                        .to_string()
+                },
+                |hint| hint_text(&hint),
             ),
             commands: Commands::from([
                 ("explain", format!("wh explain {}", entry.id.as_str())),
