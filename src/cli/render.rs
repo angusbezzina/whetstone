@@ -47,10 +47,28 @@ pub(super) fn render(response: &ServiceResponse) -> String {
         response.workflow,
         response.state.label()
     );
-    let _ = writeln!(out, "{}", response.summary);
+    // A check's gate lines are drawn below from data.gates, so the
+    // summary's own copies of them are left out.
+    let gates_drawn = response.workflow == "check"
+        && response.data["gates"]
+            .as_array()
+            .is_some_and(|gates| !gates.is_empty());
+    for line in response.summary.lines() {
+        let gate_copy = ["PASS gate:", "FAIL gate:", "WARN gate:", "UNKNOWN gate:"]
+            .iter()
+            .any(|prefix| line.starts_with(prefix));
+        if !(gates_drawn && gate_copy) {
+            let _ = writeln!(out, "{line}");
+        }
+    }
     out.push_str(&body);
     for question in &response.blocking_questions {
-        let _ = writeln!(out, "Needs: {question}");
+        // A question whose substance the body already shows (a failing
+        // example's line) is not printed twice.
+        let substance = question.rsplit(": ").next().unwrap_or(question);
+        if !body.contains(substance) {
+            let _ = writeln!(out, "Needs: {question}");
+        }
     }
     for action in &response.permitted_actions {
         let _ = writeln!(out, "Next: {action}");
@@ -738,6 +756,29 @@ mod tests {
             rendered.contains("  FAIL FLAG expected, pass actual: The query matched nothing."),
             "{rendered}"
         );
+        assert_eq!(
+            rendered.matches("The query matched nothing.").count(),
+            1,
+            "each example's outcome is printed once: {rendered}"
+        );
+    }
+
+    #[test]
+    fn a_check_prints_each_gate_once() {
+        let temp = repository();
+        let response = CommandService.execute(ServiceRequest::Check(CheckRequest {
+            project_dir: temp.path().to_path_buf(),
+            ..CheckRequest::default()
+        }));
+        let rendered = render(&response);
+        assert!(!response.summary.is_empty());
+        assert_eq!(
+            rendered.matches("rule.no-dbg (must)").count(),
+            1,
+            "{}\n---\n{rendered}",
+            response.summary
+        );
+        assert!(!rendered.contains("gate:rule.no-dbg"), "{rendered}");
     }
 
     #[test]
