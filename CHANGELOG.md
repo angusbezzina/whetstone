@@ -9,6 +9,27 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-01
+
+### Changed
+
+- The dashboard opens on the mission and the principles. Each principle is
+  one line with how many of its rules `wh` last reported proven, and how
+  many fail; opening it shows the rules that serve it, and rules that
+  serve no principle are one more line at the end. What to fix is a list
+  with the fix on request, and Retired and the Changelog fold to one line.
+  The title block, the hard and soft rule groups and the revision table
+  are gone; principles are reworded, retired, written and adopted on their
+  own lines. A principle's reason and the mission's reason stay in the
+  rulebook and are no longer shown on the page.
+
+### Fixed
+
+- The release workflow's check of bare `wh --json` runs outside a
+  repository, since bare `wh` now prints the rulebook map in one. v0.19.0
+  was tagged but never published; 0.19.1 holds everything listed under
+  0.19.0.
+
 ## [0.19.0] - 2026-12-01
 
 ### Changed
