@@ -60,44 +60,42 @@ The dashboard is not a task tracker, a fleet console or a CI replacement.
 The dashboard is one page, `wh dash`, built around one job: a person
 reviewing or editing the rulebook understands what they are looking at
 within five seconds. The same sheet has one more view, Share and import, reached
-from the title block, with two equal sides: Share at `#share` and Import at
+from the header, with two equal sides: Share at `#share` and Import at
 `#import`. It stays reachable during Setup, opening on Import, because a new
 repository is where rules arrive.
 
-1. **Header** (one line): project, branch, the rulebook's revision, a
-   summary ("14 rules: 7 block push, 7 report"), the last change and its
-   author, a mode badge (Editing or Read-only, with how to get edit
-   access), and an Every principle served badge when strict mode
-   (`require_served`) is on.
+1. **Header** (one line): project, branch, the rulebook's revision, the
+   last change and its author, a mode badge (Editing or Read-only, with how
+   to get edit access), and Share / Import.
 2. **Pending changes** (only when the working tree's rulebook differs from
    its last commit): the count, a field-level before and after per entry,
    the principle links the drafts add, remove or re-aim and the gaps they
    open, the commit message accepting would use, Accept (commits the file
    and only it) and Withdraw (restores it), each beside its `wh` command.
-3. **Health** (one line per problem): gates not installed, the file
+3. **To fix** (one line per problem): gates not installed, the file
    unreadable, rules that read nothing, source files no rule reads,
    principles no rule serves and rules that serve none, and must rules their
    examples do not prove; each with the exact command that fixes it and
    links to the records it names. One healthy line when nothing is wrong,
    and nothing at all before there is a rulebook.
-4. **The rulebook**: the mission as a sentence, then the principles. While
-   the rulebook holds none, one button adopts the starting set the packs
-   offer. Each principle shows its reason and lists the rules that serve it,
-   as links that open the rule's row, each with its proof and what the link
-   checks (how, and where). Strict mode is a switch here. A principle no rule serves carries the attention mark,
-   says what kind of rule could serve it, and has a button that opens Add
-   rule with Serves and the enforcer set from its pack's hint. Then come the rules, grouped as Hard rules (must) and Soft rules
-   (should) and sorted by id. A row says the rule, its proof, how it is
-   checked, where it runs and what happens when it breaks. Opened, a row
-   shows the rationale, the exact command, the paths and exclusions, the
-   mode and batching, the examples with what each expects and what the
-   enforcer said, the terminal commands for the row, the principle the
-   rule serves (Serves, a picker of the rulebook's principles), the source,
-   the sweep fields and the rule's own history. Every value is edited where
-   it stands, and each edit writes a draft. Retired rules sit at the end.
-   Principles, both groups of rules, Retired and the Changelog each fold to
-   one line as they grow. A rule that serves no principle is marked in its
-   collapsed row.
+4. **The rulebook**: the mission as a sentence, then the principles, each
+   one line with how many of the rules serving it `wh` last reported
+   proven (1/1 proven), and how many fail. No principle's score is blended
+   from anything else. While the rulebook holds none, one button adopts the
+   starting set the packs offer. Opening a principle shows the rules that
+   serve it, numbered H1, S1 and so on; in an editing tab it can be reworded
+   or retired there. Rules that serve no principle are one more line at the
+   end. Strict mode is a switch under the principles. A principle no rule
+   serves says what kind of rule could serve it, and has a button that
+   opens Add rule with Serves and the enforcer set from its pack's hint. A
+   rule's line says the rule, its proof, how it is checked, where it runs
+   and its strength. Opened, it shows the rationale, the exact command, the
+   paths and exclusions, the mode and batching, the examples with what each
+   expects and what the enforcer said, and, folded under one line, the
+   source, the rule's own history and its terminal commands. In an editing
+   tab it also shows Serves, a picker of the rulebook's principles. Every
+   value is edited where it stands, and each edit writes a draft. Retired
+   rules and the Changelog each fold to one line at the end.
 5. **Add rule**, with four tabs:
    - Suggested: the starters detected for the repository, and principles
      from the loaded packs (suggestions only: principles are not enforced,

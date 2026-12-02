@@ -305,7 +305,8 @@
     color: var(--foreground);
   }
   .stage[data-runs="true"]::before {
-    background: currentColor;
+    background: var(--primary);
+    border-color: var(--primary);
   }
   .ins {
     text-decoration: underline;
@@ -373,7 +374,8 @@
     color: var(--foreground);
   }
   .stage[data-runs="true"]::before {
-    background: currentColor;
+    background: var(--primary);
+    border-color: var(--primary);
   }
   .ins {
     text-decoration: underline;
@@ -438,4 +440,10 @@
     text-decoration-color: var(--struck);
     color: var(--ink-3);
   }
+}
+
+/* Design variants: code in quiet places reads in ink, not orange. */
+.ink-code :where(p, li, span, dd, label, h2, h3, td, footer) > code:not(.bare),
+:where(p, li, span, dd, label, h2, h3, td, footer).ink-code > code:not(.bare) {
+  color: var(--foreground);
 }

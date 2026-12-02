@@ -1,7 +1,7 @@
 // One motion grammar, the plotter's: lines draw first, text follows. Every
 // element is visible before its animation runs, and nothing moves under
 // prefers-reduced-motion.
-import { animate, createTimeline, stagger, svg } from "animejs";
+import { animate, createTimeline, stagger } from "animejs";
 
 export const reduced = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -77,45 +77,6 @@ export function drift(root: HTMLElement) {
       delete mark.dataset.shifting;
     });
   };
-}
-
-/** Rows arrive in the order they rank: blocks first, then reports. */
-export function cascade(rows: Iterable<Element>) {
-  if (reduced()) return;
-  animate([...rows], {
-    opacity: [0, 1],
-    translateX: [-6, 0],
-    duration: 360,
-    delay: stagger(16, { start: 240 }),
-    ease: EASE,
-  });
-}
-
-/** Opening a rule draws its leader line, then the callout unrolls. */
-export function leader(line: SVGElement | null, callout: HTMLElement | null) {
-  if (reduced() || !callout) return;
-  if (line) {
-    animate(svg.createDrawable(line), { draw: ["0 0", "0 1"], duration: 240, ease: "outQuad" });
-  }
-  animate(callout, {
-    clipPath: ["inset(0 0 100% 0)", "inset(0 0 0% 0)"],
-    opacity: [0.2, 1],
-    duration: 320,
-    delay: line ? 120 : 0,
-    ease: EASE,
-  });
-}
-
-/** A new revision is stamped into the table. */
-export function stamp(element: Element | null) {
-  if (reduced() || !element) return;
-  animate(element, {
-    scale: [1.35, 1],
-    rotate: [-6, 0],
-    opacity: [0, 1],
-    duration: 480,
-    ease: EASE,
-  });
 }
 
 /** A notice arriving: it drops a few pixels into place. */

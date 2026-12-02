@@ -406,28 +406,26 @@ The page is a view of the same envelope bare `wh` prints: it computes
 nothing, writes only through `wh change`, and shows the `wh` command beside
 each action. From the top, the page shows:
 
-- a one-line header: the project, the branch, the rulebook's revision, how
-  many rules block and how many report, whether this tab can edit, and
-  whether strict mode (`require_served`) is on;
+- a one-line header: the project, the branch, the rulebook's revision, the
+  last change, and whether this tab can edit;
 - the pending changes, when the rulebook in the working tree differs from
   its last commit: a before and after per entry, the principle links the
   drafts add, remove or re-aim, with Accept and Withdraw;
-- the health strip, one line per problem: gates or the CI check not
+- what to fix, one line per problem: gates or the CI check not
   installed (with the command that fixes it), an unreadable rulebook, rules
   that read nothing, source files no rule reads, principles no rule serves
   or rules that serve none, and must rules their examples do not prove,
   each with the command that fixes it and links to its records;
-- the mission, with its reason when it has one, and the principles, each
-  with its reason. Each principle lists the rules that serve it, as links
-  that open them, with each rule's proof and what the link checks; strict
-  mode is a switch here. A principle no rule serves is marked, says
-  what kind of rule could serve it, and offers to write one: Add rule opens
-  with Serves and the enforcer already set;
-- the hard rules (must) and the soft rules (should). Each row shows the
-  rule's proof and how it is checked, and a rule that serves no principle is
-  marked. Opened, a row shows the principle the rule serves and each
-  example with what the enforcer said, and lets you edit every field where
-  it stands: examples, exclusions, mode and batching included;
+- the mission, then the principles, each one line with how many of its
+  rules are proven (1/1 proven) and how many fail. Opening a principle
+  shows the rules that serve it; rules that serve no principle are one more
+  line at the end, and strict mode is a switch under them. A principle no
+  rule serves says what kind of rule could serve it and offers to write
+  one: Add rule opens with Serves and the enforcer already set;
+- each rule as one line with its proof, how it is checked and its
+  strength. Opened, it shows each example with what the enforcer said, and
+  lets you edit every field where it stands: examples, exclusions, mode
+  and batching included;
 - the retired entries and the changelog, which lists every commit that
   touched the rulebook.
 

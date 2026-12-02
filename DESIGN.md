@@ -1,6 +1,6 @@
 ---
 name: Whetstone
-description: The rulebook drawn as a controlled engineering document, one framed sheet with a title block, numbered requirements and a revision table.
+description: The rulebook drawn as a controlled engineering document, one framed sheet with the mission, the principles each with a tally of proven rules, and the numbered rules under them.
 colors:
   desk: "#e9e6df"
   sheet: "#ffffff"
@@ -104,7 +104,7 @@ spacing:
   cell-y: "8px"
   band-x: "16px"
   band-x-sm: "24px"
-  callout: "20px"
+  detail: "16px"
   group: "40px"
   section: "48px"
   part: "64px"
@@ -152,12 +152,12 @@ components:
     rounded: "{rounded.none}"
     height: "36px"
     padding: "4px 12px"
-  title-block-cell:
+  header-cell:
     backgroundColor: "{colors.sheet}"
     textColor: "{colors.ink}"
     typography: "{typography.body-small}"
     rounded: "{rounded.none}"
-    padding: "8px 12px"
+    padding: "12px 16px"
   chip:
     backgroundColor: "transparent"
     textColor: "{colors.ink-2}"
@@ -177,11 +177,11 @@ components:
     textColor: "{colors.ink}"
     rounded: "{rounded.none}"
     padding: "12px 24px"
-  callout:
+  rule-detail:
     backgroundColor: "{colors.sheet}"
     textColor: "{colors.ink}"
     rounded: "{rounded.none}"
-    padding: "20px"
+    padding: "0 0 0 16px"
   command:
     backgroundColor: "{colors.card}"
     textColor: "{colors.ink}"
@@ -201,15 +201,15 @@ components:
 
 **Creative North Star: "The Standards Sheet"**
 
-The dashboard draws the rulebook as a controlled engineering document. One sheet sits on a desk inside a 1px drawing frame with zone ticks in its margin: a title block across the top, then the purpose, then the principles, then numbered requirements grouped Hard rules then Soft rules, then the Changelog, a revision table that is the rulebook's Git history. Every value on the sheet is edited where it stands. It is not an admin console: there is no sidebar, no stat card and no data grid. Sharing rules is the drawing office's transmittal: the same sheet, listing what is issued to another repository, with a transmittal block saying what goes.
+The dashboard draws the rulebook as a controlled engineering document. One sheet sits on a desk inside a 1px drawing frame with zone ticks in its margin: a header across the top, then what to fix, then the mission, then the principles, each one line with a tally of its proven rules that opens to the numbered requirements serving it, then Retired and the Changelog, the rulebook's Git history, each folded to one line. Every value on the sheet is edited where it stands. It is not an admin console: there is no sidebar, no stat card and no data grid. Sharing rules is the drawing office's transmittal: the same sheet, listing what is issued to another repository, with a transmittal block saying what goes.
 
-The sheet is ink on paper in light mode and bone on near-black in dark. Every division is a hairline. Corners are square, nothing casts a shadow, and nothing is a rounded card. Orange is the drawing's revision colour: it marks what differs from the last commit, the one primary action, and focus. Density is a drawing's density: the whole rulebook is visible as collapsed one-line rows, and opening a row draws a leader line into a framed callout.
+The sheet is ink on paper in light mode and bone on near-black in dark. Every division is a hairline. Corners are square, nothing casts a shadow, and nothing is a rounded card. Orange is the drawing's revision colour: it marks what differs from the last commit, the one primary action, and focus. Density is a drawing's density: the whole rulebook is visible as one line per principle, and opening a line shows its rules, each one line again, opening onto its fields beside a `frame` rail.
 
-Type does the work a drafting office would give it. Oswald caps set the title-block labels, requirement numbers, section heads and buttons. Vollkorn sets statements, rationale and running text. JetBrains Mono appears only for commands, paths, ids and short commit hashes.
+Type does the work a drafting office would give it. Oswald caps set labels, requirement numbers, section heads and buttons. Vollkorn sets statements, rationale and running text. JetBrains Mono appears only for commands, paths, ids and short commit hashes.
 
 **Key Characteristics:**
 - A framed sheet (1px frame) on a darker desk, with zone ticks 1 to 6 and A to D from 1024px up.
-- A title block of hairline-separated cells, each a small Oswald label over its value.
+- A header of three hairline-separated cells: the wordmark, where the rulebook lives and when it last changed, and the tab's mode with Share / Import.
 - Requirements numbered H1, H2… and S1, S2… per group, with three fixed stage cells (commit, push, CI).
 - The delta triangle (Δ) as the only revision mark, orange when something is uncommitted.
 - Radius 0 everywhere, hairline rules, no shadows.
@@ -222,23 +222,23 @@ Ink on a sheet on a desk, with one orange that means "this differs from the last
 ### Primary
 - **Whetstone Orange** (`primary`): the primary button fill, the delta mark on drafted rows and the mission, the pending band's Δ, the active tab underline, the checked switch, the text caret, selection and the focus ring (`ring`). The same value in light and dark.
 - **Pressed Orange** (`primary-hover`, `dark-primary-hover`): the primary button on hover; lighter in dark so it still lifts off the sheet.
-- **Struck Orange** (`struck`, `dark-struck`): the deeper orange used for text-weight marks: the STONE half of the wordmark, struck-through old values (`.del`), the destructive outline button, action labels in diffs ("Added", "Changed"), "Must flag" in examples, a Failing proof and the health line's problem icons. In dark it is the lighter `#ef7d4e` so it holds contrast.
+- **Struck Orange** (`struck`, `dark-struck`): the deeper orange used for text-weight marks: the STONE half of the wordmark, struck-through old values (`.del`), the destructive outline button, action labels in diffs ("Added", "Changed"), "Must flag" in examples, a Failing proof. In dark it is the lighter `#ef7d4e` so it holds contrast.
 - **Revision Wash** (`wash`, `dark-wash`): the pending band's background and the 1.2s flash behind a notice that just changed. It is the only tinted surface.
 
 ### Neutral
 - **Desk** (`desk`, `dark-desk`): the page behind the sheet and the scrollbar track.
-- **Sheet** (`sheet`, `dark-sheet`): the drawing surface: title-block cells, callouts, inputs, the Add rule panel.
+- **Sheet** (`sheet`, `dark-sheet`): the drawing surface: header cells, opened rules, inputs, the Add rule panel.
 - **Ink** (`ink`, `dark-ink`): text and the filled stage cell. In dark it is a warm bone, not white.
 - **Ink 2** (`ink-2`, `dark-ink-2`): secondary prose: hints, summaries, rationale captions.
 - **Ink 3** (`ink-3`, `dark-ink-3`): labels, unfilled stage cells, requirement numbers at rest, dates and hashes.
-- **Rule** (`rule`, `dark-rule`): every hairline inside the sheet: row dividers, title-block gaps, chip and code borders. Also the shadcn `border` token.
-- **Frame** (`frame`, `dark-frame`): the drawing frame, column-header underlines, the callout border, the leader line, strong chips and selected options. In dark it is a mid grey so the frame reads as a drawn line rather than a glare.
+- **Rule** (`rule`, `dark-rule`): every hairline inside the sheet: row dividers, header gaps, chip and code borders. Also the shadcn `border` token.
+- **Frame** (`frame`, `dark-frame`): the drawing frame, section rules, the opened rule's rail, strong chips and selected options. In dark it is a mid grey so the frame reads as a drawn line rather than a glare.
 - **Card** (`card`, `dark-card`): the inset ground of commands, code examples and the commit-message preview, and the row hover (at 70%).
 - **Muted** (`muted`, `dark-muted`, `dark-accent`): button and toggle hover grounds. `accent` and `secondary` equal `muted` in light.
 - **Input** (`input`, `dark-input`): field borders and the unchecked switch.
 
 ### Named Rules
-**The Orange Budget Rule.** Orange is spent only on the revision delta and pending marks, the one primary action per context, focus and selection, and struck-through or destructive text. Health problems borrow `struck` for their icon only. Everything else is ink.
+**The Orange Budget Rule.** Orange is spent only on the revision delta and pending marks, the one primary action per context, focus and selection (the stage cells a rule runs at, the open principle's number), what to fix (the To fix head, its 2px left rule and each problem's icon), a failing count, and struck-through or destructive text. Everything else is ink.
 
 **The One Fill Rule.** The primary button is the only solid orange fill on the sheet. A second solid orange shape in the same view is a mistake.
 
@@ -251,16 +251,18 @@ Ink on a sheet on a desk, with one orange that means "this differs from the last
 **Character:** a condensed engineering capital beside a warm book serif. Oswald is always uppercase and tracked; Vollkorn is never uppercase. Numerals are lining and tabular throughout (`font-variant-numeric: lining-nums tabular-nums` on `body`). Fonts ship latin only, self-hosted, `font-display: swap`.
 
 ### Hierarchy
-- **Purpose** (Vollkorn 500, 1.5rem, 1.875rem from 640px, 2.125rem from 1024px, line-height 1.25, max 44ch, balanced): the mission sentence. The largest text on the sheet.
-- **Headline** (Oswald 600 caps, 1.375rem, line-height 1, tracking 0.04em): section heads ("Principles", "Hard rules (must)", "Soft rules (should)", "Retired", "Changelog"); the parenthetical strength in 1rem `ink-3`.
+- **Purpose** (Vollkorn 500, 1.625rem, 2rem from 640px, 2.375rem from 1024px, line-height 1.22, max 62rem, `text-wrap: pretty`): the mission sentence under a Mission label. The largest text on the sheet.
+- **Principle** (Vollkorn 500, 1.1875rem, 1.3125rem from 640px, line-height snug): a principle's statement in its line. Its reason is not shown on the sheet; it stays in the rulebook.
+- **Headline** (Oswald 600 caps, 1.25rem, line-height 1, tracking 0.04em): section heads ("Principles", "Retired", "Changelog"); a folded head has its one-line summary beside it in 0.875rem `ink-3`.
+- **Tally** (Oswald 500, 1.375rem, tabular): proven over total for a principle's rules, the total in `ink-3`, followed by a Proven label.
 - **Title** (Oswald 500 caps, 1.125rem): panel heads such as "Add a rule" and setup steps. The setup step index is Oswald 600 at 2rem in `ink-3`.
 - **Wordmark** (Oswald 600 caps, 1.0625rem, tracking 0.22em): WHET in ink, STONE in `struck`.
-- **Statement** (Vollkorn 500, 1.0625rem, line-height 1.375): a rule's statement in its row; rationale in a callout is Vollkorn 400 at 1.0625rem, relaxed, max 68ch.
+- **Statement** (Vollkorn 400, 1rem, line-height snug): a rule's statement in its line; under it, in 0.875rem `ink-3`, the proof mark and how and where it is checked.
 - **Body** (Vollkorn 400, 16px, line-height 1.55): running text. Secondary text is 0.9375rem; captions 0.875rem; the colophon 0.8125rem. Summaries and empty states are italic.
 - **Number** (Oswald 600 caps, 0.8125rem): requirement numbers, `ink-3` at rest and ink when the row is open.
 - **Button** (Oswald 500 caps, 0.8125rem, tracking 0.08em): every button.
-- **Label** (Oswald 500 caps, 0.6875rem, tracking 0.1em, line-height 1.2, `ink-3`): title-block labels, column headers, field labels, zone ticks, stage cells (tracking 0.08em) and chips.
-- **Code** (JetBrains Mono, 0.8125rem; 0.75rem for ids, digests and examples): commands, paths, branch, revision hashes. Inside running text it is 0.875em on a chip: `card` ground, 1px `rule` border, square, 0.05em by 0.32em padding, no wrap. Code that already sits in a frame (the copy command, path chips, title-block cells, hashes) is `bare`. Server text marks code with backticks and the page sets it as a chip.
+- **Label** (Oswald 500 caps, 0.6875rem, tracking 0.1em, line-height 1.2, `ink-3`): the strength (must, should), column headers, field labels, zone ticks, stage cells (tracking 0.08em) and chips.
+- **Code** (JetBrains Mono, 0.8125rem; 0.75rem for ids, digests and examples): commands, paths, branch, revision hashes. Inside running text it is 0.875em on a chip: `card` ground, 1px `rule` border, square, 0.05em by 0.32em padding, no wrap. Code that already sits in a frame (the copy command, path chips, the header's branch, hashes) is `bare`. Server text marks code with backticks and the page sets it as a chip.
 
 ### Named Rules
 **The Caps Are Oswald Rule.** Anything set in capitals is Oswald and tracked. Vollkorn is never set in caps, and Oswald never sets a sentence.
@@ -271,13 +273,13 @@ Ink on a sheet on a desk, with one orange that means "this differs from the last
 
 The page is a desk with one sheet on it. The sheet is centred at a maximum of 84rem. From 1024px the desk has a 32px margin and the sheet a 24px margin, which holds the zone ticks: six columns numbered 1 to 6 along the top and bottom and four rows lettered A to D down the sides, each tick a label cell separated by a `rule` hairline. The inner frame is a 1px `frame` border. Below 1024px the ticks and inner border go and the sheet fills the viewport, still bounded by the outer frame edges.
 
-Inside the sheet, from the top: the title block, the read-only note, the pending band, the health line, then the body, then the colophon. Bands run full width with 16px side padding (24px from 640px). The body has 16px, 32px from 640px, and 40px from 1024px of side padding.
+Inside the sheet, from the top: the header, the pending band, the To fix list (or one healthy line), then the body, then the foot. Every band and the body share one gutter: 16px, 24px from 640px, and 40px from 1024px, so the wordmark, the To fix rule, the mission and the principles start on one edge.
 
-The body is a two-column drawing from 1024px: a 10rem margin column holding each section's label or head, and the content column, 32px apart. Below 1024px the label sits above its content. Sections are 48px apart; the two groups 40px; the rulebook and the Changelog 64px. Principles, both rule groups, Retired and the Changelog fold: the head in the margin column is a button with a chevron (rotated -90° when folded), the content collapses to one `rule`-bordered line naming its count with a Show label, and the choice is kept per browser (`wh-collapsed`). The mission never folds.
+The body is one column: the mission, the principles, then Retired and the Changelog, 48px apart. A principle line is a grid from 640px: number (2.5rem), statement (fluid), tally (11rem, right-aligned), chevron (1rem), 16px apart, on one baseline; below 640px the tally drops under the statement and the chevron stays on the first line. While folded it lists its rules' numbers under the statement (Rules H1 · H3). Opened, its rules sit indented to the statement's edge. Rules that serve no principle are one more line at the end, numbered with a dash. Retired and the Changelog fold to one `frame`-ruled line, the head with a one-line summary and a chevron. The mission never folds.
 
-The title block is a grid of cells with 1px `rule` gaps: 2 columns at phone width, 4 from 640px, and one row of seven from 1024px (logo, project, branch, revision, contents, last change, mode and controls).
+The header is a grid of three cells with 1px `rule` gaps from 640px (wordmark, location, mode and Share), stacked below it.
 
-A requirement row is a grid from 1024px: number (2.5rem), statement (fluid), checked by (5.5rem), runs at (11.5rem), when broken (6rem), chevron (1.25rem), with 12px gaps; Oswald column headers sit over a `frame` underline. Below 1024px the row is number, statement and chevron, with the chips and stage cells wrapping under the statement. The revision table is rev (6rem), date (7.5rem), by (9rem), description from 640px; below that it is rev and description with the date and author underneath.
+A requirement line is number (2.5rem), statement (fluid), strength (4rem, right-aligned, from 640px) and chevron (1rem), 12px apart; below 640px the strength joins the line under the statement. A change line is date (6.5rem), subject, author and short hash, chevron from 640px; below that, subject and chevron with the rest in the opened line.
 
 Breakpoints are Tailwind's: 640px (`sm`) and 1024px (`lg`). The page is checked at 320, 390, 768 and 1024px.
 
@@ -285,16 +287,16 @@ The page's HTML, CSS and JavaScript stay under 600 KiB and its fonts under 200 K
 
 ## Elevation & Depth
 
-There is no elevation. The system uses no `box-shadow` and no blur. Depth is the desk, the sheet and the frame: the desk is darker than the sheet, the frame is a drawn 1px line, and inset content (commands, code, the commit preview) sits on `card`. Something that opens, such as a requirement's detail, is framed with a 1px `frame` border and joined to its source by a leader line, never lifted.
+There is no elevation. The system uses no `box-shadow` and no blur. Depth is the desk, the sheet and the frame: the desk is darker than the sheet, the frame is a drawn 1px line, and inset content (commands, code, the commit preview) sits on `card`. Something that opens, such as a requirement's detail, hangs off a 1px `frame` rail on its left, never lifted.
 
 ### Named Rules
 **The Drawn Not Lifted Rule.** A surface that needs separating gets a hairline or the frame, never a shadow. A shadow on the sheet is a defect.
 
 ## Shapes
 
-Every corner is square: `--radius` and Tailwind's `radius-sm` to `radius-xl` are all 0, and the shadcn primitives carry `rounded-none`. Borders are 1px: `rule` inside the sheet, `frame` for the frame, the callout, strong chips and the selected option. The only 2px strokes are the focus outline, the active tab underline and the insertion underline. The recurring geometries are the square stage cell (0.55rem, 1px border, filled when the rule runs there), the delta triangle (a 16 by 14 outline with miter joins, 1.4px stroke, 1px when it carries a number), and the leader line (an L from the requirement number down and across into the callout, 1px `frame`).
+Every corner is square: `--radius` and Tailwind's `radius-sm` to `radius-xl` are all 0, and the shadcn primitives carry `rounded-none`. Borders are 1px: `rule` inside the sheet, `frame` for the frame, the detail rail, strong chips and the selected option. The only 2px strokes are the focus outline, the active tab underline, the insertion underline and the To fix rule. The recurring geometries are the square stage cell (0.55rem, 1px border, filled `primary` when the rule runs there) and the delta triangle (a 16 by 14 outline with miter joins, 1.4px stroke).
 
-The Whetstone stone is the only illustrated mark: an isometric stone in three oranges (`stone-top`, `stone-left`, `stone-right`) on an ink base, at 32px in the title block.
+The Whetstone stone is the only illustrated mark: an isometric stone in three oranges (`stone-top`, `stone-left`, `stone-right`) on an ink base, at 28px in the header.
 
 ## Components
 
@@ -310,7 +312,7 @@ Restyled shadcn primitives with Radix behaviour: square, hairline, Oswald on any
 
 ### Chips
 - **Style:** Oswald caps at 0.6875rem, 20px tall, 6px padding, transparent ground. Strong chips (the check kind, "Fails gate") have a `frame` border and ink text; quiet chips (the sweep class: Discuss, Ask first, Fix PR) have a `rule` border and `ink-2` text.
-- **Badge:** the mode badge (Editing or Read-only) is a strong chip with a tooltip.
+- **Badge:** the mode badge (Editing or Read-only) is a 24px Oswald label in a 1px `frame` box with a tooltip saying how to get an editing tab; Share / Import beside it is the same height in a `rule` box.
 
 ### Inputs / Fields
 - **Style:** 1px `input` border, square, sheet ground (`input` at 30% in dark), Vollkorn; mono at 0.8125rem for commands, queries and globs.
@@ -319,13 +321,19 @@ Restyled shadcn primitives with Radix behaviour: square, hairline, Oswald on any
 - **Disabled:** 50% opacity.
 
 ### Navigation
-There is no navigation chrome beyond the Share / Import badge. The title block's last cell holds the mode badge with the Share / Import badge beside it, the Ids switch (a square 32 by 18px track, `primary` when on) and a three-way theme toggle (system, light, dark) of 28px square icon items. A skip link goes to the rulebook.
+There is no navigation chrome beyond the Share / Import link. The header's last cell holds the mode badge with Share / Import beside it. The foot holds the Ids switch (a square 32 by 18px track, `primary` when on) and a three-way theme toggle (system, light, dark) of 28px square icon items. A skip link goes to the rulebook.
 
-### Title Block
-A row of cells on a `rule` ground with 1px gaps. Each cell is a label over a 0.9375rem value, truncated with a title attribute; project is Oswald 500, branch and revision are mono. On load the cells fade up 4px in a 40ms stagger after the frame is plotted.
+### Header
+Three cells on a `rule` ground with 1px gaps: the wordmark; the project in Oswald 500, the branch and revision in mono, and Changed <date> by <author> in `ink-3`; the mode badge and Share / Import.
+
+### To Fix
+What stops the rules being enforced, as a list behind a 2px `primary` left rule: a To fix head with the count in Oswald `primary`, then one line per problem, its `primary` icon, the sentence, any rule numbers it names as links, and How to fix at the line's right end, which opens the exact command and the places it means. With nothing to fix it is one healthy line.
+
+### Principle Line
+Folded: number, Δ if drafted, statement, the tally and a chevron. The tally counts proofs as `wh` reported them and blends nothing: only Proven counts, and failing rules are named beside it in `primary`. Opened, the number turns `primary` and the rules that serve it follow; in an editing tab, Reword and Retire sit under them. A principle no rule serves shows what could serve it and Write a rule for it.
 
 ### Requirement Row
-Collapsed, one line: number, Δ if drafted, statement, the check-kind chip, the three stage cells, the sweep chip or "Fails gate", and a chevron; hover is `card` at 70%. Opened, a 1px leader line draws from the number (240ms, quad out) and the framed callout unrolls downward with a clip-path (320ms, expo out, 120ms after the line). The callout lists Why, Checked by (with a copyable command), Applies to, Runs at, When broken, Examples, Source, History and, with Ids on, the id and digest, each as an Oswald label in an 8.5rem column beside its value.
+Collapsed, one line: number, Δ if drafted, statement with its proof and how and where it is checked under it, the strength and a chevron; hover is `card` at 70%. Opened, the fields hang off a `frame` rail aligned to the statement: Why, Checked by (with a copyable command), Applies to, Runs at, When broken, Examples, each as an Oswald label in an 8.5rem column beside its value; Source, History, the id and digest and the terminal commands fold under one line. Serves appears only in an editing tab, as the picker that moves the rule.
 
 ### Inline Editing
 Every value on the sheet is edited where it stands, in its own type: the mission, a principle, a rule's statement, Why, command, paths and language are `contenteditable` (plaintext only) on the element that shows them. A dotted `ink-3` underline appears on hover. Focused, nothing frames it: it is writing on the page, with the orange caret and the same faint dotted underline under the text so focus stays visible. Enter (or leaving the field) writes a draft, Shift+Enter breaks a line where a value allows it, Escape restores. Choices (check type, sweep class, priority, strength) are toggle groups in place, and each change writes a draft. A check that cannot run here is refused in an inline alert with "Save it anyway, unvalidated". New things (a rule from Add rule, the first mission, a retirement reason) still use fields, because there is no value to edit yet.
@@ -334,12 +342,12 @@ Every value on the sheet is edited where it stands, in its own type: the mission
 A drafted change is redlined: a 2px `primary` underline 5px under each line of the changed text (`text-decoration`, so it follows the words, not the box). It comes up over 420ms (colour from transparent, offset from 9px to 5px, expo out) when the draft lands, and leaves when the change is accepted or withdrawn. Fields come from the pending diff, so only what changed is marked.
 
 ### Stage Cells
-Three fixed cells, always in the order commit, push, CI, each a 0.55rem square before an Oswald caps label. Filled ink with an ink label where the rule runs; an empty outline with an `ink-3` label where it does not. Cells never move or disappear, so columns of rows read like a timetable.
+Three fixed cells, always in the order commit, push, CI, each a 0.55rem square before an Oswald caps label. Filled `primary` with an ink label where the rule runs; an empty outline with an `ink-3` label where it does not. Cells never move or disappear, so columns of rows read like a timetable.
 
 ### Delta Mark and Numbering
-The Δ is the revision mark. Unnumbered and orange, it marks a drafted rule, principle or mission and leads the pending band. Numbered, it is the revision number in the revision table, `ink-2` at rest and orange only on the revision just accepted, which is stamped in (scale 1.35 to 1, rotate -6° to 0, 480ms).
+The Δ is the revision mark. Orange, it marks a drafted rule, principle or mission and leads the pending band.
 
-Requirement numbers are per-group ordinals for the revision on screen: H1 to Hn for hard rules, S1 to Sn for soft rules. They are not ids and shift when rules are added or retired; the rule id is the identity and appears with the Ids switch. Revisions are numbered oldest first, so the newest row carries the highest number.
+Requirement numbers are per-strength ordinals for the revision on screen: H1 to Hn for hard rules, S1 to Sn for soft rules. They are not ids and shift when rules are added or retired; the rule id is the identity and appears with the Ids switch.
 
 ### Pending Band
 Shown only when the rulebook file differs from its last commit: a `wash` band under a `frame` rule with a Δ, the count in Oswald caps beside the mono file name, an italic summary, and Review, Withdraw and Accept. Review opens the field diff beside the commit message accepting would write.
@@ -348,7 +356,7 @@ Shown only when the rulebook file differs from its last commit: a `wash` band un
 Before and after per field in a table: old values struck through in `struck` on `ink-3` text, new values underlined 2px in `primary` with a 3px offset. The action label (Added, Changed, Retired) is a `struck` label.
 
 ### Share and Import
-The `#share` view keeps the title block, drops the pending and health bands (accepting belongs to the rulebook; an import's result links back with Review and accept), and swaps the body. It also inverts the theme (dark becomes light and light becomes dark) for as long as it is open, so leaving the rulebook is unmistakable; the stored theme choice is unchanged. A Share / Import badge sits inline to the right of the mode badge, the same size but filled `primary`; on the view it reads Rulebook, the page it returns to. The view's head "Share and import rules" uses the section heading style. The view is one band: the head with an italic line, then the two sides as a framed pair of equal cells (one column below 640px), each an Oswald title over one line saying what it does; the active cell carries a 4px `primary` top rule. Share lives at `#share` and Import at `#import`, and choosing a side updates the address.
+The `#share` view keeps the header, drops the pending band and the To fix list (accepting belongs to the rulebook; an import's result links back with Review and accept), and swaps the body. It also inverts the theme (dark becomes light and light becomes dark) for as long as it is open, so leaving the rulebook is unmistakable; the stored theme choice is unchanged. On the view the Share / Import link reads Rulebook, the page it returns to. The view's head "Share and import rules" uses the section heading style. The view is one band: the head with an italic line, then the two sides as a framed pair of equal cells (one column below 640px), each an Oswald title over one line saying what it does; the active cell carries a 4px `primary` top rule. Share lives at `#share` and Import at `#import`, and choosing a side updates the address.
 
 **Share** is two columns from 1024px: the list, and a sticky 20rem transmittal block; below 1024px the block follows the list. A list row is a checkbox (square, 1rem, `frame` border, ink fill when checked), the statement in Statement type, the check-kind chip, and under them one `ink-2` line in 0.875rem naming what the rule needs, with paths and file names as code. The portability label is a quiet chip: Portable, Scoped, Needs tools, Brings files, Stays here. A chosen rule opens a hairline-indented block under it with Keep its paths and the suggested files as checkboxes. A rule that stays has a disabled checkbox, `ink-3` statement and its reason in place of the needs line. The filter is two toggle groups above the list. The transmittal block has a 1px `frame` border, hairline-separated rows of a label over a value (rules, principles, files), the name and version fields, and Export pack, the view's one primary button.
 
@@ -363,7 +371,7 @@ A copyable command: mono text on `card` inside a 1px `rule` border, with a copy 
 A rule's proof as `wh` computed it, a chip in Oswald caps beside the rule: **Proven** is a strong chip (`frame` border, ink text) with a check; **Failing** is `struck` text and border; **No evidence** and **Not run** are quiet chips with a dashed `rule` border; **Unknown** is a quiet chip with a solid `rule` border. Nothing on the sheet is green, and only Proven carries the strong border. An opened row lists each example with Must flag or Must pass, then held or did not hold with what the enforcer said and where, the example's text inset on `card`.
 
 ### Motion
-Anime.js, one grammar: lines draw, then text follows, ease `outExpo`. The frame plots edge by edge (scale 0 to 1, 520ms, the bottom and right edges 180ms later), title-block cells fade up from 160ms, requirement rows arrive left to right in rank order (360ms, 16ms stagger from 240ms), and the leader and stamp behave as above. The gate pass is the focal moment: opening a rule runs a 1px `primary` line under its stage cells, commit to push to CI (520ms, quad in-out), filling each gate the rule runs at as the line reaches it, then fades the line (360ms). It says where the rule bites. A changed notice flashes `wash` to transparent over 1.2s. Every element is visible before its animation runs, and under `prefers-reduced-motion` no animation runs, CSS animations and transitions drop to 0.01ms, and the stage cells and redline simply appear.
+Anime.js, one grammar: lines draw, then text follows, ease `outExpo`. The frame plots edge by edge (scale 0 to 1, 520ms, the bottom and right edges 180ms later), and the zone ticks drift now and then. The gate pass is the focal moment: opening a rule runs a 1px `primary` line under its stage cells, commit to push to CI (520ms, quad in-out), filling each gate the rule runs at as the line reaches it, then fades the line (360ms). It says where the rule bites. A changed notice flashes `wash` to transparent over 1.2s. Every element is visible before its animation runs, and under `prefers-reduced-motion` no animation runs, CSS animations and transitions drop to 0.01ms, and the stage cells and redline simply appear.
 
 ## Do's and Don'ts
 

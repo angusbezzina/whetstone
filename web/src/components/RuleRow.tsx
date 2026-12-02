@@ -1,23 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, CircleAlert } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import type { Enforcer, Example, Rule, RuleDefinition } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { gatePass, leader } from "@/motion";
+import { gatePass } from "@/motion";
 import { day, useDash } from "@/state";
 import { InlineText } from "./InlineText";
-import { Command, Delta, Field, Proof } from "./marks";
+import { Command, Field, Proof } from "./marks";
 
-const SWEEP_SHORT: Record<string, string> = { discuss: "Discuss", confirm_first: "Ask first", draft_pr: "Fix PR" };
-const CHECK_SHORT: Record<string, string> = {
-  "a lint": "Lint",
-  "a formatter": "Format",
-  "a test": "Test",
-  "a script": "Script",
-  "a command": "Command",
-  "a code pattern": "Pattern",
-};
 const ACTION: Record<string, string> = {
   added: "Added",
   changed: "Changed",
@@ -41,15 +32,7 @@ const FIELD: Record<string, string> = {
   sweep_unsure: "unsure areas",
 };
 
-function Chip({ children, strong }: { children: React.ReactNode; strong?: boolean }) {
-  return (
-    <span className={"display inline-flex h-5 items-center border px-1.5 text-[0.6875rem] leading-none " + (strong ? "border-frame text-foreground" : "border-rule text-ink-2")}>
-      {children}
-    </span>
-  );
-}
-
-export function Stages({ rule, pass }: { rule: Rule; pass?: boolean }) {
+function Stages({ rule, pass }: { rule: Rule; pass?: boolean }) {
   const root = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     if (pass && root.current) gatePass(root.current);
@@ -102,7 +85,7 @@ function retarget(kind: Enforcer["kind"], from: Enforcer): Enforcer {
 
 /** Writes one field of a rule as a draft; a check that cannot run here is
  * offered again without validation. */
-function useRuleEdit(rule: Rule) {
+export function useRuleEdit(rule: Rule) {
   const { run } = useDash();
   const [refusal, setRefusal] = useState<{ lines: string[]; retry: () => Promise<boolean> } | null>(null);
   const base = rule.edit.definition as RuleDefinition;
@@ -169,7 +152,7 @@ function Retire({ rule, onDone }: { rule: Rule; onDone: () => void }) {
   );
 }
 
-function Detail({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof useRuleEdit>; changed: Set<string> }) {
+function Detail({ rule, edit, changed, tiered = false }: { rule: Rule; edit: ReturnType<typeof useRuleEdit>; changed: Set<string>; tiered?: boolean }) {
   const { showIds, editable, data } = useDash();
   const principles = data?.current?.principles ?? [];
   const definition = rule.edit.definition as RuleDefinition;
@@ -177,7 +160,52 @@ function Detail({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof u
   const saveEnforcer = (next: Partial<Record<string, string>>) =>
     edit.save({ definition: { enforcer: { ...enforcer, ...next } as Enforcer } }, "The check is drafted.");
   const mono = "font-mono text-[0.8125rem] break-all";
-  return (
+  const reference = (
+    <>
+      <Field label="Source">
+        <span>
+          {rule.source.label}
+          {rule.source.reference && !rule.serves ? <code className="ml-2 text-[0.8125rem] text-ink-3">{rule.source.reference}</code> : null}
+        </span>
+      </Field>
+      <Field label="History">
+        {rule.history.length ? (
+          <ol className="grid gap-1.5">
+            {rule.history.map((event) => (
+              <li key={event.commit} className="grid gap-x-3 text-[0.9375rem] sm:grid-cols-[6.5rem_1fr]">
+                <span className="text-ink-3">{day(event.at)}</span>
+                <span>
+                  <span className="label mr-2 text-foreground">{ACTION[event.action]}</span>
+                  {event.fields.length ? <span className="text-ink-2">{event.fields.map((field) => FIELD[field.field] ?? field.field).join(", ")} · </span> : null}
+                  {event.author} <code className="bare ml-1 text-[0.75rem] text-ink-3">{event.short.slice(0, 7)}</code>
+                  <span className="block text-[0.875rem] text-ink-3 italic">{event.subject}</span>
+                </span>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <span className="text-ink-3 italic">Not committed yet; it is a draft.</span>
+        )}
+      </Field>
+      {showIds ? (
+        <Field label="Id · digest">
+          <code className="bare text-[0.75rem] break-all text-ink-3">
+            {rule.id} · {rule.digest}
+          </code>
+        </Field>
+      ) : null}
+      <Field label="In a terminal">
+        <span className="grid justify-items-start gap-1">
+          {Object.entries(rule.commands)
+            .filter(([action]) => action !== "retire")
+            .map(([action, command]) => (
+              <Command key={action} text={command} />
+            ))}
+        </span>
+      </Field>
+    </>
+  );
+  const body = (
     <dl className="grid gap-3">
       <Field label="Why">
         <InlineText
@@ -413,7 +441,7 @@ function Detail({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof u
           </select>
           {rule.serves && showIds ? <code className="ml-2 text-[0.8125rem] text-ink-3">{rule.serves.id}</code> : null}
         </Field>
-      ) : rule.serves ? (
+      ) : rule.serves && !tiered ? (
         <Field label="Serves">
           <span>
             {rule.serves.statement}
@@ -421,48 +449,21 @@ function Detail({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof u
           </span>
         </Field>
       ) : null}
-      <Field label="Source">
-        <span>
-          {rule.source.label}
-          {rule.source.reference && !rule.serves ? <code className="ml-2 text-[0.8125rem] text-ink-3">{rule.source.reference}</code> : null}
-        </span>
-      </Field>
-      <Field label="History">
-        {rule.history.length ? (
-          <ol className="grid gap-1.5">
-            {rule.history.map((event) => (
-              <li key={event.commit} className="grid gap-x-3 text-[0.9375rem] sm:grid-cols-[6.5rem_1fr]">
-                <span className="text-ink-3">{day(event.at)}</span>
-                <span>
-                  <span className="label mr-2 text-foreground">{ACTION[event.action]}</span>
-                  {event.fields.length ? <span className="text-ink-2">{event.fields.map((field) => FIELD[field.field] ?? field.field).join(", ")} · </span> : null}
-                  {event.author} <code className="bare ml-1 text-[0.75rem] text-ink-3">{event.short.slice(0, 7)}</code>
-                  <span className="block text-[0.875rem] text-ink-3 italic">{event.subject}</span>
-                </span>
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <span className="text-ink-3 italic">Not committed yet; it is a draft.</span>
-        )}
-      </Field>
-      {showIds ? (
-        <Field label="Id · digest">
-          <code className="bare text-[0.75rem] break-all text-ink-3">
-            {rule.id} · {rule.digest}
-          </code>
-        </Field>
-      ) : null}
-      <Field label="In a terminal">
-        <span className="grid justify-items-start gap-1">
-          {Object.entries(rule.commands)
-            .filter(([action]) => action !== "retire")
-            .map(([action, command]) => (
-              <Command key={action} text={command} />
-            ))}
-        </span>
-      </Field>
+      {tiered ? null : reference}
     </dl>
+  );
+  if (!tiered) return body;
+  return (
+    <div className="grid gap-4">
+      {body}
+      <details className="group border-t border-rule pt-3">
+        <summary className="label flex cursor-pointer list-none items-center gap-1.5 text-ink-2 hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <ChevronDown aria-hidden="true" className="size-3 -rotate-90 transition-transform group-open:rotate-0" />
+          Source, history and commands
+        </summary>
+        <dl className="mt-3 grid gap-3">{reference}</dl>
+      </details>
+    </div>
   );
 }
 
@@ -555,7 +556,7 @@ function Examples({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof
                   ) : null}
                 </span>
                 {ran && !ran.holds ? <span className="text-[0.8125rem] text-ink-2 italic">{ran.detail}</span> : null}
-                <pre className="overflow-x-auto border border-rule bg-card px-2 py-1.5 text-[0.75rem]">{example.input}</pre>
+                <pre className="overflow-x-auto border border-rule bg-card px-2 py-1.5 text-[0.75rem] whitespace-pre-wrap [overflow-wrap:anywhere]">{example.input}</pre>
               </li>
             );
           })}
@@ -610,117 +611,40 @@ function Examples({ rule, edit, changed }: { rule: Rule; edit: ReturnType<typeof
   );
 }
 
-/** One rule: a single line collapsed; a callout with a leader line open,
- * where every field is edited in place. */
-export function RuleRow({ rule, number }: { rule: Rule; number: string }) {
-  const { data, editable, showIds, focused } = useDash();
-  const [open, setOpen] = useState(false);
-  const [retiring, setRetiring] = useState(false);
-  const row = useRef<HTMLLIElement>(null);
-  const line = useRef<SVGPathElement>(null);
-  const callout = useRef<HTMLDivElement>(null);
-  // A principle's "served by" link opens this rule and brings it into view.
-  useEffect(() => {
-    if (focused?.id !== rule.id) return;
-    setOpen(true);
-    row.current?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-    row.current?.querySelector<HTMLElement>("button[aria-controls]")?.focus({ preventScroll: true });
-  }, [focused, rule.id]);
-  // With principles in the rulebook, a rule that serves none is marked.
-  const unanchored =
-    (data?.current?.principles.length ?? 0) > 0 &&
-    (data?.current?.principle_coverage.unanchored ?? []).some((entry) => entry.id === rule.id);
-  const edit = useRuleEdit(rule);
-  const panel = "rule-" + rule.id.replace(/[^a-z0-9-]/gi, "-");
-  useLayoutEffect(() => {
-    if (open) leader(line.current, callout.current);
-  }, [open]);
-  const drafted = rule.lifecycle !== "accepted";
+/** Which fields of a rule differ from the last commit. */
+export function useChanged(rule: Rule): Set<string> {
+  const { data } = useDash();
   const pendingChange = data?.current?.pending?.changes.find((change) => change.id === rule.id);
-  const changed = new Set(
-    rule.lifecycle === "new" ? ["statement"] : (pendingChange?.fields.map((field) => field.field) ?? []),
-  );
-  const toggle = () => {
-    setOpen(!open);
-    setRetiring(false);
-  };
-  const columns =
-    "grid w-full grid-cols-[2.5rem_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1.5 py-3 pr-1 text-left lg:grid-cols-[2.5rem_minmax(0,1fr)_5.5rem_11.5rem_6rem_1.25rem] lg:items-center";
-  const marks = (
-    <span className="flex h-6 items-center gap-1 lg:h-auto">
-      <span className={"display text-[0.8125rem] font-semibold " + (open ? "text-foreground" : "text-ink-3")}>{number}</span>
-      {drafted ? <Delta className="size-3" title={rule.lifecycle === "new" ? "New, not committed" : "Edited, not committed"} /> : null}
-    </span>
-  );
-  const chips = (
-    <span className="col-start-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 lg:contents">
-      <span className="lg:justify-self-start">
-        <Chip strong>{CHECK_SHORT[rule.check.label] ?? rule.check.kind}</Chip>
-      </span>
-      <Stages rule={rule} />
-      <span className="lg:justify-self-start">{rule.strength === "should" ? <Chip>{SWEEP_SHORT[rule.sweep.class]}</Chip> : <Chip strong>Fails gate</Chip>}</span>
-    </span>
-  );
-  const chevron = (extra: string) => (
-    <ChevronDown aria-hidden="true" className={"size-4 text-ink-3 transition-transform group-hover:text-foreground " + extra + (open ? " rotate-180" : "")} />
-  );
+  return new Set(rule.lifecycle === "new" ? ["statement"] : (pendingChange?.fields.map((field) => field.field) ?? []));
+}
+
+/** An opened rule: its fields, a refused edit, and the strength and retire
+ * actions. Shared by every layout of the rules. */
+export function RuleBody({
+  rule,
+  edit,
+  changed,
+  retiring,
+  setRetiring,
+  tiered = false,
+}: {
+  rule: Rule;
+  edit: ReturnType<typeof useRuleEdit>;
+  changed: Set<string>;
+  retiring: boolean;
+  setRetiring: (value: boolean) => void;
+  /** Keep the reference fields (source, history, ids, commands) under one fold. */
+  tiered?: boolean;
+}) {
+  const { editable } = useDash();
   return (
-    <li ref={row} data-row className="relative border-b border-rule last:border-b-0">
-      {open ? (
-        <div className={columns}>
-          {marks}
-          <span className="min-w-0">
-            <InlineText
-              editable={editable}
-              label="Rule statement"
-              value={rule.statement}
-              pending={changed.has("statement")}
-              className="block text-[1.0625rem] leading-snug font-medium"
-              onSave={(next) => edit.save({ content: next }, "The statement is drafted.")}
-            />
-            {showIds ? <code className="bare mt-0.5 block text-[0.75rem] text-ink-3">{rule.id}</code> : null}
-          </span>
-          <button type="button" aria-expanded aria-controls={panel} aria-label="Close this rule" onClick={toggle} className="group mt-0.5 cursor-pointer lg:hidden">
-            {chevron("")}
-          </button>
-          {chips}
-          <button type="button" aria-expanded aria-controls={panel} aria-label="Close this rule" onClick={toggle} className="group hidden cursor-pointer lg:block">
-            {chevron("")}
-          </button>
-        </div>
-      ) : (
-        <button type="button" aria-expanded={false} aria-controls={panel} onClick={toggle} className={"group cursor-pointer hover:bg-card/70 " + columns}>
-          {marks}
-          <span className="min-w-0">
-            <span className={"block text-[1.0625rem] leading-snug font-medium " + (changed.has("statement") ? "redline" : "")}>{rule.statement}</span>
-            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.8125rem] text-ink-2">
-              <Proof state={rule.proof?.state} />
-              {unanchored ? (
-                <span className="flex items-center gap-1">
-                  <CircleAlert className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                  Serves no principle
-                </span>
-              ) : null}
-            </span>
-            {showIds ? <code className="bare mt-0.5 block text-[0.75rem] text-ink-3">{rule.id}</code> : null}
-          </span>
-          {chevron("mt-1 lg:hidden")}
-          {chips}
-          {chevron("hidden lg:block")}
-        </button>
-      )}
-      {open ? (
-        <div id={panel} className="relative grid grid-cols-[2.5rem_minmax(0,1fr)] gap-x-3 pb-5">
-          <svg className="h-8 w-10 overflow-visible text-frame" aria-hidden="true" viewBox="0 0 40 32">
-            <path ref={line} d="M9 -8 V 22 H 40" fill="none" stroke="currentColor" strokeWidth="1" />
-          </svg>
-          <div ref={callout} className="min-w-0 border border-frame bg-background p-4 sm:p-5">
-            {editable ? (
+    <>
+            {editable && !tiered ? (
               <p className="label mb-3 normal-case tracking-normal font-serif text-[0.8125rem] text-ink-3">
                 Click any value to change it. Enter saves a draft, Esc puts it back.
               </p>
             ) : null}
-            <Detail rule={rule} edit={edit} changed={changed} />
+            <Detail rule={rule} edit={edit} changed={changed} tiered={tiered} />
             {edit.refusal ? (
               <div role="alert" className="mt-4 border border-struck bg-wash p-3 text-[0.9375rem]">
                 <p className="font-medium">Whetstone ran this check or its examples, and nothing was written:</p>
@@ -764,9 +688,6 @@ export function RuleRow({ rule, number }: { rule: Rule; number: string }) {
                 </div>
               )
             ) : null}
-          </div>
-        </div>
-      ) : null}
-    </li>
+    </>
   );
 }
