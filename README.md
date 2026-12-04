@@ -212,11 +212,14 @@ sweep works its flags:
 | `exclude` | globs or prefixes the rule never applies to, whatever `paths` says, in every mode (staged, base, sweep, tree); a lint's or formatter's flags there are dropped | `["**/generated/**"]`: write `"exclude": []` for a rule that wants generated code |
 | `mode` | `tree` or `change`: a change-mode rule runs only against a base (pre-push, `wh check --ci --base`), and a sweep counts its flags without filing a finding | `tree` |
 | `batch` | `by-file` or `by-crate`: a sweep files one finding per file, or per crate or package (the nearest directory above the file with a `Cargo.toml` or `package.json`), listing its `sites` | one finding per flag |
-| `sweep` | `discuss`, `confirm_first` or `draft_pr`: how far a host may go with a finding | `discuss` |
+| `sweep` | `discuss`, `confirm_first`, `draft_pr` or `merge`: how far a host may go with a finding (`merge`: the host may hand the fix to its own merge gate with no person, when its own guards pass; only a proven, mechanically enforced rule takes it) | `discuss` |
 | `sweep_priority` | 0 (most urgent) to 4 | 2 |
 | `sweep_unsure` | entries of `paths`, `exclude` and a `matching` pattern, with a `reason`, where the rule cannot decide | every flag is sure |
 
-Only a person widens a rule's sweep class: a `wh change` from an
+A rubric rule cannot take `merge`, and `wh change` refuses `merge` for a
+rule its examples do not prove; a sweep files a `merge` rule's findings as
+`draft_pr` while its proof has lapsed. A host that does not know a class
+reads it as `discuss`. Only a person widens a rule's sweep class: a `wh change` from an
 agent (no terminal, or an agent host's environment) may keep or narrow it,
 and a person sets it in a terminal or the dashboard. A retired rule leaves `rules` and is listed under `retired` with its
 reason. Add `--preview` to any change to see its exact effect without
@@ -420,7 +423,8 @@ required check this way, so a reviewer sees the rule beside the code.
 
 `action.yml` in this repository is a reusable Action that works a sweep's
 `findings.json` by class, as Messo does inside Virgil: a draft pull request
-per `draft_pr` finding (applying its `fix` when it has one), an issue asking
+per `draft_pr` or `merge` finding (applying its `fix` when it has one; the
+merge itself is the repository's own gate's), an issue asking
 a person to approve each `confirm_first` finding, and an issue for
 discussion per `discuss` finding. A marker with the fingerprint and subject
 digest makes it idempotent: an open item is updated only when the flagged

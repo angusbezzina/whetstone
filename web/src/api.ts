@@ -51,7 +51,7 @@ export type RuleDefinition = {
   exclude?: string[] | null;
   mode?: "tree" | "change";
   batch?: "by-file" | "by-crate" | null;
-  sweep: "discuss" | "confirm_first" | "draft_pr" | null;
+  sweep: "discuss" | "confirm_first" | "draft_pr" | "merge" | null;
   sweep_priority: number | null;
   sweep_unsure: SweepUnsure[];
 };
@@ -267,7 +267,7 @@ export type RuleFields = {
   exclude?: string[];
   mode?: "tree" | "change";
   batch?: "by-file" | "by-crate" | "none";
-  sweep?: "discuss" | "confirm_first" | "draft_pr";
+  sweep?: "discuss" | "confirm_first" | "draft_pr" | "merge";
   sweep_priority?: number;
   sweep_unsure?: SweepUnsure[];
   examples?: Example[];

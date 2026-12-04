@@ -31,7 +31,8 @@ use crate::service::{
 
 /// The label every item carries, and the one per class.
 pub const LABEL: &str = "whetstone";
-const CLASS_LABELS: [(&str, &str, &str); 3] = [
+const CLASS_LABELS: [(&str, &str, &str); 4] = [
+    ("merge", "whetstone:merge", "0e8a16"),
     ("draft_pr", "whetstone:draft-pr", "1d76db"),
     ("confirm_first", "whetstone:confirm-first", "fbca04"),
     ("discuss", "whetstone:discuss", "c5def5"),
@@ -457,7 +458,9 @@ pub fn act(forge: &dyn Forge, request: &ActRequest) -> Result<Report, String> {
             .take(250)
             .collect::<String>();
         let labels = [LABEL, class];
-        let kind = if finding.class == "draft_pr" {
+        // A merge finding's fix is opened like a draft PR's; the merge is
+        // the host's gate's, never Whetstone's.
+        let kind = if matches!(finding.class.as_str(), "draft_pr" | "merge") {
             Kind::PullRequest
         } else {
             Kind::Issue

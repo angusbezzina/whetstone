@@ -214,6 +214,29 @@ fn flagged_content(project: &Path, path: &str, line: Option<usize>) -> Vec<u8> {
     }
 }
 
+/// The class a finding carries: the rule's, except that a merge rule whose
+/// proof has lapsed (its examples no longer hold, or were never run for
+/// this version) files as draft_pr, so no unproven fix merges unseen.
+fn class_now(project: &Path, book: &Rulebook, id: &str, rule: &Rule) -> &'static str {
+    let class = rule.sweep_class();
+    if class != crate::domain::SweepClass::Merge {
+        return class.label();
+    }
+    let entry = book.rules.iter().find(|entry| entry.id.as_str() == id);
+    let proven = crate::layout::ProjectLayout::resolve(project)
+        .ok()
+        .zip(entry)
+        .is_some_and(|(layout, entry)| {
+            crate::proof::read(&layout, &entry.id, rule, entry.digest.as_str()).state
+                == crate::proof::ProofState::Proven
+        });
+    if proven {
+        class.label()
+    } else {
+        crate::domain::SweepClass::DraftPr.label()
+    }
+}
+
 /// One finding per flag of every swept rule (one per batch for a batched
 /// rule), sorted, and the counts of the change-mode rules.
 pub(crate) fn findings(
@@ -247,12 +270,13 @@ pub(crate) fn findings(
             continue;
         }
         let category = book.category_for(rule);
+        let class = class_now(project, book, &outcome.id, rule);
         let finding = |subject: String, flag: Flag| SweepFinding {
             subject,
             fix: None,
             fingerprint: String::new(),
             subject_digest: flag.subject_digest,
-            class: rule.sweep_class().label(),
+            class,
             priority: rule.sweep_priority(),
             title: format!("{} ({})", rule.statement, flag.place)
                 .chars()

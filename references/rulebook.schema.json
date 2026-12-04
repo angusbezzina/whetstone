@@ -286,9 +286,10 @@
           "enum": [
             "discuss",
             "confirm_first",
-            "draft_pr"
+            "draft_pr",
+            "merge"
           ],
-          "description": "How a night sweep works the rule's flags; absent means discuss. Only a person widens it."
+          "description": "How a night sweep works the rule's flags, narrowest first; absent means discuss. draft_pr: the host may open the fix as a draft pull request. merge: the host may open the fix and hand it to its own merge gate with no person, when the host's own guards pass; only a rule its examples prove takes it, never a rubric rule. Only a person widens it."
         },
         "sweep_priority": {
           "type": "integer",

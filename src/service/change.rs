@@ -872,6 +872,39 @@ pub(super) fn draft(
     {
         return Err(Box::new(unproven(request_id, &probes, &fixtures)));
     }
+    // The merge class lets a host merge a fix with no person, so the rule
+    // must be proven by its examples; nothing waives it.
+    let merge_unproven = checked
+        .rules
+        .iter()
+        .filter(|entry| entry.rule.sweep_class() == crate::domain::SweepClass::Merge)
+        .filter_map(|entry| {
+            let report = fixtures
+                .iter()
+                .find(|report| report.rule == entry.id.as_str())?;
+            (report.state != ProofState::Proven).then(|| entry.id.as_str().to_string())
+        })
+        .collect::<Vec<_>>();
+    if !merge_unproven.is_empty() {
+        let mut response = ServiceResponse::new(
+            request_id,
+            "change",
+            ServiceState::NeedsInput,
+            format!(
+                "Only a rule its examples prove can take the merge sweep class, and {} is not proven; the rulebook was not changed. Add a flag and a pass example its enforcer holds, or choose --sweep draft_pr.",
+                merge_unproven.join(", ")
+            ),
+        );
+        response.blocking_questions = merge_unproven
+            .iter()
+            .map(|id| format!("{id} is not proven, so it cannot take the merge sweep class."))
+            .collect();
+        response.data = json!({
+            "fixtures": fixtures_json(&fixtures),
+            "loop": loop_json(&probes, &fixtures),
+        });
+        return Err(Box::new(response));
+    }
     let unproven_note = fixtures
         .iter()
         .filter(|report| report.state == ProofState::NoEvidence)

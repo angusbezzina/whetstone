@@ -30,7 +30,7 @@ function words(field: string, value: string | null): string | null {
   if (value === null) return null;
   if (field === "strength") return value === "must" ? "hard (must)" : value === "should" ? "soft (should)" : value;
   if (field === "sweep")
-    return { discuss: "discuss first", confirm_first: "fix once approved", draft_pr: "fix as a draft PR" }[value] ?? value;
+    return { discuss: "discuss first", confirm_first: "fix once approved", draft_pr: "fix as a draft PR", merge: "merge the fix" }[value] ?? value;
   return value;
 }
 

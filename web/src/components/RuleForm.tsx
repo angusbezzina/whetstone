@@ -36,6 +36,7 @@ const SWEEPS = [
   { value: "discuss", label: "Discuss before fixing", hint: "An agent only posts and asks." },
   { value: "confirm_first", label: "Fix once a person approves", hint: "A person approves the exact plan first." },
   { value: "draft_pr", label: "Fix as a draft PR", hint: "A mechanical fix an agent may open as a draft PR." },
+  { value: "merge", label: "Merge the fix", hint: "The host may merge a fix with no person when its own guards pass. Only a proven rule takes it." },
 ] as const;
 
 export const BLANK: RuleDefinition = {

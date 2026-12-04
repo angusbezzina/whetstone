@@ -513,6 +513,7 @@ fn sweep_label(class: SweepClass) -> &'static str {
         SweepClass::Discuss => "Discuss before fixing",
         SweepClass::ConfirmFirst => "Fix once a person approves the plan",
         SweepClass::DraftPr => "An agent may open a fix as a draft PR",
+        SweepClass::Merge => "A host may merge the fix with no person when its own guards pass",
     }
 }
 

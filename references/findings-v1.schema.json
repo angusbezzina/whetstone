@@ -28,11 +28,12 @@
       },
       "class": {
         "enum": [
+          "merge",
           "draft_pr",
           "confirm_first",
           "discuss"
         ],
-        "description": "How far a runner may go: open a draft pull request, ask a person first, or open a discussion."
+        "description": "How far a runner may go: hand the fix to its own merge gate with no person (when its own guards pass), open a draft pull request, ask a person first, or open a discussion. A runner that does not know a class reads it as discuss, the strictest. A merge rule whose proof has lapsed files as draft_pr."
       },
       "priority": {
         "type": "integer",

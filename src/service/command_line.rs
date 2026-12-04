@@ -236,6 +236,7 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
                 SweepClass::Discuss => "discuss",
                 SweepClass::ConfirmFirst => "confirm_first",
                 SweepClass::DraftPr => "draft_pr",
+                SweepClass::Merge => "merge",
             },
         );
     }

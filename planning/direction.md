@@ -118,10 +118,19 @@ principles (in categories), rules, validation (hard or soft).
   a change against a base, and a sweep counts its flags without filing them.
 - `batch` (`by-file`, `by-crate`) groups a sweep's flags into one finding
   per file or crate.
-- Sweep fields: `sweep` (`discuss`, `confirm_first`, `draft_pr`; absent is
-  discuss), `sweep_priority` (0 most urgent to 4; default 2) and
-  `sweep_unsure` (paths or a pattern, with a reason). Only a person widens a
-  sweep class.
+- Sweep fields: `sweep` (`discuss`, `confirm_first`, `draft_pr`, `merge`;
+  absent is discuss), `sweep_priority` (0 most urgent to 4; default 2) and
+  `sweep_unsure` (paths or a pattern, with a reason). Four classes, narrowest
+  first: discuss (the host posts and asks), confirm_first (a person approves
+  the plan), draft_pr (the host opens the fix as a draft pull request) and
+  merge (decided by the owner on 2026-12-04: the host may open the fix and
+  hand it to its own merge gate with no person, when the host's own guards
+  pass). Whetstone only carries the class on the rule and on each finding;
+  the guards are the host's. A rubric rule cannot take merge, nor can a rule
+  its examples do not prove, and a sweep files a merge rule as draft_pr while
+  its proof has lapsed. Only a person widens a sweep class, to any of the
+  four; an agent may keep or narrow it. A host reads a class it does not
+  know as discuss.
 - Unknown, stale, skipped or unavailable evidence is never a pass, and a
   check where no must rule ran is not green.
 

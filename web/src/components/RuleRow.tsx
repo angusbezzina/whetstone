@@ -57,6 +57,7 @@ const SWEEPS = [
   { value: "discuss", label: "Discuss before fixing" },
   { value: "confirm_first", label: "Fix once a person approves" },
   { value: "draft_pr", label: "Fix as a draft PR" },
+  { value: "merge", label: "Merge the fix" },
 ] as const;
 
 const KINDS: { kind: Enforcer["kind"]; label: string }[] = [

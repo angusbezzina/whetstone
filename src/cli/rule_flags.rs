@@ -151,6 +151,7 @@ pub(super) enum SweepArg {
     ConfirmFirst,
     #[value(name = "draft_pr")]
     DraftPr,
+    Merge,
 }
 
 #[derive(Debug, Default, Args)]
@@ -249,7 +250,9 @@ pub(super) struct RuleFlags {
     /// How a sweep groups the rule's flags: by-file, by-crate or none.
     #[arg(long, value_enum, help_heading = "Rule shape")]
     batch: Option<BatchArg>,
-    /// How far a host may go with a finding; only a person widens it.
+    /// How far a host may go with a finding, narrowest first; merge lets the
+    /// host merge a proven rule's fix through its own gate. Only a person
+    /// widens it.
     #[arg(long = "sweep-class", value_enum, help_heading = "Rule shape")]
     sweep: Option<SweepArg>,
     /// How urgent the rule's sweep findings are, 0 (most) to 4.
@@ -539,6 +542,7 @@ impl RuleFlags {
                 SweepArg::Discuss => SweepClass::Discuss,
                 SweepArg::ConfirmFirst => SweepClass::ConfirmFirst,
                 SweepArg::DraftPr => SweepClass::DraftPr,
+                SweepArg::Merge => SweepClass::Merge,
             }),
             sweep_priority: self.sweep_priority,
             sweep_unsure: unsure,

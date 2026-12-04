@@ -284,6 +284,10 @@ pub enum SweepClass {
     ConfirmFirst,
     /// A mechanical fix the agent may open as a draft PR.
     DraftPr,
+    /// The widest: the host may open the fix and hand it to its own merge
+    /// gate with no person, when its own guards pass. Only a proven rule
+    /// with a mechanical enforcer takes it.
+    Merge,
 }
 
 impl SweepClass {
@@ -292,6 +296,7 @@ impl SweepClass {
             Self::Discuss => "discuss",
             Self::ConfirmFirst => "confirm_first",
             Self::DraftPr => "draft_pr",
+            Self::Merge => "merge",
         }
     }
 
@@ -301,6 +306,7 @@ impl SweepClass {
             Self::Discuss => 0,
             Self::ConfirmFirst => 1,
             Self::DraftPr => 2,
+            Self::Merge => 3,
         }
     }
 }
@@ -511,6 +517,11 @@ impl Rule {
             if self.batch.is_some() || !self.sweep_unsure.is_empty() {
                 return Err(DomainError::InvalidField(
                     "a rubric rule files no flags, so it has no batch and no unsure entries",
+                ));
+            }
+            if self.sweep_class() == SweepClass::Merge {
+                return Err(DomainError::InvalidField(
+                    "a rubric rule cannot take the merge sweep class: no tool proves its fix",
                 ));
             }
         }
