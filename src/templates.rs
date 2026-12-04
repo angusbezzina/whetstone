@@ -476,6 +476,8 @@ mod tests {
     fn rule_of(expanded: &Expanded) -> crate::domain::Rule {
         crate::domain::Rule {
             schema: crate::domain::RULE_SCHEMA_V2.into(),
+            tolerated: None,
+            campaign: None,
             statement: expanded.statement.clone(),
             rationale: expanded.rationale.clone(),
             strength: crate::domain::Strength::Should,

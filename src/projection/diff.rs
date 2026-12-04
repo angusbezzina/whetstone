@@ -140,13 +140,20 @@ pub fn diff(before: Option<&Value>, after: &Value) -> Vec<EntryChange> {
     let mut changes = Vec::new();
     // The mission as a whole: its statement and, when given, its reason.
     let mission = |book: Option<&Value>| {
-        book.map(|book| &book["mission"])
-            .filter(|mission| {
-                mission["statement"]
-                    .as_str()
-                    .is_some_and(|text| !text.trim().is_empty())
-            })
-            .cloned()
+        // The file says `purpose`; one written before v0.20 says `mission`.
+        book.map(|book| {
+            if book["purpose"].is_null() {
+                &book["mission"]
+            } else {
+                &book["purpose"]
+            }
+        })
+        .filter(|mission| {
+            mission["statement"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+        })
+        .cloned()
     };
     let (old_mission, new_mission) = (mission(before), mission(Some(after)));
     if old_mission != new_mission {
@@ -265,12 +272,12 @@ pub fn summary(changes: &[EntryChange]) -> String {
         }
         for change in members {
             let what = if change.kind == "mission" {
-                "the mission".to_string()
+                "the purpose".to_string()
             } else {
                 format!("`{}`", change.id)
             };
             parts.push(match (change.action, change.fields.as_slice()) {
-                ("changed", _) if change.kind == "mission" => "edited the mission".to_string(),
+                ("changed", _) if change.kind == "mission" => "edited the purpose".to_string(),
                 ("changed", [only]) => format!("changed {} of {what}", field_label(&only.field)),
                 ("changed", _) => format!("edited {what}"),
                 (action, _) => format!("{action} {what}"),
@@ -280,9 +287,9 @@ pub fn summary(changes: &[EntryChange]) -> String {
     match parts.as_slice() {
         [] => "no change to the rules".into(),
         [first, second]
-            if first.starts_with("added the mission") && second.starts_with("added ") =>
+            if first.starts_with("added the purpose") && second.starts_with("added ") =>
         {
-            format!("added the mission and {}", &second["added ".len()..])
+            format!("added the purpose and {}", &second["added ".len()..])
         }
         _ => parts.join(", "),
     }
@@ -361,7 +368,7 @@ mod tests {
             json!([{"id": "rule.a"}, {"id": "rule.b"}, {"id": "rule.c"}, {"id": "rule.d"}]),
             json!([]),
         );
-        assert_eq!(summary(&diff(None, &many)), "added the mission and 4 rules");
+        assert_eq!(summary(&diff(None, &many)), "added the purpose and 4 rules");
         let first = diff(None, &after);
         assert_eq!(first[0].action, "added");
         assert_eq!(first[0].kind, "mission");

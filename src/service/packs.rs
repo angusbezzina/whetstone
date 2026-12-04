@@ -483,6 +483,8 @@ fn starter_rule(
 ) -> Rule {
     Rule {
         schema: RULE_SCHEMA_V2.into(),
+        tolerated: None,
+        campaign: None,
         statement: statement.into(),
         rationale: rationale.into(),
         strength,

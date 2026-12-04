@@ -119,8 +119,8 @@ pub fn render(
     if let Some(book) = book {
         let _ = write!(
             out,
-            "<section id=mission><h2>Mission</h2><p class=mission>{}</p></section>",
-            escape(&book.mission.statement)
+            "<section id=mission><h2>Purpose</h2><p class=mission>{}</p></section>",
+            escape(&book.purpose.statement)
         );
     }
     let principles = book.map_or(&[][..], |book| book.principles.as_slice());

@@ -150,7 +150,7 @@ fn draft_rulebook(root: &Path) {
     change(
         root,
         ChangeRequest {
-            kind: Some(ChangeKind::Mission),
+            kind: Some(ChangeKind::Purpose),
             content: Some(MISSION.into()),
             ..Default::default()
         },
@@ -833,7 +833,7 @@ fn onboarding_drafts_the_starter_through_change_and_accepting_commits_it() {
     assert_eq!(pending["count"], 4, "{pending}");
     assert_eq!(
         pending["summary"],
-        "added the mission, added `principle.custom-evidence-before-assertion`, added `principle.prove-it-works`, added `rule.prove-it-works`"
+        "added the purpose, added `principle.custom-evidence-before-assertion`, added `principle.prove-it-works`, added `rule.prove-it-works`"
     );
     assert_eq!(
         pending["message"]["subject"],
@@ -877,7 +877,7 @@ fn onboarding_drafts_the_starter_through_change_and_accepting_commits_it() {
     let history = view["history"].as_array().expect("history");
     assert_eq!(history.len(), 1);
     assert_eq!(history[0]["commit"], *commit);
-    assert_eq!(history[0]["summary"], "added the mission, added `principle.custom-evidence-before-assertion`, added `principle.prove-it-works`, added `rule.prove-it-works`");
+    assert_eq!(history[0]["summary"], "added the purpose, added `principle.custom-evidence-before-assertion`, added `principle.prove-it-works`, added `rule.prove-it-works`");
     let changelog = &body["data"]["changelog"];
     assert_eq!(changelog.as_array().map(Vec::len), Some(1));
     assert_eq!(changelog[0]["commit"], *commit);
@@ -921,7 +921,7 @@ fn dashboard_change_preview_is_identical_to_the_cli_service_path() {
     init_git(temp.path());
     let direct = service(ServiceRequest::Change(ChangeRequest {
         project_dir: temp.path().to_path_buf(),
-        kind: Some(ChangeKind::Mission),
+        kind: Some(ChangeKind::Purpose),
         content: Some(MISSION.into()),
         preview: true,
         actor: ActorKind::Agent,
@@ -1267,7 +1267,7 @@ fn one_accept_without_a_request_id_commits_every_drafted_edit() {
     assert_eq!(
         accepted["data"]["changes"],
         json!([
-            "set the mission",
+            "set the purpose",
             "add principle.custom-first",
             "add principle.custom-second"
         ])
@@ -1475,7 +1475,7 @@ fn withdrawing_restores_the_rulebook_as_last_committed() {
     assert_eq!(edited["state"], "success", "{edited}");
     let view = session.inspect()["data"]["current"].clone();
     assert_eq!(view["mission"]["lifecycle"], "changed");
-    assert_eq!(view["pending"]["summary"], "edited the mission");
+    assert_eq!(view["pending"]["summary"], "edited the purpose");
     assert_eq!(
         view["pending"]["changes"][0]["fields"][0],
         json!({"field": "statement", "before": MISSION, "after": "A different mission."})
@@ -1483,7 +1483,7 @@ fn withdrawing_restores_the_rulebook_as_last_committed() {
 
     let preview =
         session.command(&json!({"workflow": "change", "withdraw": true, "preview": true}));
-    assert_eq!(preview["data"]["discards"], json!(["change the mission"]));
+    assert_eq!(preview["data"]["discards"], json!(["change the purpose"]));
     let withdrawn = session.command(&json!({"workflow": "change", "withdraw": true}));
     assert_eq!(withdrawn["state"], "success", "{withdrawn}");
     assert_eq!(
@@ -1526,7 +1526,7 @@ fn sharing_repository() -> tempfile::TempDir {
         );
     };
     write(ChangeRequest {
-        kind: Some(ChangeKind::Mission),
+        kind: Some(ChangeKind::Purpose),
         content: Some("Ship.".into()),
         ..ChangeRequest::default()
     });
@@ -1643,7 +1643,7 @@ fn an_uploaded_pack_is_reviewed_inertly_and_applied_only_with_a_persons_consent(
     change(
         root,
         ChangeRequest {
-            kind: Some(ChangeKind::Mission),
+            kind: Some(ChangeKind::Purpose),
             content: Some("Ship.".into()),
             ..ChangeRequest::default()
         },
@@ -1708,7 +1708,7 @@ fn a_dashboard_an_agent_opened_cannot_consent_and_a_read_only_one_cannot_import(
     change(
         root,
         ChangeRequest {
-            kind: Some(ChangeKind::Mission),
+            kind: Some(ChangeKind::Purpose),
             content: Some("Ship.".into()),
             ..ChangeRequest::default()
         },
@@ -1789,7 +1789,7 @@ fn a_pack_travels_between_two_dashboards_and_holds() {
     change(
         root,
         ChangeRequest {
-            kind: Some(ChangeKind::Mission),
+            kind: Some(ChangeKind::Purpose),
             content: Some("Ship.".into()),
             ..ChangeRequest::default()
         },
@@ -1930,7 +1930,7 @@ fn every_page_route_is_a_cli_request_with_the_same_answer() {
                 ));
                 let cli = service(ServiceRequest::Change(ChangeRequest {
                     project_dir: root.to_path_buf(),
-                    kind: Some(ChangeKind::Mission),
+                    kind: Some(ChangeKind::Purpose),
                     content: Some("Ship faster.".into()),
                     preview: true,
                     actor: ActorKind::Person,

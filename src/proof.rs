@@ -62,6 +62,8 @@ pub enum ProofState {
     Unknown,
     /// Command fixtures exist, but no evidence for this version of the rule.
     NotRun,
+    /// A rubric: a host judges it, so Whetstone never proves it.
+    JudgedByHost,
 }
 
 impl ProofState {
@@ -72,6 +74,7 @@ impl ProofState {
             Self::NoEvidence => "no_evidence",
             Self::Unknown => "unknown",
             Self::NotRun => "not_run",
+            Self::JudgedByHost => "judged_by_host",
         }
     }
 
@@ -158,6 +161,7 @@ pub fn runs_a_command(rule: &Rule) -> bool {
 /// a scratch directory. A command rule's report is kept as evidence.
 pub fn run(layout: &ProjectLayout, id: &RecordId, rule: &Rule, digest: &str) -> FixtureReport {
     match &rule.enforcer {
+        Enforcer::Rubric { .. } => judged(id.as_str(), rule),
         Enforcer::Ast { query, language } => {
             run_ast_examples(id.as_str(), rule, query, language.as_deref())
         }
@@ -190,6 +194,7 @@ pub fn run(layout: &ProjectLayout, id: &RecordId, rule: &Rule, digest: &str) -> 
 /// the rule and its fixtures, and are `not_run` without it.
 pub fn read(layout: &ProjectLayout, id: &RecordId, rule: &Rule, digest: &str) -> FixtureReport {
     match &rule.enforcer {
+        Enforcer::Rubric { .. } => judged(id.as_str(), rule),
         Enforcer::Ast { query, language } => {
             run_ast_examples(id.as_str(), rule, query, language.as_deref())
         }
@@ -232,9 +237,36 @@ pub fn read(layout: &ProjectLayout, id: &RecordId, rule: &Rule, digest: &str) ->
     }
 }
 
+/// A rubric rule's proof: its examples are the host's to judge, so it is
+/// never proven here, whatever they say.
+fn judged(id: &str, rule: &Rule) -> FixtureReport {
+    let examples = match &rule.enforcer {
+        Enforcer::Rubric { criteria, .. } => criteria
+            .iter()
+            .map(|criterion| criterion.examples.len())
+            .sum(),
+        _ => 0,
+    };
+    FixtureReport {
+        rule: id.to_string(),
+        state: ProofState::JudgedByHost,
+        summary: format!(
+            "A rubric is judged by the host; its {examples} example(s) guide the judge, and Whetstone never reports it proven."
+        ),
+        counts: ProofCounts {
+            examples,
+            ..ProofCounts::default()
+        },
+        examples: Vec::new(),
+        command: rerun_command(id),
+        evidence: None,
+    }
+}
+
 /// Run an AST rule's examples in memory: no process, no file.
 pub fn run_ast(id: &str, rule: &Rule) -> FixtureReport {
     match &rule.enforcer {
+        Enforcer::Rubric { .. } => judged(id, rule),
         Enforcer::Ast { query, language } => run_ast_examples(id, rule, query, language.as_deref()),
         _ => summarise(id, rule, Vec::new()),
     }

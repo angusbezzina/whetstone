@@ -9,7 +9,7 @@
 use serde::Serialize;
 use serde_json::json;
 
-use crate::domain::{Mission, Principle, PrincipleSource, RecordId};
+use crate::domain::{Principle, PrincipleSource, Purpose, RecordId};
 use crate::layout::ProjectLayout;
 use crate::projection::{self, Start};
 use crate::rulebook::{
@@ -143,7 +143,7 @@ fn inspection_response(request_id: String, progress: Progress) -> ServiceRespons
         .missing_decisions
         .iter()
         .map(|decision| match decision.as_str() {
-            "mission" => "What is the project's mission, in one sentence?".to_string(),
+            "mission" => "What is the project's purpose, in one sentence?".to_string(),
             _ => "Which starter rules do you accept (or which rule of your own)?".to_string(),
         })
         .collect();
@@ -191,10 +191,12 @@ fn agree(
 ) -> ServiceResponse {
     let root = layout.project_root();
     let mut after = book.unwrap_or_else(|| Rulebook {
-        mission: Mission {
+        purpose: Purpose {
             statement: String::new(),
             rationale: None,
         },
+        campaigns: Vec::new(),
+        categories: Vec::new(),
         principles: Vec::new(),
         rules: Vec::new(),
         retired: Vec::new(),
@@ -202,7 +204,7 @@ fn agree(
         revision: Revision::Uncommitted,
     });
     let mut drafted = Vec::new();
-    let current = after.mission.statement.trim().to_string();
+    let current = after.purpose.statement.trim().to_string();
     match &request.mission {
         // Resending the mission already there (a form pre-filled after a
         // partial agreement) is not a change: draft the rest.
@@ -219,7 +221,7 @@ fn agree(
         }
         Some(text) => match bounded_input(Some(text.clone()), "mission", 500) {
             Ok(text) => {
-                after.mission.statement = text;
+                after.purpose.statement = text;
                 drafted.push("mission".to_string());
             }
             Err(question) => return ask(request_id, question),
@@ -272,11 +274,7 @@ fn agree(
         };
         principles.push((
             entry.record_id(),
-            Principle {
-                statement: entry.text.clone(),
-                source: entry.source(),
-                rationale: entry.rationale.clone(),
-            },
+            Principle::new(entry.text.clone(), entry.source(), entry.rationale.clone()),
         ));
     }
     for text in &request.custom_principles {
@@ -304,14 +302,7 @@ fn agree(
             id = format!("{base}-{n}");
             n += 1;
         }
-        principles.push((
-            id,
-            Principle {
-                statement,
-                source: PrincipleSource::Custom,
-                rationale: None,
-            },
-        ));
+        principles.push((id, Principle::new(statement, PrincipleSource::Custom, None)));
     }
     for (id, principle) in principles {
         let id = match RecordId::new(id) {

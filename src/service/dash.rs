@@ -65,11 +65,11 @@ pub(super) fn dash(request: DashRequest) -> ServiceResponse {
             let view = current(&layout, book.as_ref(), &log);
             if !book
                 .as_ref()
-                .is_some_and(|book| !book.mission.statement.trim().is_empty())
+                .is_some_and(|book| !book.purpose.statement.trim().is_empty())
             {
                 response
                     .blocking_questions
-                    .push("What should the project's mission be?".into());
+                    .push("What should the project's purpose be?".into());
             }
             if !book.as_ref().is_some_and(|book| !book.rules.is_empty()) {
                 response

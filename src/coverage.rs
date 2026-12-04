@@ -87,6 +87,8 @@ pub fn reads(rule: &Rule, path: &str) -> bool {
         | Enforcer::Validator { .. }
         | Enforcer::Formatter { .. }
         | Enforcer::Lint { .. } => true,
+        // A host judges a rubric; no checker reads the file.
+        Enforcer::Rubric { .. } => false,
     }
 }
 

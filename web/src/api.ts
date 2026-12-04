@@ -35,11 +35,14 @@ export type Enforcer =
   | { kind: "lint"; tool: string; code: string }
   | { kind: "formatter"; tool: string }
   | { kind: "test"; command: string }
-  | { kind: "validator"; command: string };
+  | { kind: "validator"; command: string }
+  | { kind: "rubric"; scope: string; criteria: { question: string; unsure?: string; examples: Example[] }[] };
 export type SweepUnsure = { paths?: string[]; exclude?: string[]; matching?: string; reason: string };
 export type RuleDefinition = {
   type: "rule";
-  strength: "must" | "should";
+  strength: "must" | "should" | "tolerate";
+  /** A tolerate rule's count of breaks; it only falls. */
+  tolerated?: number | null;
   enforcer: Enforcer;
   examples: Example[];
   source: unknown;
@@ -55,7 +58,7 @@ export type RuleDefinition = {
 export type ExampleVerdict = "pass" | "flag";
 export type Example = { input: string; expected: ExampleVerdict; reason: string; path?: string | null; fixture?: string | null };
 /** Computed by `wh`, never stored; only proven reads as good. */
-export type ProofState = "proven" | "failing" | "no_evidence" | "unknown" | "not_run";
+export type ProofState = "proven" | "failing" | "no_evidence" | "unknown" | "not_run" | "judged_by_host";
 export type ExampleRun = {
   index: number;
   expected: ExampleVerdict;
@@ -92,7 +95,12 @@ export type Rule = {
   id: string;
   statement: string;
   rationale: string;
-  strength: "must" | "should";
+  strength: "must" | "should" | "tolerate";
+  /** A tolerate rule's count of breaks; it only falls. */
+  tolerated: number | null;
+  /** hard: a mechanical enforcer; soft: a rubric a host judges. */
+  validation: "hard" | "soft";
+  campaign: string | null;
   check: { kind: Enforcer["kind"]; label: string; command: string; language: string | null };
   stages: { key: "commit" | "push" | "ci"; label: string; runs: boolean }[];
   paths: string[];

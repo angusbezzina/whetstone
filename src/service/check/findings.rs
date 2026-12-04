@@ -46,6 +46,21 @@ pub(crate) struct SweepFinding {
     pub(crate) principle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) unsure: Option<String>,
+    /// The campaign the rule (or the principle it serves) serves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) campaign: Option<String>,
+    /// The category of the principle the rule serves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) category: Option<String>,
+    /// Who is asked about the category: an opaque handle a host reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) owner: Option<String>,
+    /// For a tolerate rule's one finding: the breaks over the tree, and the
+    /// count the rule holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tolerated: Option<u32>,
     /// Every flag a batched rule's finding stands for, in source order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) sites: Vec<Site>,
@@ -86,10 +101,14 @@ pub(crate) struct Sweep {
     pub(crate) counts: Vec<ChangeCount>,
 }
 
-/// Whether a rule's flags are sweep work: below must.
+/// Whether a rule's flags are sweep work: below must, and mechanical (a
+/// host judges a rubric and files what it finds itself).
 pub(crate) fn sweepable(rule: &Rule) -> bool {
-    rule.strength != Strength::Must
+    rule.strength != Strength::Must && !rule.enforcer.is_rubric()
 }
+
+/// The subject of a tolerate rule's one finding.
+pub(crate) const TOLERATED_SUBJECT: &str = "tolerated";
 
 /// The repository's identity in a fingerprint: its origin remote when it has
 /// one (the same on every clone), its directory name otherwise.
@@ -227,9 +246,7 @@ pub(crate) fn findings(
             });
             continue;
         }
-        if outcome.state != GateState::Fail {
-            continue;
-        }
+        let category = book.category_for(rule);
         let finding = |subject: String, flag: Flag| SweepFinding {
             subject,
             fix: None,
@@ -246,8 +263,56 @@ pub(crate) fn findings(
                 .principle_for(rule)
                 .map(|entry| entry.id.as_str().to_string()),
             unsure: flag.unsure,
+            campaign: book
+                .campaign_for(rule)
+                .map(|entry| entry.id.as_str().to_string()),
+            category: category.map(|category| category.id.clone()),
+            owner: category.and_then(|category| category.owner.clone()),
+            count: None,
+            tolerated: None,
             sites: Vec::new(),
         };
+        // A tolerate rule files one finding while it holds any break: the
+        // count, the count it tolerates, and every site.
+        if rule.strength == Strength::Tolerate {
+            let Some(count) = outcome.count.filter(|count| *count > 0) else {
+                continue;
+            };
+            let flagged = flags(project, rule, outcome);
+            let mut sites = flagged
+                .iter()
+                .filter_map(|flag| flag.site.clone())
+                .collect::<Vec<_>>();
+            sites.sort();
+            let digest_input = flagged
+                .iter()
+                .map(|flag| flag.subject_digest.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut found = finding(
+                TOLERATED_SUBJECT.into(),
+                Flag {
+                    subject: TOLERATED_SUBJECT.into(),
+                    position: (0, 0),
+                    subject_digest: digest(digest_input.as_bytes()),
+                    place: format!(
+                        "{count} break(s), {} tolerated",
+                        outcome.tolerated.unwrap_or_default()
+                    ),
+                    unsure: None,
+                    site: None,
+                },
+            );
+            found.fingerprint = fingerprint(&outcome.id, &repository, TOLERATED_SUBJECT);
+            found.count = Some(count);
+            found.tolerated = outcome.tolerated;
+            found.sites = sites;
+            sweep.findings.push(found);
+            continue;
+        }
+        if outcome.state != GateState::Fail {
+            continue;
+        }
         let mut flagged = flags(project, rule, outcome);
         if let Some(batch) = rule.batch {
             let (sited, rest) = flagged.into_iter().partition(|flag| flag.site.is_some());
@@ -495,6 +560,11 @@ mod tests {
             responsibility: "rule.print-doubtful".into(),
             principle: None,
             unsure: unsure.map(str::to_owned),
+            campaign: None,
+            category: None,
+            owner: None,
+            count: None,
+            tolerated: None,
             sites: Vec::new(),
             fix: None,
             subject: "src/app.py".into(),

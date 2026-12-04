@@ -86,6 +86,7 @@ const PROOF: Record<string, { label: string; title: string; className: string }>
   no_evidence: { label: "No evidence", title: "No example proves this rule catches anything.", className: "border-rule text-ink-3 border-dashed" },
   unknown: { label: "Unknown", title: "The enforcer reached no verdict on an example here.", className: "border-rule text-ink-3" },
   not_run: { label: "Not run", title: "Its command fixtures have not run for this version of the rule.", className: "border-rule text-ink-3 border-dashed" },
+  judged_by_host: { label: "Judged by host", title: "A rubric rule: a host judges it against its criteria; no tool proves it.", className: "border-rule text-ink-3" },
 };
 
 /** A rule's proof as `wh` computed it. Only proven reads as good; the

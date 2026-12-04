@@ -112,13 +112,129 @@ pub struct EvidenceRef {
     pub digest: Option<ContentDigest>,
 }
 
+/// Where the work is headed: a statement a person reads, with its reason.
+/// The file calls it `purpose` and still reads `mission`, its old name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Mission {
+pub struct Purpose {
     pub statement: String,
-    /// Why the project holds this mission, when the owner said.
+    /// Why the project holds this purpose, when the owner said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rationale: Option<String>,
+}
+
+/// Whether a campaign is being worked on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CampaignStatus {
+    #[default]
+    Active,
+    Retired,
+}
+
+impl CampaignStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Retired => "retired",
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        *self == Self::Active
+    }
+}
+
+/// A rule a campaign is measured by, and the count it aims for: the rule's
+/// tolerated count is the campaign's current number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Measure {
+    pub rule: RecordId,
+    pub target: u32,
+}
+
+/// A fixed, tangible target under the purpose. Several may run at once,
+/// and a campaign need not end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Campaign {
+    pub statement: String,
+    /// Why the campaign exists.
+    pub why: String,
+    #[serde(default, skip_serializing_if = "CampaignStatus::is_active")]
+    pub status: CampaignStatus,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measures: Vec<Measure>,
+}
+
+impl Campaign {
+    pub(crate) fn validate(&self) -> Result<(), DomainError> {
+        require_text(&self.statement)?;
+        require_text(&self.why)?;
+        let mut rules = std::collections::BTreeSet::new();
+        for measure in &self.measures {
+            if !rules.insert(measure.rule.as_str()) {
+                return Err(DomainError::InvalidField(
+                    "a campaign measures a rule at most once",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A tag principles share (not a level of the tree), and who is asked
+/// about a finding or a decision under it: an opaque handle a host reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Category {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// What the category covers, in a line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement: Option<String>,
+}
+
+impl Category {
+    pub(crate) fn validate(&self) -> Result<(), DomainError> {
+        if !valid_tag(&self.id) {
+            return Err(DomainError::InvalidField(
+                "a category id is 1 to 64 lowercase letters, digits, dots, dashes or underscores",
+            ));
+        }
+        if let Some(owner) = &self.owner {
+            require_text(owner)?;
+            if owner.len() > 200 || owner.contains('\n') {
+                return Err(DomainError::InvalidField(
+                    "a category owner is one line of at most 200 bytes",
+                ));
+            }
+        }
+        if let Some(statement) = &self.statement {
+            require_text(statement)?;
+        }
+        Ok(())
+    }
+}
+
+/// A tag: lowercase letters, digits, dots, dashes and underscores.
+pub fn valid_tag(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value.chars().all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || ".-_".contains(character)
+        })
+}
+
+/// A principle this one gives way to when the two conflict, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct YieldsTo {
+    pub principle: RecordId,
+    pub reason: String,
 }
 
 /// Where a principle comes from: a pstack principle pinned to the pstack
@@ -147,13 +263,37 @@ pub struct Principle {
     pub source: PrincipleSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rationale: Option<String>,
+    /// The category the principle is in: one the rulebook lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// The campaign the principle serves: one the rulebook holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub campaign: Option<RecordId>,
+    /// The principles this one gives way to, each with the reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub yields_to: Vec<YieldsTo>,
 }
 
 impl Principle {
+    /// A principle with only its statement, source and reason.
+    pub fn new(statement: String, source: PrincipleSource, rationale: Option<String>) -> Self {
+        Self {
+            statement,
+            source,
+            rationale,
+            category: None,
+            campaign: None,
+            yields_to: Vec::new(),
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), DomainError> {
         require_text(&self.statement)?;
         if let Some(rationale) = &self.rationale {
             require_text(rationale)?;
+        }
+        for yielded in &self.yields_to {
+            require_text(&yielded.reason)?;
         }
         match &self.source {
             PrincipleSource::Pstack { id, version } => {

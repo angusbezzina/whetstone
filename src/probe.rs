@@ -140,6 +140,12 @@ pub fn probe(layout: &ProjectLayout, id: &RecordId, rule: &Rule) -> ProbeReport 
         ));
     }
     match &rule.enforcer {
+        Enforcer::Rubric { .. } => {
+            let mut report = report;
+            report.validatable = true;
+            report.summary = "A rubric runs nothing here: a host judges it, and Whetstone never passes it and never blocks on it.".into();
+            report
+        }
         Enforcer::Ast { query, language } => {
             match gates::ast::run_query(&files, query, language.as_deref(), |path| {
                 rule.applies_to(path)

@@ -1991,7 +1991,7 @@ fn a_mission_edit_records_its_reason_in_the_rulebook() {
     );
     let file: serde_json::Value =
         serde_json::from_slice(&repo.rulebook().expect("rulebook")).expect("rulebook JSON");
-    assert_eq!(file["mission"]["rationale"], "Trust is what we sell.");
+    assert_eq!(file["purpose"]["rationale"], "Trust is what we sell.");
     let accepted = repo.wh_json(&["change", "--accept"]);
     assert_eq!(accepted["state"], "success", "{accepted}");
 

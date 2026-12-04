@@ -303,6 +303,8 @@ fn rule_of(candidate: &Candidate, enforcer: Enforcer, origin: &Origin) -> Rule {
     };
     Rule {
         schema: RULE_SCHEMA_V2.into(),
+        tolerated: None,
+        campaign: None,
         statement: statement.clone(),
         rationale: match origin.kind {
             RuleSourceKind::Finding => format!(

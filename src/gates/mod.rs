@@ -398,6 +398,12 @@ pub struct GateOutcome {
     /// Flags found beyond the ones `failures` lists.
     #[serde(skip_serializing_if = "is_zero")]
     pub omitted: usize,
+    /// For a tolerate rule: the breaks its enforcer found over the tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    /// For a tolerate rule: the count of breaks it holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerated: Option<u32>,
     pub evidence: Vec<EvidenceRef>,
     pub exit_code: Option<i32>,
     pub elapsed_ms: u64,
@@ -424,6 +430,8 @@ impl GateOutcome {
             summary: String::new(),
             failures: Vec::new(),
             omitted: 0,
+            count: None,
+            tolerated: None,
             evidence: Vec::new(),
             exit_code: None,
             elapsed_ms: 0,
@@ -452,6 +460,46 @@ impl GateOutcome {
         self.summary = summary.into();
         self
     }
+
+    /// A tolerate rule's verdict from its enforcer's over the whole tree:
+    /// it fails when the breaks found are more than the count it holds, so
+    /// a change that adds a break fails and one that holds or lowers the
+    /// count passes. A sweep keeps the sites of a pass, for its finding;
+    /// any other check lists them only when the rule fails. No verdict
+    /// stays no verdict.
+    pub fn tolerated(mut self, tolerated: u32, keep_sites: bool) -> Self {
+        self.tolerated = Some(tolerated);
+        let count = match self.state {
+            GateState::Unknown => return self,
+            GateState::Pass => 0,
+            GateState::Fail => (self.failures.len() + self.omitted).max(1),
+        };
+        self.count = Some(count);
+        let held = tolerated as usize;
+        if count > held {
+            self.state = GateState::Fail;
+            self.summary = format!(
+                "{count} break(s) where the rule tolerates {held}: {} more than it holds. {}",
+                count - held,
+                self.summary
+            );
+        } else {
+            self.state = GateState::Pass;
+            self.summary = if count < held {
+                format!(
+                    "{count} break(s), below the {held} the rule tolerates; lower its count: wh change --kind rule --record-id {} --tolerate {count}.",
+                    self.id
+                )
+            } else {
+                format!("{count} break(s), the {held} the rule tolerates.")
+            };
+            if !keep_sites {
+                self.failures.clear();
+                self.omitted = 0;
+            }
+        }
+        self
+    }
 }
 
 /// The human mechanism name and the exact command or target of an enforcer.
@@ -462,6 +510,10 @@ pub fn mechanism_label(rule: &Rule) -> (String, String) {
         Enforcer::Formatter { tool } => ("Formatter".into(), tool.clone()),
         Enforcer::Lint { tool, code } => ("Lint".into(), format!("{tool} ({code})")),
         Enforcer::Ast { query, .. } => ("AST query".into(), query.clone()),
+        Enforcer::Rubric { scope, criteria } => (
+            "Rubric".into(),
+            format!("{scope} ({} criteria, judged by the host)", criteria.len()),
+        ),
     }
 }
 
@@ -706,6 +758,11 @@ pub fn run_gate(context: &GateContext<'_>, id: &RecordId, rule: &Rule) -> GateOu
         }
         Enforcer::Ast { query, language } => {
             run_ast_gate(context, outcome, rule, query, language.as_deref())
+        }
+        // A check never selects a rubric rule as a gate; if one arrives, it
+        // reached no verdict, which is never a pass.
+        Enforcer::Rubric { .. } => {
+            outcome.unknown("A rubric is judged by a host; Whetstone reaches no verdict on it.")
         }
     };
     if context.mode == RunMode::Sweep {

@@ -75,13 +75,13 @@
       "items": { "type": "string", "minLength": 1 }
     },
     "data": {
-      "description": "The workflow's own payload. Shapes shared across workflows are in $defs: wh change puts the fixtures of every rule it adds or changes in data.fixtures (fixture_report[]); wh check --fixtures puts one fixture_gate per rule in data.gates; wh check --ci --base puts the fixtures of the rules the change touched in data.fixtures ({gates: fixture_gate[], seconds}); wh check --dry-run lists the fixtures that would run in data.fixtures ([{id, command, runs_a_command}]); wh explain <rule id> carries the rule's fixture_report in data.rule.proof; wh dash --json and bare wh carry it as proof on every rule in data.current."
+      "description": "The workflow's own payload. Shapes shared across workflows are in $defs: wh change puts the fixtures of every rule it adds or changes in data.fixtures (fixture_report[]); wh check --fixtures puts one fixture_gate per rule in data.gates; wh check --ci --base puts the fixtures of the rules the change touched in data.fixtures ({gates: fixture_gate[], seconds}); wh check --dry-run lists the fixtures that would run in data.fixtures ([{id, command, runs_a_command}]); wh explain <rule id> carries the rule's fixture_report in data.rule.proof; wh dash --json and bare wh carry it as proof on every rule in data.current. wh check puts the rubric rules in scope in data.judgement (a host judges them; they never change the state); wh explain --for <paths> lists the rules that apply in data.rules and the paths no rule reads in data.unread."
     }
   },
   "$defs": {
     "proof_state": {
-      "description": "Computed, never stored in the rulebook. Only proven is good.",
-      "enum": ["proven", "failing", "no_evidence", "unknown", "not_run"]
+      "description": "Computed, never stored in the rulebook. Only proven is good. judged_by_host: a rubric rule, which no tool proves; a host judges it.",
+      "enum": ["proven", "failing", "no_evidence", "unknown", "not_run", "judged_by_host"]
     },
     "example_run": {
       "type": "object",
@@ -126,7 +126,7 @@
       "required": ["id", "strength", "state", "proof", "summary", "location", "fixtures"],
       "properties": {
         "id": { "type": "string" },
-        "strength": { "enum": ["must", "should"] },
+        "strength": { "enum": ["must", "should", "tolerate"] },
         "state": { "enum": ["success", "violated", "unknown"] },
         "proof": { "$ref": "#/$defs/proof_state" },
         "summary": { "type": "string" },

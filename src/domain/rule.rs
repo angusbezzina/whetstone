@@ -19,6 +19,9 @@ pub enum Strength {
     Must,
     /// Flags, never blocks the gate, and becomes a sweep finding.
     Should,
+    /// Arrives on code that already breaks it: the rule holds its
+    /// tolerated count of breaks, and blocks only a rise above it.
+    Tolerate,
 }
 
 impl Strength {
@@ -26,8 +29,30 @@ impl Strength {
         match self {
             Self::Must => "must",
             Self::Should => "should",
+            Self::Tolerate => "tolerate",
         }
     }
+
+    /// Whether a failure blocks the gate: must always, tolerate above its
+    /// count.
+    pub fn blocks(self) -> bool {
+        matches!(self, Self::Must | Self::Tolerate)
+    }
+}
+
+/// The most criteria a rubric holds, and the fewest.
+pub const RUBRIC_CRITERIA: std::ops::RangeInclusive<usize> = 3..=7;
+
+/// One question of a rubric, answered yes, no or unsure, with examples of
+/// a change that passes it and one that it flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Criterion {
+    pub question: String,
+    /// When the judge answers unsure rather than yes or no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure: Option<String>,
+    pub examples: Vec<RuleExample>,
 }
 
 /// The one mechanical check that holds a rule.
@@ -48,13 +73,20 @@ pub enum Enforcer {
     Test { command: String },
     /// A validator command, run without a shell.
     Validator { command: String },
+    /// Soft validation: a rubric a host judges. Whetstone runs nothing for
+    /// it, keeps no verdict, never passes it and never blocks on it.
+    Rubric {
+        /// What of a change the rubric judges.
+        scope: String,
+        criteria: Vec<Criterion>,
+    },
 }
 
 impl Enforcer {
     /// The command line it starts: every enforcer but an AST query.
     pub fn command(&self) -> Option<&str> {
         match self {
-            Self::Ast { .. } => None,
+            Self::Ast { .. } | Self::Rubric { .. } => None,
             Self::Lint { tool, .. } | Self::Formatter { tool } => Some(tool),
             Self::Test { command } | Self::Validator { command } => Some(command),
         }
@@ -67,7 +99,13 @@ impl Enforcer {
             Self::Formatter { .. } => "formatter",
             Self::Test { .. } => "test",
             Self::Validator { .. } => "validator",
+            Self::Rubric { .. } => "rubric",
         }
+    }
+
+    /// Whether this is soft validation, judged by a host.
+    pub fn is_rubric(&self) -> bool {
+        matches!(self, Self::Rubric { .. })
     }
 
     /// Whether pre-commit runs the enforcer on the staged index: an AST
@@ -109,6 +147,41 @@ impl Enforcer {
             }
             Self::Formatter { tool } => require_text(tool),
             Self::Test { command } | Self::Validator { command } => require_text(command),
+            Self::Rubric { scope, criteria } => {
+                require_text(scope)?;
+                if !RUBRIC_CRITERIA.contains(&criteria.len()) {
+                    return Err(DomainError::InvalidField(
+                        "a rubric has three to seven criteria",
+                    ));
+                }
+                for criterion in criteria {
+                    require_text(&criterion.question)?;
+                    if let Some(unsure) = &criterion.unsure {
+                        require_text(unsure)?;
+                    }
+                    let has = |verdict| {
+                        criterion
+                            .examples
+                            .iter()
+                            .any(|example| example.expected == verdict)
+                    };
+                    if !has(ExampleVerdict::Pass) || !has(ExampleVerdict::Flag) {
+                        return Err(DomainError::InvalidField(
+                            "every rubric criterion has a pass example and a flag example",
+                        ));
+                    }
+                    for example in &criterion.examples {
+                        require_text(&example.input)?;
+                        require_text(&example.reason)?;
+                        if example.fixture.is_some() {
+                            return Err(DomainError::InvalidField(
+                                "a rubric example is its input; a fixture directory is for a command enforcer",
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -364,10 +437,16 @@ pub struct Rule {
     pub statement: String,
     pub rationale: String,
     pub strength: Strength,
+    /// For a tolerate rule: the count of breaks it holds, which only falls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerated: Option<u32>,
     pub enforcer: Enforcer,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<RuleExample>,
     pub source: RuleSource,
+    /// The campaign the rule serves: one the rulebook holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub campaign: Option<super::RecordId>,
     /// Repository paths or globs the rule applies to; empty means everywhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
@@ -405,6 +484,36 @@ impl Rule {
         require_text(&self.statement)?;
         require_text(&self.rationale)?;
         self.enforcer.validate()?;
+        match (self.strength, self.tolerated) {
+            (Strength::Tolerate, None) => {
+                return Err(DomainError::InvalidField(
+                    "a tolerate rule carries its tolerated count",
+                ))
+            }
+            (Strength::Must | Strength::Should, Some(_)) => {
+                return Err(DomainError::InvalidField(
+                    "only a tolerate rule carries a tolerated count",
+                ))
+            }
+            _ => {}
+        }
+        if self.enforcer.is_rubric() {
+            if self.strength != Strength::Should {
+                return Err(DomainError::InvalidField(
+                    "a rubric rule is should: a host judges it, so it never blocks and has no count",
+                ));
+            }
+            if !self.examples.is_empty() {
+                return Err(DomainError::InvalidField(
+                    "a rubric rule's examples are its criteria's",
+                ));
+            }
+            if self.batch.is_some() || !self.sweep_unsure.is_empty() {
+                return Err(DomainError::InvalidField(
+                    "a rubric rule files no flags, so it has no batch and no unsure entries",
+                ));
+            }
+        }
         if self.examples.len() > MAX_RULE_EXAMPLES {
             return Err(DomainError::InvalidField("a rule has at most 32 examples"));
         }

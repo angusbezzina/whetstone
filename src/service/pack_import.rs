@@ -575,6 +575,9 @@ pub(super) fn import(
                     &provenance,
                     &pack.source,
                 )),
+                category: None,
+                campaign: None,
+                yields_to: Vec::new(),
             },
         });
     }

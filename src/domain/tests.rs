@@ -3,6 +3,8 @@ use super::*;
 fn rule(enforcer: Enforcer) -> Rule {
     Rule {
         schema: RULE_SCHEMA_V2.into(),
+        tolerated: None,
+        campaign: None,
         statement: "No raw colours".into(),
         rationale: "The design system owns colour".into(),
         strength: Strength::Must,
@@ -71,23 +73,25 @@ fn a_rule_has_one_strength_one_enforcer_and_valid_examples() {
 
 #[test]
 fn principles_name_their_pstack_source_or_are_the_owners_own() {
-    let pstack = |id: &str| Principle {
-        statement: "Verify against the real artifact".into(),
-        source: PrincipleSource::Pstack {
-            id: id.into(),
-            version: "0.15.5".into(),
-        },
-        rationale: None,
+    let pstack = |id: &str| {
+        Principle::new(
+            "Verify against the real artifact".into(),
+            PrincipleSource::Pstack {
+                id: id.into(),
+                version: "0.15.5".into(),
+            },
+            None,
+        )
     };
     pstack("prove-it-works")
         .validate()
         .expect("pstack principle");
     assert!(pstack("Not A Slug").validate().is_err());
-    let custom = Principle {
-        statement: "Leave the campsite cleaner.".into(),
-        source: PrincipleSource::Custom,
-        rationale: None,
-    };
+    let custom = Principle::new(
+        "Leave the campsite cleaner.".into(),
+        PrincipleSource::Custom,
+        None,
+    );
     custom.validate().expect("custom principle");
 }
 

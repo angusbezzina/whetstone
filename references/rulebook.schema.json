@@ -2,12 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/angusbezzina/whetstone/references/rulebook.schema.json",
   "title": "Whetstone rulebook (whetstone.rulebook.v1)",
-  "description": "whetstone/rulebook.json: the mission, the chosen principles, the rules and the retired entries. A revision is the commit that last touched the file. A rule's digest is sha256 over its canonical JSON: the entry with its id, fields at their default left out, object keys sorted, no insignificant whitespace.",
+  "description": "whetstone/rulebook.json: the purpose (written `mission` before v0.20.0, which still reads), the campaigns under it, the categories principles are tagged with, the chosen principles, the rules and the retired entries. A revision is the commit that last touched the file. A rule's digest is sha256 over its canonical JSON: the entry with its id, fields at their default left out, object keys sorted, no insignificant whitespace. A binary older than v0.20.0 refuses a rulebook that says `purpose` or uses campaigns, categories, tolerate or a rubric.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema",
-    "mission",
     "principles",
     "rules"
   ],
@@ -15,7 +14,7 @@
     "schema": {
       "const": "whetstone.rulebook.v1"
     },
-    "mission": {
+    "purpose": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -28,7 +27,26 @@
         "rationale": {
           "$ref": "#/$defs/nonempty"
         }
-      }
+      },
+      "description": "Where the work is headed: one statement a person reads, and why."
+    },
+    "mission": {
+      "$ref": "#/properties/purpose",
+      "description": "The purpose's old name, still read; the writer writes `purpose`. A file holds one or the other."
+    },
+    "campaigns": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/campaign"
+      },
+      "description": "Fixed, tangible targets under the purpose; several may run at once. Campaign ids share the id space with principles and rules. Absent when none."
+    },
+    "categories": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/category"
+      },
+      "description": "Tags principles share, each with the owner asked about a finding or decision under it. Absent when none."
     },
     "principles": {
       "type": "array",
@@ -154,6 +172,35 @@
         },
         "rationale": {
           "$ref": "#/$defs/nonempty"
+        },
+        "category": {
+          "type": "string",
+          "pattern": "^[a-z0-9._-]{1,64}$",
+          "description": "A category the rulebook lists."
+        },
+        "campaign": {
+          "$ref": "#/$defs/record_id",
+          "description": "The campaign the principle serves: one the rulebook holds."
+        },
+        "yields_to": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "principle",
+              "reason"
+            ],
+            "properties": {
+              "principle": {
+                "$ref": "#/$defs/record_id"
+              },
+              "reason": {
+                "$ref": "#/$defs/nonempty"
+              }
+            }
+          },
+          "description": "The principles this one gives way to when the two conflict, each with the reason. A principle never yields to itself, and yields never form a cycle."
         }
       }
     },
@@ -181,6 +228,11 @@
         "strength": {
           "$ref": "#/$defs/strength"
         },
+        "tolerated": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "For a tolerate rule, and only for one: the breaks it holds over the whole tree. It only falls; at zero the rule is written as must."
+        },
         "enforcer": {
           "$ref": "#/$defs/enforcer"
         },
@@ -193,6 +245,10 @@
         },
         "source": {
           "$ref": "#/$defs/rule_source"
+        },
+        "campaign": {
+          "$ref": "#/$defs/record_id",
+          "description": "The campaign the rule serves, when it is not its principle's."
         },
         "paths": {
           "type": "array",
@@ -248,7 +304,8 @@
           },
           "description": "Where the rule's own flags are doubtful; a flag covered here is reported unsure."
         }
-      }
+      },
+      "description": "A rule. A rubric rule (enforcer kind `rubric`) is should, holds no examples, batch or sweep_unsure, and is judged by a host."
     },
     "sweep_unsure": {
       "type": "object",
@@ -290,8 +347,10 @@
     "strength": {
       "enum": [
         "must",
-        "should"
-      ]
+        "should",
+        "tolerate"
+      ],
+      "description": "must: a break fails the check. should: a break is reported and never blocks. tolerate: the rule holds a count of breaks (`tolerated`) over the whole tree; the check fails when the count rises above it, and the count only falls."
     },
     "enforcer": {
       "oneOf": [
@@ -381,6 +440,33 @@
               "$ref": "#/$defs/nonempty"
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "scope",
+            "criteria"
+          ],
+          "properties": {
+            "kind": {
+              "const": "rubric"
+            },
+            "scope": {
+              "$ref": "#/$defs/nonempty",
+              "description": "What the host reads to judge the rule (a diff, a file, a PR description)."
+            },
+            "criteria": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 7,
+              "items": {
+                "$ref": "#/$defs/criterion"
+              }
+            }
+          },
+          "description": "Soft validation: 3 to 7 yes/no questions a host judges. Its proof state is judged_by_host; it never passes or blocks a check."
         }
       ]
     },
@@ -476,6 +562,114 @@
     "digest": {
       "type": "string",
       "pattern": "^sha256:[0-9a-fA-F]{64}$"
+    },
+    "criterion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "question",
+        "examples"
+      ],
+      "properties": {
+        "question": {
+          "$ref": "#/$defs/nonempty",
+          "description": "A yes/no question; yes means the rule holds."
+        },
+        "unsure": {
+          "$ref": "#/$defs/nonempty",
+          "description": "What to answer when the case is borderline."
+        },
+        "examples": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/rule_example"
+          },
+          "description": "At least one pass and one flag example; none holds a fixture."
+        }
+      }
+    },
+    "campaign": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "statement",
+        "why"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/record_id"
+        },
+        "statement": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "why": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "retired"
+          ],
+          "description": "Absent means active."
+        },
+        "measures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "rule",
+              "target"
+            ],
+            "properties": {
+              "rule": {
+                "$ref": "#/$defs/record_id"
+              },
+              "target": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "description": "The rules the campaign is measured by and the count each aims for; a rule's tolerated count is the campaign's current number."
+        }
+      }
+    },
+    "category": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9._-]{1,64}$"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Who is asked: an opaque handle a host reads."
+        },
+        "statement": {
+          "$ref": "#/$defs/nonempty"
+        }
+      }
     }
-  }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "purpose"
+      ]
+    },
+    {
+      "required": [
+        "mission"
+      ]
+    }
+  ]
 }

@@ -112,9 +112,13 @@ fn proof(rule: &Value) -> &str {
 
 fn rule_line(rule: &Value) -> String {
     format!(
-        "{}  {} · {} · {}  {}",
+        "{}  {}{} · {} · {}  {}",
         text(rule, "id"),
         text(rule, "strength"),
+        rule["tolerated"]
+            .as_u64()
+            .map(|count| format!(" {count}"))
+            .unwrap_or_default(),
         rule.pointer("/check/kind")
             .and_then(Value::as_str)
             .unwrap_or_default(),
@@ -123,8 +127,9 @@ fn rule_line(rule: &Value) -> String {
     )
 }
 
-/// The rulebook map: header, mission, each principle with the rules that
-/// serve it, unlinked rules, health and pending drafts.
+/// The rulebook map: header, purpose, campaigns, each principle with its
+/// category and the rules that serve it, unlinked rules, health and
+/// pending drafts.
 pub(super) fn map(current: &Value) -> String {
     let mut out = String::new();
     let header = &current["header"];
@@ -152,18 +157,48 @@ pub(super) fn map(current: &Value) -> String {
             ""
         }
     );
-    match current.get("mission").filter(|mission| !mission.is_null()) {
-        Some(mission) => {
-            let _ = writeln!(out, "\nMission: {}", text(mission, "statement"));
-            if let Some(why) = mission["rationale"].as_str() {
+    match current.get("purpose").filter(|purpose| !purpose.is_null()) {
+        Some(purpose) => {
+            let _ = writeln!(out, "\nPurpose: {}", text(purpose, "statement"));
+            if let Some(why) = purpose["rationale"].as_str() {
                 let _ = writeln!(out, "  Why: {why}");
             }
         }
         None => {
             let _ = writeln!(
                 out,
-                "\nMission: none yet (wh change --kind mission --content <text>)"
+                "\nPurpose: none yet (wh change --kind purpose --content <text>)"
             );
+        }
+    }
+    let campaigns = list(&current["campaigns"]);
+    if !campaigns.is_empty() {
+        let _ = writeln!(out, "\nCampaigns");
+        for campaign in campaigns {
+            let served = list(&campaign["principles"]).len() + list(&campaign["rules"]).len();
+            let _ = writeln!(
+                out,
+                "  {}  {} · {}  {}",
+                text(campaign, "id"),
+                text(campaign, "status"),
+                if campaign["idle"] == true {
+                    "nothing serves it".to_string()
+                } else {
+                    format!("{served} serving")
+                },
+                text(campaign, "statement")
+            );
+            for measure in list(&campaign["measures"]) {
+                let _ = writeln!(
+                    out,
+                    "    {}: {} -> {}",
+                    text(measure, "rule"),
+                    measure["count"]
+                        .as_u64()
+                        .map_or_else(|| "no count".to_string(), |count| count.to_string()),
+                    measure["target"]
+                );
+            }
         }
     }
     let all = rules(current);
@@ -174,7 +209,20 @@ pub(super) fn map(current: &Value) -> String {
         for principle in principles {
             let id = text(principle, "id");
             let served = list(&principle["served_by"]);
-            let _ = writeln!(out, "  {id}  {}", text(principle, "statement"));
+            let tag = match (principle["category"].as_str(), principle["owner"].as_str()) {
+                (Some(category), Some(owner)) => format!(" [{category} · {owner}]"),
+                (Some(category), None) => format!(" [{category}]"),
+                _ => String::new(),
+            };
+            let _ = writeln!(out, "  {id}{tag}  {}", text(principle, "statement"));
+            for yielded in list(&principle["yields_to"]) {
+                let _ = writeln!(
+                    out,
+                    "    yields to {}: {}",
+                    text(yielded, "principle"),
+                    text(yielded, "reason")
+                );
+            }
             if served.is_empty() {
                 let _ = writeln!(
                     out,
@@ -240,7 +288,7 @@ pub(super) fn map(current: &Value) -> String {
     }
     let _ = writeln!(
         out,
-        "\nNext: wh explain <id> (or mission) · wh change · wh check · wh check --fixtures · wh dash"
+        "\nNext: wh explain --for <paths> · wh explain <id> (or purpose) · wh change · wh check · wh check --fixtures · wh dash"
     );
     out
 }
@@ -398,7 +446,7 @@ fn change(data: &Value) -> String {
 fn gate_line(gate: &Value) -> String {
     let state = match text(gate, "state") {
         "pass" => "PASS",
-        "fail" if text(gate, "strength") == "must" => "FAIL",
+        "fail" if matches!(text(gate, "strength"), "must" | "tolerate") => "FAIL",
         "fail" => "WARN",
         _ => "UNKNOWN",
     };
@@ -600,7 +648,7 @@ mod tests {
         let rendered = render(&response);
         let shown = lines(&rendered);
         for expected in [
-            "Mission: Ship finished code.",
+            "Purpose: Ship finished code.",
             "Principles",
             "  principle.finish  Finish the work.",
             "    rule.no-dbg  must · ast · proven  No dbg!.",
@@ -625,7 +673,7 @@ mod tests {
             rendered.contains("x 1 must rule is not proven by its examples."),
             "{rendered}"
         );
-        assert!(rendered.contains("Next: wh explain <id> (or mission)"));
+        assert!(rendered.contains("Next: wh explain --for <paths> · wh explain <id> (or purpose)"));
         assert!(!rendered.contains("Pending"), "no drafts, no pending block");
     }
 
@@ -790,6 +838,7 @@ mod tests {
                 request_id: None,
                 target: "rule.no-dbg".into(),
                 findings: None,
+                paths: Vec::new(),
             }));
         let rendered = render(&response);
         assert!(
@@ -797,8 +846,7 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.contains("Proof: proven"), "{rendered}");
-        assert!(rendered.contains(
-            "Chain: serves principle.finish, which serves the mission: Ship finished code."
-        ));
+        assert!(rendered
+            .contains("Chain: serves principle.finish, under the purpose: Ship finished code."));
     }
 }

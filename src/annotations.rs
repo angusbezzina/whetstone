@@ -32,7 +32,7 @@ pub fn render(project_root: &Path, data: &Value, base: Option<&str>) -> String {
             continue;
         }
         let level = match gate.get("strength").and_then(Value::as_str) {
-            Some("must") => "error",
+            Some("must" | "tolerate") => "error",
             _ => "warning",
         };
         let id = gate.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -136,7 +136,10 @@ fn fixtures(out: &mut String, data: &Value) {
         if proof == "proven" {
             continue;
         }
-        let must = gate.get("strength").and_then(Value::as_str) == Some("must");
+        let must = matches!(
+            gate.get("strength").and_then(Value::as_str),
+            Some("must" | "tolerate")
+        );
         let level = if must && matches!(proof, "failing" | "unknown") {
             "error"
         } else {

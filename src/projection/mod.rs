@@ -78,8 +78,12 @@ pub struct ProjectionInput {
 
 /// Where in the gate ladder a rule runs.
 pub fn runs_at(rule: &Rule) -> &'static str {
-    if rule.mode == crate::domain::RuleMode::Change {
+    if rule.enforcer.is_rubric() {
+        "never by a tool: a host judges it when a check covers its paths"
+    } else if rule.mode == crate::domain::RuleMode::Change {
         "pre-push and CI, on the change since the base"
+    } else if rule.strength == crate::domain::Strength::Tolerate {
+        "pre-push and CI, counted over the whole tree"
     } else if rule.enforcer.runs_staged() {
         "pre-commit, pre-push and CI"
     } else {
@@ -92,6 +96,7 @@ fn rule_definition(rule: &Rule) -> Value {
     json!({
         "type": "rule",
         "strength": rule.strength,
+        "tolerated": rule.tolerated,
         "enforcer": rule.enforcer,
         "examples": rule.examples,
         "source": rule.source,
@@ -153,7 +158,7 @@ pub fn starter_view(starter: &crate::starter::Starter, accepted: bool) -> Starte
 /// Onboarding for `wh init`: whether the working tree's rulebook has a
 /// mission and a rule, and the steps, catalogue and starters.
 pub fn onboarding(book: Option<&Rulebook>, input: ProjectionInput) -> (bool, Start) {
-    let has_mission = book.is_some_and(|book| !book.mission.statement.trim().is_empty());
+    let has_mission = book.is_some_and(|book| !book.purpose.statement.trim().is_empty());
     let has_principles = book.is_some_and(|book| !book.principles.is_empty());
     let rule_ids = book
         .map(|book| book.rules.as_slice())

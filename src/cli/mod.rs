@@ -51,8 +51,9 @@ enum Command {
         action: InitActionArg,
         #[arg(long)]
         request_id: Option<String>,
-        /// What the project exists to do, in one sentence (agree).
-        #[arg(long)]
+        /// Where the work is headed, in one sentence (agree). --mission is
+        /// its old name.
+        #[arg(long = "purpose", visible_alias = "mission")]
         mission: Option<String>,
         /// A principle from a loaded pack as <id> or <pack>/<id>, or
         /// starting for the set the packs offer as a starting point (agree;
@@ -136,8 +137,9 @@ enum Command {
         /// Typed rule or principle details as a JSON object.
         #[arg(long, value_parser = parse_change_definition)]
         definition: Option<Box<ChangeDefinition>>,
-        /// The mission's, rule's or principle's rationale, why a record is retired, or
-        /// the body of the commit that accepts the drafted edits.
+        /// The purpose's, rule's or principle's rationale, a campaign's why,
+        /// why a record is retired, or the body of the commit that accepts
+        /// the drafted edits.
         #[arg(long)]
         rationale: Option<String>,
         /// Show the exact effect without writing or committing anything.
@@ -273,6 +275,8 @@ enum Command {
         require_served: Option<bool>,
         #[command(flatten)]
         rule_flags: rule_flags::RuleFlags,
+        #[command(flatten)]
+        hierarchy_flags: rule_flags::HierarchyFlags,
     },
 
     /// Run the rules and return actionable findings.
@@ -330,15 +334,25 @@ enum Command {
         fixtures: bool,
     },
 
-    /// Explain a finding, a rule, a principle or the mission: the rule, its
-    /// exact enforcer, what it covers, its proof, the chain up to the
-    /// mission and the commits that accepted it; for a principle, the rules
-    /// that serve it; for the mission, the principles and their proof.
+    /// Explain a finding, a rule, a principle, a campaign or the purpose:
+    /// the rule, its exact enforcer, what it covers, its proof, the chain up
+    /// to the purpose and the commits that accepted it; for a principle,
+    /// the rules that serve it; for a campaign, what serves it and its
+    /// counts; for the purpose, the campaigns and principles. With --for,
+    /// every rule that applies to the files in hand.
     Explain {
         /// A finding's fingerprint (from findings.json or a pull request), a
         /// rule id, a principle id (the rules that serve it, or that none
-        /// does yet), or `mission`.
-        target: String,
+        /// does yet), a campaign id, or `purpose` (`mission` is its old
+        /// name).
+        #[arg(required_unless_present = "for_paths")]
+        target: Option<String>,
+        /// The brief for files in hand: every rule whose scope covers these
+        /// paths (the rules wh check runs on them), each with its strength,
+        /// count, proof, how it is checked and its chain; paths no rule
+        /// reads are named. Ask before starting and before pushing.
+        #[arg(long = "for", value_name = "PATH", num_args = 1.., conflicts_with = "target")]
+        for_paths: Vec<String>,
         #[arg(long, default_value = ".")]
         project_dir: PathBuf,
         #[arg(long)]
@@ -405,7 +419,13 @@ enum CheckFormatArg {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ChangeKindArg {
-    Mission,
+    /// Where the work is headed (`mission` is its old name).
+    #[value(alias = "mission")]
+    Purpose,
+    /// A fixed, tangible target under the purpose.
+    Campaign,
+    /// A tag principles share, with an owner.
+    Category,
     Principle,
     Rule,
 }
@@ -430,7 +450,9 @@ fn parse_page_size(value: &str) -> Result<usize, String> {
 impl From<ChangeKindArg> for ChangeKind {
     fn from(value: ChangeKindArg) -> Self {
         match value {
-            ChangeKindArg::Mission => Self::Mission,
+            ChangeKindArg::Purpose => Self::Purpose,
+            ChangeKindArg::Campaign => Self::Campaign,
+            ChangeKindArg::Category => Self::Category,
             ChangeKindArg::Principle => Self::Principle,
             ChangeKindArg::Rule => Self::Rule,
         }
@@ -567,6 +589,7 @@ pub fn run() -> i32 {
             allow_commands,
             require_served,
             mut rule_flags,
+            hierarchy_flags,
         }) => {
             let (template, params, from_diff) = rule_flags.take_template();
             service.execute(ServiceRequest::Change(ChangeRequest {
@@ -580,6 +603,13 @@ pub fn run() -> i32 {
                 content,
                 definition,
                 rule: match rule_flags.into_fields() {
+                    Ok(fields) => fields.map(Box::new),
+                    Err(error) => {
+                        eprintln!("error: {error}");
+                        return 2;
+                    }
+                },
+                hierarchy: match hierarchy_flags.into_fields() {
                     Ok(fields) => fields.map(Box::new),
                     Err(error) => {
                         eprintln!("error: {error}");
@@ -720,14 +750,16 @@ pub fn run() -> i32 {
         }
         Some(Command::Explain {
             target,
+            for_paths,
             project_dir,
             request_id,
             findings,
         }) => service.execute(ServiceRequest::Explain(crate::service::ExplainRequest {
             project_dir,
             request_id,
-            target,
+            target: target.unwrap_or_default(),
             findings,
+            paths: for_paths,
         })),
         Some(Command::Act {
             project_dir,
@@ -1045,7 +1077,7 @@ fn emit_response(response: &ServiceResponse, machine: bool) {
 /// onboarding.
 fn step_hint(step: &str) -> &'static str {
     match step {
-        "mission" => "one line: what this project exists to do",
+        "mission" => "the purpose, one line: what this project exists to do",
         "rules" => {
             "at least one rule in force; starters pick the cheapest enforcer this repository supports"
         }
@@ -1100,7 +1132,7 @@ fn format_init_walkthrough(response: &ServiceResponse) -> Option<String> {
     }
     let _ = writeln!(
         out,
-        "\nRecord it either way:\n\n  wh init        opens the dashboard (so does wh dash), walks you through it,\n                 shows the exact entries before saving, then drafts them.\n\n  wh init --action agree \\\n    --mission \"…\" [--principle <catalogue id>]... [--custom-principle \"…\"]... \\\n    --starter all\n                 drafts the same thing without the dashboard. Add --dry-run to\n                 see the exact entries first.\n\nThen wh change --accept commits whetstone/rulebook.json."
+        "\nRecord it either way:\n\n  wh init        opens the dashboard (so does wh dash), walks you through it,\n                 shows the exact entries before saving, then drafts them.\n\n  wh init --action agree \\\n    --purpose \"…\" [--principle <catalogue id>]... [--custom-principle \"…\"]... \\\n    --starter all\n                 drafts the same thing without the dashboard. Add --dry-run to\n                 see the exact entries first.\n\nThen wh change --accept commits whetstone/rulebook.json."
     );
     Some(out)
 }
@@ -1138,7 +1170,7 @@ mod tests {
         let rendered = render::render(&response);
         assert!(rendered.contains("no rulebook here yet"), "{rendered}");
         assert!(
-            rendered.contains("1. mission — one line: what this project exists to do"),
+            rendered.contains("1. mission — the purpose, one line: what this project exists to do"),
             "each step is explained: {rendered}"
         );
         assert!(

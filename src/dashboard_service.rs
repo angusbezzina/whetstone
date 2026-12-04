@@ -294,6 +294,10 @@ enum DashboardCommand {
         /// The principle the rule serves (`wh change --serves`).
         #[serde(default)]
         serves: Option<String>,
+        /// The hierarchy's links (`wh change --campaign`, `--category`,
+        /// `--owner`, `--yields-to`, `--status`, `--measure`).
+        #[serde(default)]
+        hierarchy: Option<Box<crate::service::HierarchyFields>>,
         /// Draft strict mode on or off (`wh change --require-served`).
         #[serde(default)]
         require_served: Option<bool>,
@@ -325,6 +329,7 @@ impl DashboardCommand {
             from_text,
             from_finding,
             serves,
+            hierarchy,
             require_served,
         } = self;
         ServiceRequest::Change(ChangeRequest {
@@ -345,6 +350,7 @@ impl DashboardCommand {
             actor,
             allow_unvalidated,
             serves,
+            hierarchy,
             from_text,
             from_finding,
             require_served,
@@ -372,6 +378,7 @@ pub const FORWARDED: &[&str] = &[
     "retire",
     "allow_unvalidated",
     "serves",
+    "hierarchy",
     "from_text",
     "from_finding",
     "require_served",
@@ -455,7 +462,10 @@ pub const CLI_ONLY: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum DashboardChangeKind {
-    Mission,
+    #[serde(alias = "mission")]
+    Purpose,
+    Campaign,
+    Category,
     Principle,
     Rule,
 }
@@ -463,7 +473,9 @@ enum DashboardChangeKind {
 impl From<DashboardChangeKind> for ChangeKind {
     fn from(value: DashboardChangeKind) -> Self {
         match value {
-            DashboardChangeKind::Mission => Self::Mission,
+            DashboardChangeKind::Purpose => Self::Purpose,
+            DashboardChangeKind::Campaign => Self::Campaign,
+            DashboardChangeKind::Category => Self::Category,
             DashboardChangeKind::Principle => Self::Principle,
             DashboardChangeKind::Rule => Self::Rule,
         }
@@ -512,6 +524,7 @@ mod tests {
             content,
             definition,
             rule,
+            hierarchy,
             template,
             params,
             rationale,
@@ -584,6 +597,7 @@ mod tests {
             "retire": "rule.parity",
             "allow_unvalidated": true,
             "serves": "principle.parity",
+            "hierarchy": {"campaign": "campaign.parity"},
             "from_text": "Code must be formatted.",
             "from_finding": "rule.parity@src/lib.rs",
             "require_served": true,
@@ -623,6 +637,7 @@ mod tests {
             ("retire", "retire: Some(\"rule.parity\")"),
             ("allow_unvalidated", "allow_unvalidated: true"),
             ("serves", "serves: Some(\"principle.parity\")"),
+            ("hierarchy", "hierarchy: Some("),
             ("from_text", "from_text: Some("),
             ("from_finding", "from_finding: Some("),
             ("require_served", "require_served: Some(true)"),

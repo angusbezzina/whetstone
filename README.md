@@ -8,13 +8,20 @@ every command answers in one JSON envelope, and a sweep writes findings any
 host can work.
 
 - **The rulebook is a file.** `whetstone/rulebook.json` in the repository
-  holds the mission, the chosen principles and the rules
-  ([schema](references/rulebook.schema.json)). A revision is a commit, the
+  holds the purpose, the campaigns under it, the chosen principles
+  (tagged with a category and its owner) and the rules
+  ([schema](references/rulebook.schema.json)). A file written before
+  v0.20.0 says `mission`, which still reads as the purpose. A revision is a commit, the
   decision log is Git history, and a rule change is a pull request.
-- **Every rule is enforced mechanically.** A rule has one strength and one
-  enforcer. `must` blocks the gate; `should` reports and never blocks. The
-  enforcer is one of `ast` (a tree-sitter query), `lint` (a linter code),
-  `formatter`, `test` or `validator` (a command).
+- **Every rule is enforced, most of them mechanically.** A rule has one
+  strength and one enforcer. `must` blocks the gate; `should` reports and
+  never blocks; `tolerate` holds a count of breaks over the whole tree and
+  blocks only when the count rises (the count only falls, and at zero the
+  rule becomes `must`). The enforcer is one of `ast` (a tree-sitter query),
+  `lint` (a linter code), `formatter`, `test` or `validator` (a command):
+  hard validation. A `rubric` (3 to 7 yes/no criteria, each with a pass and
+  a flag example) is soft validation: a should rule a host judges, which
+  never passes or blocks a check.
 - **The gates are Git's and CI's.** Pre-commit checks the staged files,
   pre-push checks what is being pushed, and CI runs the required status
   `whetstone/policy`. Every tool that commits passes through them.
@@ -64,10 +71,11 @@ the installer put there.
 | `wh dash` | Open the local dashboard: the rulebook, the drafts, and the changelog from Git. |
 | `wh change` | Draft an edit to the rulebook, retire a rule, then accept (commit) or withdraw the drafts. |
 | `wh check` | Run the rules and return findings, at pre-commit, pre-push, CI or as a sweep; `--fixtures` runs the rules' own examples. |
-| `wh explain` | Say why a rule, a finding, a principle or the mission exists: the rule, its enforcer and proof, what it covers, the chain up to the mission and the commits that accepted it. |
+| `wh explain` | Say why a rule, a finding, a principle, a campaign or the purpose exists: the rule, its enforcer and proof, what it covers, the chain up to the purpose and the commits that accepted it. `wh explain --for <paths>` is the brief for files in hand: every rule that applies to them. |
 
 Bare `wh` is read-only. In a repository with a rulebook it prints the map:
-the mission, each principle with the rules that serve it and their proof,
+the purpose, the campaigns, each principle with its category and owner and
+the rules that serve it and their proof,
 the rules that serve none, health with the command that fixes each
 problem, and any drafts with the principle links they change; elsewhere it
 names the commands. Every command takes `--json` and then
@@ -138,8 +146,21 @@ wh change --kind rule --record-id rule.no-dbg \
   --pass-example 'fn f() {}' --pass-path src/lib.rs
 wh change --kind rule --record-id rule.no-dbg --strength should   # an edit changes only what it names
 wh change --retire rule.no-dbg --rationale "Clippy's dbg_macro lint covers it."
-wh change --kind mission --content "What this project exists to do." \
-  --rationale "Why it exists."   # the reason is kept beside the mission
+wh change --kind purpose --content "What this project exists to do." \
+  --rationale "Why it exists."   # the reason is kept beside the purpose
+wh change --kind campaign --record-id campaign.no-debug \
+  --content "No debug output in the tree." --rationale "It is noise." \
+  --measure rule.no-dbg=0     # --status retired ends it
+wh change --kind category --record-id security --owner @security-team
+wh change --kind principle --record-id principle.safe --category security \
+  --campaign campaign.no-debug \
+  --yields-to principle.ship --yields-reason "A release outranks polish."
+wh change --kind rule --record-id rule.no-dbg --tolerate 12   # tolerate the 12 breaks there are today
+wh change --kind rule --record-id rule.names --content "Names say what things do." \
+  --rationale "Readers." --strength should --rubric-scope "the diff" \
+  --criterion "Is each function name a verb phrase?" --criterion-pass 1='fn load()' --criterion-flag 1='fn data()' \
+  --criterion "Is each name free of abbreviations?" --criterion-pass 2=count --criterion-flag 2=cnt \
+  --criterion "Does each name match its use?" --criterion-pass 3=total --criterion-flag 3=x
 wh change --accept --rationale "Why these edits."   # commit whetstone/rulebook.json
 wh change --withdraw        # restore the file's last commit
 ```
@@ -340,8 +361,19 @@ wh check --dry-run          # which rules and exact commands would run
 wh check --fixtures         # run every rule's examples against its enforcer: its proof
 wh check --sweep > findings.json
 wh check --ci --base "$BASE" --format annotations  # flags as GitHub annotations
-wh explain rule.no-dbg      # or a finding's fingerprint, a principle id, or mission
+wh explain rule.no-dbg      # or a finding's fingerprint, a principle or campaign id, or purpose
+wh explain --for src/main.rs src/lib.rs   # every rule that applies to these files
 ```
+
+A tolerate rule counts the whole tree at pre-push and in CI (pre-commit
+leaves it to them): the check fails when the count rises above the one the
+rule holds, passes when it holds, and names the lower count to write when it
+falls. `wh change --accept` refuses a raised count. A sweep files one finding
+for a tolerate rule with breaks, carrying the count and every site. Rubric
+rules whose paths a check covers are listed in `data.judgement` with their
+criteria, for the host to judge; they never change the check's state, and
+their proof is `judged_by_host`. Findings carry the campaign, the category
+and its owner when the rulebook names them.
 
 Locally, `wh check` uses the rulebook in the working tree, drafts included,
 so a draft rule can be tried before it is accepted. `--ci` uses only the

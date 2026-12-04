@@ -7,14 +7,128 @@ use std::path::Path;
 use clap::{Args, ValueEnum};
 
 use crate::domain::{
-    Enforcer, ExampleVerdict, RuleExample, RuleMode, Strength, SweepClass, SweepUnsure,
+    CampaignStatus, Criterion, Enforcer, ExampleVerdict, Measure, RecordId, RuleExample, RuleMode,
+    Strength, SweepClass, SweepUnsure, YieldsTo,
 };
-use crate::service::{BatchField, RuleFields};
+use crate::service::{BatchField, HierarchyFields, RuleFields};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(super) enum StrengthArg {
     Must,
     Should,
+    Tolerate,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum StatusArg {
+    Active,
+    Retired,
+}
+
+/// The hierarchy's links as plain flags: what a rule or principle serves,
+/// a principle's category and what it yields to, a category's owner, a
+/// campaign's status and measures.
+#[derive(Debug, Default, Args)]
+pub(super) struct HierarchyFlags {
+    /// The campaign a rule or principle serves (a campaign id held in the
+    /// rulebook), or `none`.
+    #[arg(long, value_name = "CAMPAIGN ID", help_heading = "Hierarchy")]
+    campaign: Option<String>,
+    /// A principle's category (one the rulebook lists), or `none`.
+    #[arg(long, value_name = "CATEGORY", help_heading = "Hierarchy")]
+    category: Option<String>,
+    /// With --kind category: who is asked about a finding or a decision
+    /// under it (an opaque handle a host reads), or `none`.
+    #[arg(long, value_name = "HANDLE", help_heading = "Hierarchy")]
+    owner: Option<String>,
+    /// With --kind principle: a principle this one gives way to when they
+    /// conflict (repeatable; the ones given replace the ones it has; `none`
+    /// clears them). Each needs a --yields-reason, in order.
+    #[arg(
+        long = "yields-to",
+        value_name = "PRINCIPLE ID",
+        help_heading = "Hierarchy"
+    )]
+    yields_to: Vec<String>,
+    /// Why the principle gives way, one per --yields-to, in order.
+    #[arg(
+        long = "yields-reason",
+        value_name = "TEXT",
+        help_heading = "Hierarchy"
+    )]
+    yields_reasons: Vec<String>,
+    /// With --kind campaign: active or retired.
+    #[arg(long, value_enum, help_heading = "Hierarchy")]
+    status: Option<StatusArg>,
+    /// With --kind campaign: a rule it is measured by and the count it aims
+    /// for, as <rule id>=<target> (repeatable; replaces the ones it has;
+    /// `none` clears them).
+    #[arg(
+        long = "measure",
+        value_name = "RULE=TARGET",
+        help_heading = "Hierarchy"
+    )]
+    measures: Vec<String>,
+}
+
+impl HierarchyFlags {
+    /// The hierarchy fields these flags give, or none.
+    pub(super) fn into_fields(self) -> Result<Option<HierarchyFields>, String> {
+        let yields_to = match self.yields_to.as_slice() {
+            [] => None,
+            [none] if none == "none" => Some(Vec::new()),
+            ids => {
+                if self.yields_reasons.len() != ids.len() {
+                    return Err(format!(
+                        "{} --yields-to values for {} --yields-reason values: give one reason per principle yielded to.",
+                        ids.len(),
+                        self.yields_reasons.len()
+                    ));
+                }
+                let mut yields = Vec::new();
+                for (id, reason) in ids.iter().zip(&self.yields_reasons) {
+                    yields.push(YieldsTo {
+                        principle: RecordId::new(id.trim())
+                            .map_err(|error| format!("--yields-to: {error}"))?,
+                        reason: reason.clone(),
+                    });
+                }
+                Some(yields)
+            }
+        };
+        let measures = match self.measures.as_slice() {
+            [] => None,
+            [none] if none == "none" => Some(Vec::new()),
+            given => {
+                let mut measures = Vec::new();
+                for measure in given {
+                    let (rule, target) = measure.split_once('=').ok_or_else(|| {
+                        format!("--measure {measure}: give it as <rule id>=<target count>.")
+                    })?;
+                    measures.push(Measure {
+                        rule: RecordId::new(rule.trim())
+                            .map_err(|error| format!("--measure: {error}"))?,
+                        target: target.trim().parse().map_err(|_| {
+                            format!("--measure {measure}: the target is a whole number.")
+                        })?,
+                    });
+                }
+                Some(measures)
+            }
+        };
+        let fields = HierarchyFields {
+            campaign: self.campaign,
+            category: self.category,
+            owner: self.owner,
+            yields_to,
+            status: self.status.map(|status| match status {
+                StatusArg::Active => CampaignStatus::Active,
+                StatusArg::Retired => CampaignStatus::Retired,
+            }),
+            measures,
+        };
+        Ok((!fields.is_empty()).then_some(fields))
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -41,9 +155,15 @@ pub(super) enum SweepArg {
 
 #[derive(Debug, Default, Args)]
 pub(super) struct RuleFlags {
-    /// must blocks the gate; should reports and never blocks.
+    /// must blocks the gate; should reports and never blocks; tolerate
+    /// blocks only a rise above its --tolerate count.
     #[arg(long, value_enum, help_heading = "Rule shape")]
     strength: Option<StrengthArg>,
+    /// A tolerate rule's count of breaks: the ones the tree has today. It
+    /// only falls, and at 0 the rule is written as must. Alone, it makes
+    /// the rule tolerate.
+    #[arg(long, value_name = "COUNT", help_heading = "Rule shape")]
+    tolerate: Option<u32>,
     /// Enforcer: a tree-sitter query with an @match capture.
     #[arg(long, value_name = "QUERY", help_heading = "Rule shape", conflicts_with_all = ["lint", "formatter", "test", "validator"])]
     ast: Option<String>,
@@ -69,8 +189,51 @@ pub(super) struct RuleFlags {
     test: Option<String>,
     /// Enforcer: a validator command (a script under whetstone/checks/
     /// reads $WH_PATHS).
-    #[arg(long, value_name = "COMMAND", help_heading = "Rule shape")]
+    #[arg(
+        long,
+        value_name = "COMMAND",
+        help_heading = "Rule shape",
+        conflicts_with = "rubric_scope"
+    )]
     validator: Option<String>,
+    /// Soft validation in place of an enforcer: what of a change the
+    /// rubric judges. A host judges it; Whetstone never passes it and
+    /// never blocks on it. Give three to seven --criterion.
+    #[arg(long, value_name = "TEXT", help_heading = "Rubric", conflicts_with_all = ["ast", "lint", "formatter", "test", "validator"])]
+    rubric_scope: Option<String>,
+    /// A rubric criterion: one question answered yes, no or unsure
+    /// (repeatable, numbered 1, 2, ... in order).
+    #[arg(
+        long = "criterion",
+        value_name = "QUESTION",
+        requires = "rubric_scope",
+        help_heading = "Rubric"
+    )]
+    criteria: Vec<String>,
+    /// A change criterion N passes, as N=<text> (repeatable).
+    #[arg(
+        long = "criterion-pass",
+        value_name = "N=TEXT",
+        requires = "rubric_scope",
+        help_heading = "Rubric"
+    )]
+    criterion_passes: Vec<String>,
+    /// A change criterion N flags, as N=<text> (repeatable).
+    #[arg(
+        long = "criterion-flag",
+        value_name = "N=TEXT",
+        requires = "rubric_scope",
+        help_heading = "Rubric"
+    )]
+    criterion_flags: Vec<String>,
+    /// When the judge answers criterion N unsure, as N=<text>.
+    #[arg(
+        long = "criterion-unsure",
+        value_name = "N=TEXT",
+        requires = "rubric_scope",
+        help_heading = "Rubric"
+    )]
+    criterion_unsure: Vec<String>,
     /// A path or glob the rule applies to (repeatable); none means every
     /// file.
     #[arg(long = "path", value_name = "GLOB", help_heading = "Rule shape")]
@@ -226,6 +389,69 @@ fn examples(
     Ok(out)
 }
 
+/// `N=<text>` for criterion N (1-based) of `count`.
+fn numbered(value: &str, count: usize, flag: &str) -> Result<(usize, String), String> {
+    let (number, text) = value.split_once('=').ok_or_else(|| {
+        format!("--{flag} {value}: give it as N=<text>, N the criterion's number.")
+    })?;
+    let number = number
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|number| (1..=count).contains(number))
+        .ok_or_else(|| format!("--{flag} {value}: N is a criterion's number, 1 to {count}."))?;
+    Ok((number - 1, text.to_string()))
+}
+
+/// The rubric the rubric flags give.
+fn rubric(
+    scope: String,
+    questions: &[String],
+    passes: &[String],
+    flags: &[String],
+    unsure: &[String],
+) -> Result<Enforcer, String> {
+    let mut criteria = questions
+        .iter()
+        .map(|question| Criterion {
+            question: question.clone(),
+            unsure: None,
+            examples: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    let count = criteria.len();
+    for (values, verdict, flag, reason) in [
+        (
+            flags,
+            ExampleVerdict::Flag,
+            "criterion-flag",
+            "The answer is no.",
+        ),
+        (
+            passes,
+            ExampleVerdict::Pass,
+            "criterion-pass",
+            "The answer is yes.",
+        ),
+    ] {
+        for value in values {
+            let (index, input) = numbered(value, count, flag)?;
+            criteria[index].examples.push(RuleExample {
+                input: text_or_file(&input)?,
+                expected: verdict,
+                reason: reason.into(),
+                path: None,
+                fixture: None,
+            });
+        }
+    }
+    for value in unsure {
+        let (index, text) = numbered(value, count, "criterion-unsure")?;
+        criteria[index].unsure = Some(text);
+    }
+    Ok(Enforcer::Rubric { scope, criteria })
+}
+
 impl RuleFlags {
     /// The template and its parameters, taken out of the flags.
     pub(super) fn take_template(&mut self) -> (Option<String>, Vec<String>, Option<String>) {
@@ -252,6 +478,14 @@ impl RuleFlags {
             Some(Enforcer::Formatter { tool })
         } else if let Some(command) = self.test {
             Some(Enforcer::Test { command })
+        } else if let Some(scope) = self.rubric_scope {
+            Some(rubric(
+                scope,
+                &self.criteria,
+                &self.criterion_passes,
+                &self.criterion_flags,
+                &self.criterion_unsure,
+            )?)
         } else {
             self.validator
                 .map(|command| Enforcer::Validator { command })
@@ -282,7 +516,9 @@ impl RuleFlags {
             strength: self.strength.map(|strength| match strength {
                 StrengthArg::Must => Strength::Must,
                 StrengthArg::Should => Strength::Should,
+                StrengthArg::Tolerate => Strength::Tolerate,
             }),
+            tolerated: self.tolerate,
             enforcer,
             paths: (!self.paths.is_empty()).then_some(self.paths),
             exclude: match self.exclude.as_slice() {

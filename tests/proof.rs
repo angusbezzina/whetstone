@@ -424,9 +424,7 @@ fn explain_and_dash_agree_on_proof_and_a_read_runs_no_command() {
     // The chain reaches the mission from a rule and from a principle.
     let text = explain["data"]["text"].as_str().expect("text");
     assert!(
-        text.contains(
-            "Chain: serves principle.small, which serves the mission: Ship working code."
-        ),
+        text.contains("Chain: serves principle.small, under the purpose: Ship working code."),
         "{text}"
     );
     assert!(text.contains("Proof: proven"), "{text}");
@@ -463,7 +461,7 @@ fn explain_and_dash_agree_on_proof_and_a_read_runs_no_command() {
     assert!(unlinked["data"]["text"]
         .as_str()
         .expect("text")
-        .contains("serves no principle, so nothing links it to the mission"));
+        .contains("serves no principle, so nothing links it to the purpose"));
 }
 
 #[test]

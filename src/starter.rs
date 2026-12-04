@@ -92,6 +92,8 @@ fn prove_it_works(root: &Path) -> Option<Starter> {
     let (command, from) = detected_test_command(root)?;
     let rule = Rule {
         schema: RULE_SCHEMA_V2.into(),
+        tolerated: None,
+        campaign: None,
         statement: "Prove it works before calling it done.".into(),
         rationale: "Work is finished when the real artifact has been run and checked, not when it compiles or an agent says so.".into(),
         strength: Strength::Must,
@@ -135,6 +137,8 @@ fn conflict_markers() -> Rule {
     };
     Rule {
         schema: RULE_SCHEMA_V2.into(),
+        tolerated: None,
+        campaign: None,
         statement: "Never commit a leftover merge conflict marker.".into(),
         rationale: "A marker left from a merge breaks the file for everyone, and no linter for every language catches it.".into(),
         strength: Strength::Must,

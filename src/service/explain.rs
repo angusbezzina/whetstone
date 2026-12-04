@@ -1,8 +1,11 @@
-//! `wh explain <fingerprint | rule id | principle id | mission>`: the rule
-//! behind a finding, its proof and the chain up to the mission, its exact
-//! enforcer, what it covers, how a sweep works it, the principle it serves
-//! and the decisions that accepted and last changed it: the commits that
-//! changed the rule in `whetstone/rulebook.json`. Read-only.
+//! `wh explain <fingerprint | rule id | principle id | campaign id |
+//! purpose>`: the rule behind a finding, its proof and the chain up to the
+//! purpose (its principle, the principle's category and owner, and the
+//! campaign it serves), its exact enforcer, what it covers, how a sweep
+//! works it, and the decisions that accepted and last changed it: the
+//! commits that changed the rule in `whetstone/rulebook.json`. `wh explain
+//! --for <paths>` is the brief for files in hand: every rule whose scope
+//! covers them. Read-only.
 //!
 //! A sweep finding's fingerprint is resolved from a findings file when one is
 //! given (or `findings.json` sits at the repository root), and otherwise by
@@ -32,6 +35,8 @@ pub struct ExplainRequest {
     pub target: String,
     /// A findings file to resolve the fingerprint from.
     pub findings: Option<PathBuf>,
+    /// With paths, the brief for them instead of one target.
+    pub paths: Vec<String>,
 }
 
 /// The most `#n` suffixes tried when recomputing a fingerprint.
@@ -46,14 +51,21 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         Ok(request_id) => request_id,
         Err(summary) => return unknown_response("explain", "invalid-request-id".into(), summary),
     };
+    let root = layout.project_root();
+    if !request.paths.is_empty() {
+        let book = match rulebook::load(root) {
+            Ok(book) => book,
+            Err(error) => return unreadable(request_id, &error),
+        };
+        return explain_for(request_id, &layout, &book, &request.paths);
+    }
     let target = request.target.trim().to_string();
     if target.is_empty() || target.len() > 300 {
         return needs(
             request_id,
-            "Name a finding fingerprint, a rule id or a principle id to explain.".into(),
+            "Name a finding fingerprint, a rule id, a principle id, a campaign id or purpose to explain, or give --for <paths>.".into(),
         );
     }
-    let root = layout.project_root();
     let book = match rulebook::load(root) {
         Ok(book) => book,
         Err(error) => return unreadable(request_id, &error),
@@ -79,8 +91,10 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         );
     } else if let Some(principle) = book.principle_named(&target) {
         return explain_principle(request_id, &layout, &book, principle);
-    } else if target == "mission" {
+    } else if target == "purpose" || target == "mission" {
         return explain_mission(request_id, &layout, &book);
+    } else if let Some(campaign) = book.campaign(&target) {
+        return explain_campaign(request_id, &layout, &book, campaign);
     } else if looks_like_fingerprint(&target) {
         let fingerprint = normalize(&target);
         let found = match from_findings_file(root, request.findings.as_deref(), &fingerprint) {
@@ -110,7 +124,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         return needs(
             request_id,
             format!(
-                "{target} is not a rule or a principle in {RULEBOOK_PATH}, nor the mission or a finding fingerprint (sha256:...). Rules here: {}.",
+                "{target} is not a rule, a principle or a campaign in {RULEBOOK_PATH}, nor the purpose or a finding fingerprint (sha256:...). Rules here: {}.",
                 rule_ids.join(", ")
             ),
         );
@@ -136,6 +150,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "statement": rule.statement,
         "rationale": rule.rationale,
         "strength": rule.strength.label(),
+        "tolerated": rule.tolerated,
         "enforcer": rule.enforcer,
         "mechanism": mechanism,
         "command": command,
@@ -150,9 +165,10 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
             "batch": rule.batch.map(crate::domain::Batch::label),
         },
         "source": rule.source,
+        "campaign": rule.campaign,
         "proof": proof,
     });
-    let chain = chain(&book, principle.as_ref());
+    let chain = chain(&book, rule);
     let text = render_text(
         &rule_id,
         rule,
@@ -193,6 +209,271 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     response
 }
 
+/// A campaign: its statement and why, its status, what serves it (the
+/// principles and rules that name it, and the rules serving those
+/// principles) and, for a measured one, each rule's count as the rulebook
+/// holds it against the campaign's target.
+fn explain_campaign(
+    request_id: String,
+    layout: &ProjectLayout,
+    book: &Rulebook,
+    entry: &rulebook::CampaignEntry,
+) -> ServiceResponse {
+    use std::fmt::Write as _;
+    let id = entry.id.as_str();
+    let campaign = &entry.campaign;
+    let servers = book.serving_campaign(&entry.id);
+    let principles = servers
+        .principles
+        .iter()
+        .map(|principle| json!({"id": principle.id.as_str(), "statement": principle.principle.statement}))
+        .collect::<Vec<_>>();
+    let rules = servers
+        .rules
+        .iter()
+        .map(|rule| {
+            let proof = crate::proof::read(layout, &rule.id, &rule.rule, rule.digest.as_str());
+            json!({
+                "id": rule.id.as_str(),
+                "title": rule.rule.statement,
+                "strength": rule.rule.strength.label(),
+                "tolerated": rule.rule.tolerated,
+                "proof": proof.state,
+            })
+        })
+        .collect::<Vec<_>>();
+    let measures = campaign
+        .measures
+        .iter()
+        .map(|measure| {
+            let held = book
+                .rules
+                .iter()
+                .find(|rule| rule.id == measure.rule)
+                .and_then(|rule| Rulebook::held_count(&rule.rule));
+            json!({
+                "rule": measure.rule.as_str(),
+                "target": measure.target,
+                "count": held,
+                "met": held.map(|held| held <= measure.target),
+            })
+        })
+        .collect::<Vec<_>>();
+    let idle = campaign.status.is_active() && principles.is_empty() && rules.is_empty();
+    let mut text = format!(
+        "Campaign {id} · {}\n  {}\nWhy: {}\n",
+        campaign.status.label(),
+        campaign.statement,
+        campaign.why
+    );
+    if idle {
+        let _ = writeln!(
+            text,
+            "Nothing serves this campaign yet: wh change --kind rule ... --campaign {id} (or --kind principle ... --campaign {id})"
+        );
+    }
+    for principle in &principles {
+        let _ = writeln!(
+            text,
+            "  principle {}: {}",
+            principle["id"].as_str().unwrap_or_default(),
+            principle["statement"].as_str().unwrap_or_default()
+        );
+    }
+    for rule in &rules {
+        let _ = writeln!(
+            text,
+            "  rule {} ({}{}, {}): {}",
+            rule["id"].as_str().unwrap_or_default(),
+            rule["strength"].as_str().unwrap_or_default(),
+            rule["tolerated"]
+                .as_u64()
+                .map(|count| format!(" {count}"))
+                .unwrap_or_default(),
+            rule["proof"].as_str().unwrap_or_default(),
+            rule["title"].as_str().unwrap_or_default()
+        );
+    }
+    if !measures.is_empty() {
+        let _ = writeln!(text, "Measured by (count held now, target):");
+        for measure in &measures {
+            let _ = writeln!(
+                text,
+                "  {}: {} -> {}{}",
+                measure["rule"].as_str().unwrap_or_default(),
+                measure["count"]
+                    .as_u64()
+                    .map_or_else(|| "no count".to_string(), |count| count.to_string()),
+                measure["target"],
+                if measure["met"] == true { " (met)" } else { "" }
+            );
+        }
+    }
+    let _ = writeln!(text, "Chain: under the purpose: {}", book.purpose.statement);
+    let mut response = ServiceResponse::new(
+        request_id,
+        "explain",
+        ServiceState::Success,
+        if idle {
+            format!("{id}: nothing serves this campaign yet.")
+        } else {
+            format!(
+                "{id} ({}): served by {} principle(s) and {}.",
+                campaign.status.label(),
+                principles.len(),
+                plural_rules(rules.len())
+            )
+        },
+    );
+    response.permitted_actions = vec![
+        format!(
+            "wh change --kind rule --record-id <rule id> ... --campaign {id} (a person accepts)"
+        ),
+        format!("wh change --kind campaign --record-id {id} --measure <rule id>=<target>"),
+    ];
+    response.data = json!({
+        "target": id,
+        "resolved": {"kind": "campaign", "campaign": id},
+        "campaign": rulebook::campaign_value(entry),
+        "principles": principles,
+        "rules": rules,
+        "measures": measures,
+        "idle": idle,
+        "chain": {"purpose": purpose_value(book), "mission": purpose_value(book)},
+        "text": text,
+    });
+    response
+}
+
+/// The brief for files in hand: every rule whose scope covers one of the
+/// paths, the same rules `wh check` runs on them (`data.selection.in_scope`
+/// in a check's JSON), each with its strength and count, its proof, how it
+/// is checked and its chain; a rubric rule carries its criteria and
+/// examples, so an agent can grade its own change. Paths no rule reads are
+/// named.
+fn explain_for(
+    request_id: String,
+    layout: &ProjectLayout,
+    book: &Rulebook,
+    paths: &[String],
+) -> ServiceResponse {
+    use std::fmt::Write as _;
+    if paths.len() > 512 {
+        return needs(request_id, "Give at most 512 paths to --for.".into());
+    }
+    let mut normalized = Vec::new();
+    for path in paths {
+        let path = path.trim().trim_start_matches("./").to_string();
+        if !crate::domain::safe_relative_path(&path) || path.contains('\\') {
+            return needs(
+                request_id,
+                format!("{path} is not a repository-relative path."),
+            );
+        }
+        normalized.push(path);
+    }
+    let covering = super::check::rules_covering(book, &normalized);
+    let rules = covering
+        .iter()
+        .map(|(entry, covered)| {
+            let rule = &entry.rule;
+            let proof = crate::proof::read(layout, &entry.id, rule, entry.digest.as_str());
+            let (mechanism, command) = crate::gates::mechanism_label(rule);
+            let mut value = json!({
+                "id": entry.id.as_str(),
+                "statement": rule.statement,
+                "rationale": rule.rationale,
+                "strength": rule.strength.label(),
+                "tolerated": rule.tolerated,
+                "validation": if rule.enforcer.is_rubric() { "soft" } else { "hard" },
+                "proof": proof.state,
+                "mechanism": mechanism,
+                "command": command,
+                "enforcer": rule.enforcer,
+                "runs_at": crate::projection::runs_at(rule),
+                "mode": rule.mode.label(),
+                "covers": covered,
+                "chain": chain(book, rule),
+                "recheck": format!("wh check --rule {}", entry.id.as_str()),
+            });
+            if let crate::domain::Enforcer::Rubric { scope, criteria } = &rule.enforcer {
+                value["rubric"] = json!({"scope": scope, "criteria": criteria});
+            }
+            value
+        })
+        .collect::<Vec<_>>();
+    let unread = normalized
+        .iter()
+        .filter(|path| covering.iter().all(|(_, covered)| !covered.contains(path)))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut text = format!(
+        "Brief for {} path(s): {} apply.\n",
+        normalized.len(),
+        plural_rules(rules.len())
+    );
+    for rule in &rules {
+        let field = |name: &str| rule[name].as_str().unwrap_or_default().to_string();
+        let _ = writeln!(
+            text,
+            "  {} · {}{} · {}: {}\n    checked by {}: {}\n    chain: {}",
+            field("id"),
+            field("strength"),
+            rule["tolerated"]
+                .as_u64()
+                .map(|count| format!(" (holds {count})"))
+                .unwrap_or_default(),
+            field("proof"),
+            field("statement"),
+            field("mechanism"),
+            field("command"),
+            chain_line(&rule["chain"])
+        );
+        if let Some(criteria) = rule["rubric"]["criteria"].as_array() {
+            for (index, criterion) in criteria.iter().enumerate() {
+                let _ = writeln!(
+                    text,
+                    "    {}. {}",
+                    index + 1,
+                    criterion["question"].as_str().unwrap_or_default()
+                );
+            }
+        }
+    }
+    if !unread.is_empty() {
+        let _ = writeln!(text, "No rule reads: {}", unread.join(", "));
+    }
+    let _ = writeln!(text, "Purpose: {}", book.purpose.statement);
+    let mut response = ServiceResponse::new(
+        request_id,
+        "explain",
+        ServiceState::Success,
+        format!(
+            "{} apply to {} path(s){}.",
+            plural_rules(rules.len()),
+            normalized.len(),
+            if unread.is_empty() {
+                String::new()
+            } else {
+                format!("; no rule reads {}", unread.join(", "))
+            }
+        ),
+    );
+    response.permitted_actions = vec![
+        "wh check --changed (before pushing)".into(),
+        "wh explain <rule id>".into(),
+    ];
+    response.data = json!({
+        "target": "paths",
+        "resolved": {"kind": "paths", "paths": normalized},
+        "purpose": purpose_value(book),
+        "rules": rules,
+        "unread": unread,
+        "text": text,
+    });
+    response
+}
+
 /// A held principle: its statement and rationale, the rules that serve it
 /// and, when none does, the command that would add one.
 fn explain_principle(
@@ -224,6 +505,44 @@ fn explain_principle(
     if let Some(rationale) = &principle.principle.rationale {
         text.push_str(&format!("Why: {rationale}\n"));
     }
+    let category = principle
+        .principle
+        .category
+        .as_deref()
+        .and_then(|category| book.category(category));
+    if let Some(category) = category {
+        text.push_str(&format!(
+            "Category: {}{}\n",
+            category.id,
+            category
+                .owner
+                .as_deref()
+                .map(|owner| format!(", owned by {owner}"))
+                .unwrap_or_default()
+        ));
+    }
+    for yielded in &principle.principle.yields_to {
+        text.push_str(&format!(
+            "Yields to {}: {}\n",
+            yielded.principle.as_str(),
+            yielded.reason
+        ));
+    }
+    let yielded_by = book
+        .principles
+        .iter()
+        .filter(|other| {
+            other
+                .principle
+                .yields_to
+                .iter()
+                .any(|yielded| yielded.principle == principle.id)
+        })
+        .map(|other| other.id.as_str())
+        .collect::<Vec<_>>();
+    if !yielded_by.is_empty() {
+        text.push_str(&format!("Others yield to it: {}\n", yielded_by.join(", ")));
+    }
     if unserved {
         text.push_str(&format!("No rule serves this principle yet; {add}\n"));
     } else {
@@ -240,9 +559,17 @@ fn explain_principle(
             ));
         }
     }
+    let campaign = principle
+        .principle
+        .campaign
+        .as_ref()
+        .and_then(|campaign| book.campaign(campaign.as_str()));
     let chain = json!({
         "principle": {"id": id, "statement": principle.principle.statement},
-        "mission": mission_value(book),
+        "category": category.map(category_value),
+        "campaign": campaign.map(|entry| json!({"id": entry.id.as_str(), "statement": entry.campaign.statement})),
+        "purpose": purpose_value(book),
+        "mission": purpose_value(book),
     });
     text.push_str(&chain_text(&chain));
     let mut response = ServiceResponse::new(
@@ -260,6 +587,10 @@ fn explain_principle(
         "target": id,
         "resolved": {"kind": "principle", "principle": id},
         "principle": rulebook::principle_value(principle),
+        "category": category.map(category_value),
+        "owner": category.and_then(|category| category.owner.clone()),
+        "yields_to": principle.principle.yields_to,
+        "yielded_by": yielded_by,
         "chain": chain,
         "rules": rules,
         "unserved": unserved,
@@ -299,9 +630,37 @@ fn explain_mission(request_id: String, layout: &ProjectLayout, book: &Rulebook) 
         Ok(decisions) => decisions,
         Err(error) => return unknown_response("explain", request_id, error),
     };
-    let mut text = format!("Mission\n  {}\n", book.mission.statement);
-    if let Some(rationale) = &book.mission.rationale {
+    let mut text = format!("Purpose\n  {}\n", book.purpose.statement);
+    if let Some(rationale) = &book.purpose.rationale {
         let _ = writeln!(text, "Why: {rationale}");
+    }
+    let campaigns = book
+        .campaigns
+        .iter()
+        .map(|entry| {
+            let servers = book.serving_campaign(&entry.id);
+            json!({
+                "id": entry.id.as_str(),
+                "statement": entry.campaign.statement,
+                "status": entry.campaign.status.label(),
+                "principles": servers.principles.len(),
+                "rules": servers.rules.len(),
+            })
+        })
+        .collect::<Vec<_>>();
+    if !campaigns.is_empty() {
+        let _ = writeln!(text, "Campaigns (principles, rules serving):");
+        for campaign in &campaigns {
+            let _ = writeln!(
+                text,
+                "  {} ({}; {}, {}): {}",
+                campaign["id"].as_str().unwrap_or_default(),
+                campaign["status"].as_str().unwrap_or_default(),
+                campaign["principles"],
+                plural_rules(campaign["rules"].as_u64().unwrap_or_default() as usize),
+                campaign["statement"].as_str().unwrap_or_default()
+            );
+        }
     }
     if principles.is_empty() {
         let _ = writeln!(
@@ -323,7 +682,7 @@ fn explain_mission(request_id: String, layout: &ProjectLayout, book: &Rulebook) 
     }
     let _ = writeln!(text, "Decisions:");
     if decisions.is_empty() {
-        let _ = writeln!(text, "  none yet: the mission is not committed");
+        let _ = writeln!(text, "  none yet: the purpose is not committed");
     }
     for decision in &decisions {
         let field = |name: &str| decision[name].as_str().unwrap_or_default().to_string();
@@ -343,19 +702,24 @@ fn explain_mission(request_id: String, layout: &ProjectLayout, book: &Rulebook) 
         "explain",
         ServiceState::Success,
         format!(
-            "The mission, with {} principle(s): {}",
+            "The purpose, with {} campaign(s) and {} principle(s): {}",
+            campaigns.len(),
             principles.len(),
-            book.mission.statement
+            book.purpose.statement
         ),
     );
     response.permitted_actions = vec![
-        "wh change --kind mission --content <text> --rationale <why> (a person accepts)".into(),
+        "wh change --kind purpose --content <text> --rationale <why> (a person accepts)".into(),
         "wh explain <principle id>".into(),
+        "wh explain <campaign id>".into(),
     ];
     response.data = json!({
-        "target": "mission",
-        "resolved": {"kind": "mission"},
-        "mission": mission_value(book),
+        "target": "purpose",
+        "resolved": {"kind": "purpose"},
+        "purpose": purpose_value(book),
+        // The old name, kept beside the new one until a v2 envelope.
+        "mission": purpose_value(book),
+        "campaigns": campaigns,
         "principles": principles,
         "decisions": decisions,
         "text": text,
@@ -363,11 +727,16 @@ fn explain_mission(request_id: String, layout: &ProjectLayout, book: &Rulebook) 
     response
 }
 
-fn mission_value(book: &Rulebook) -> Value {
-    json!({"statement": book.mission.statement, "rationale": book.mission.rationale})
+fn purpose_value(book: &Rulebook) -> Value {
+    json!({"statement": book.purpose.statement, "rationale": book.purpose.rationale})
 }
 
-/// The commits that set or changed the mission, oldest first.
+fn category_value(category: &crate::domain::Category) -> Value {
+    json!({"id": category.id, "owner": category.owner, "statement": category.statement})
+}
+
+/// The commits that set or changed the purpose (`mission` in a file written
+/// before v0.20), oldest first.
 fn mission_decisions(root: &Path) -> Result<Vec<Value>, String> {
     let log = rulebook_log(root)?;
     let mission_at = |revision: &str| -> Option<Value> {
@@ -380,7 +749,13 @@ fn mission_decisions(root: &Path) -> Result<Vec<Value>, String> {
             .ok()
             .filter(|output| output.status.success())
             .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
-            .map(|value| value["mission"].clone())
+            .map(|value| {
+                if value["purpose"].is_null() {
+                    value["mission"].clone()
+                } else {
+                    value["purpose"].clone()
+                }
+            })
     };
     let mut decisions = Vec::new();
     for commit in log.iter().rev() {
@@ -407,23 +782,69 @@ fn scope(rule: &Rule) -> String {
     format!("{paths} with {mechanism} ({command})")
 }
 
-/// From a rule up to the mission: the principle it serves, and the
-/// mission.
-fn chain(book: &Rulebook, principle: Option<&Value>) -> Value {
+/// From a rule up to the purpose: the principle it serves, that
+/// principle's category and owner, the campaign it serves, and the purpose
+/// (also under `mission`, its old name).
+fn chain(book: &Rulebook, rule: &Rule) -> Value {
+    let principle = book.principle_for(rule);
     json!({
-        "principle": principle.map(|principle| json!({"id": principle["id"], "statement": principle["statement"]})),
-        "mission": mission_value(book),
+        "principle": principle.map(|entry| json!({"id": entry.id.as_str(), "statement": entry.principle.statement})),
+        "category": book.category_for(rule).map(category_value),
+        "campaign": book.campaign_for(rule).map(|entry| json!({"id": entry.id.as_str(), "statement": entry.campaign.statement})),
+        "purpose": purpose_value(book),
+        "mission": purpose_value(book),
     })
 }
 
+/// The chain on one line: principle (category, owner), campaign.
+fn chain_line(chain: &Value) -> String {
+    let mut parts = Vec::new();
+    match chain["principle"]["id"].as_str() {
+        Some(id) => parts.push(match chain["category"]["id"].as_str() {
+            Some(category) => format!(
+                "{id} ({category}{})",
+                chain["category"]["owner"]
+                    .as_str()
+                    .map(|owner| format!(", {owner}"))
+                    .unwrap_or_default()
+            ),
+            None => id.to_string(),
+        }),
+        None => parts.push("no principle".into()),
+    }
+    if let Some(campaign) = chain["campaign"]["id"].as_str() {
+        parts.push(format!("campaign {campaign}"));
+    }
+    parts.join(" · ")
+}
+
 fn chain_text(chain: &Value) -> String {
-    let mission = chain["mission"]["statement"].as_str().unwrap_or_default();
+    let purpose = chain["purpose"]["statement"].as_str().unwrap_or_default();
+    let campaign = chain["campaign"]["id"]
+        .as_str()
+        .map(|campaign| format!(" and campaign {campaign}"))
+        .unwrap_or_default();
+    let category = chain["category"]["id"]
+        .as_str()
+        .map(|category| {
+            format!(
+                " (category {category}{})",
+                chain["category"]["owner"]
+                    .as_str()
+                    .map(|owner| format!(", owned by {owner}"))
+                    .unwrap_or_default()
+            )
+        })
+        .unwrap_or_default();
     match chain["principle"]["id"].as_str() {
         Some(id) => format!(
-            "Chain: serves {id}, which serves the mission: {mission}\n"
+            "Chain: serves {id}{category}{campaign}, under the purpose: {purpose}\n"
+        ),
+        None if !campaign.is_empty() => format!(
+            "Chain: serves no principle; it serves{campaign}, under the purpose: {purpose}\n"
         ),
         None => format!(
-            "Chain: serves no principle, so nothing links it to the mission ({mission}); wh change --kind rule --record-id <id> --serves <principle id>\n"
+            "Chain: serves no principle, so nothing links it to the purpose ({purpose}); wh change --kind rule --record-id <id> --serves <principle id>\n"
         ),
     }
 }
@@ -560,7 +981,11 @@ pub(crate) fn recompute(
     let files = crate::gates::FileSet::repository(root)
         .map(|files| files.paths().map(str::to_owned).collect::<Vec<_>>())
         .unwrap_or_default();
-    let mut subjects = vec!["repository".to_string()];
+    // A tolerate rule's one finding is about the whole tree.
+    let mut subjects = vec![
+        "repository".to_string(),
+        findings::TOLERATED_SUBJECT.to_string(),
+    ];
     subjects.extend(files.iter().cloned());
     for repeat in 1..=MAX_SUBJECT_REPEATS {
         for entry in &book.rules {
@@ -700,7 +1125,14 @@ fn render_text(
             resolved["subject"].as_str().unwrap_or_default()
         );
     }
-    let _ = writeln!(out, "Rule {id} · {} · {lifecycle}", rule.strength.label());
+    let _ = writeln!(
+        out,
+        "Rule {id} · {}{} · {lifecycle}",
+        rule.strength.label(),
+        rule.tolerated
+            .map(|count| format!(" (holds {count} breaks; the count only falls)"))
+            .unwrap_or_default()
+    );
     let _ = writeln!(out, "  {}", rule.statement);
     let _ = writeln!(out, "Why: {}", rule.rationale);
     let (mechanism, command) = crate::gates::mechanism_label(rule);

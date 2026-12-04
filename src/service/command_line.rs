@@ -2,7 +2,7 @@
 //! shell, so every action on the page names the command that does the same
 //! from a terminal. Built here, never in the page.
 
-use crate::domain::{Enforcer, ExampleVerdict, RuleExample, RuleMode, Strength, SweepClass};
+use crate::domain::{Enforcer, ExampleVerdict, RuleExample, RuleMode, SweepClass};
 
 use super::{BatchField, ChangeDefinition, ChangeKind, ChangeRequest, RuleFields};
 
@@ -52,7 +52,9 @@ pub fn change_command(request: &ChangeRequest) -> Option<String> {
         flag(
             "kind",
             Some(match kind {
-                ChangeKind::Mission => "mission",
+                ChangeKind::Purpose => "purpose",
+                ChangeKind::Campaign => "campaign",
+                ChangeKind::Category => "category",
                 ChangeKind::Principle => "principle",
                 ChangeKind::Rule => "rule",
             }),
@@ -92,6 +94,9 @@ pub fn change_command(request: &ChangeRequest) -> Option<String> {
     if let Some(fields) = &request.rule {
         rule_flags(fields, &mut args)?;
     }
+    if let Some(fields) = &request.hierarchy {
+        hierarchy_flags(fields, &mut args);
+    }
     if request.allow_unvalidated {
         args.push("--allow-unvalidated".into());
     }
@@ -105,19 +110,59 @@ fn definition_value(definition: &ChangeDefinition) -> Option<serde_json::Value> 
     serde_json::to_value(definition).ok()
 }
 
+fn hierarchy_flags(fields: &crate::service::HierarchyFields, args: &mut Vec<String>) {
+    let mut flag = |name: &str, value: &str| {
+        args.push(format!("--{name}"));
+        args.push(quote(value));
+    };
+    if let Some(campaign) = &fields.campaign {
+        flag("campaign", campaign);
+    }
+    if let Some(category) = &fields.category {
+        flag("category", category);
+    }
+    if let Some(owner) = &fields.owner {
+        flag("owner", owner);
+    }
+    match fields.yields_to.as_deref() {
+        Some([]) => flag("yields-to", "none"),
+        Some(yields) => {
+            for yielded in yields {
+                flag("yields-to", yielded.principle.as_str());
+            }
+            for yielded in yields {
+                flag("yields-reason", &yielded.reason);
+            }
+        }
+        None => {}
+    }
+    if let Some(status) = fields.status {
+        flag("status", status.label());
+    }
+    match fields.measures.as_deref() {
+        Some([]) => flag("measure", "none"),
+        Some(measures) => {
+            for measure in measures {
+                flag(
+                    "measure",
+                    &format!("{}={}", measure.rule.as_str(), measure.target),
+                );
+            }
+        }
+        None => {}
+    }
+}
+
 fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
     let mut flag = |name: &str, value: &str| {
         args.push(format!("--{name}"));
         args.push(quote(value));
     };
     if let Some(strength) = fields.strength {
-        flag(
-            "strength",
-            match strength {
-                Strength::Must => "must",
-                Strength::Should => "should",
-            },
-        );
+        flag("strength", strength.label());
+    }
+    if let Some(count) = fields.tolerated {
+        flag("tolerate", &count.to_string());
     }
     match &fields.enforcer {
         Some(Enforcer::Ast { query, language }) => {
@@ -133,6 +178,28 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
         Some(Enforcer::Formatter { tool }) => flag("formatter", tool),
         Some(Enforcer::Test { command }) => flag("test", command),
         Some(Enforcer::Validator { command }) => flag("validator", command),
+        Some(Enforcer::Rubric { scope, criteria }) => {
+            flag("rubric-scope", scope);
+            for criterion in criteria {
+                flag("criterion", &criterion.question);
+            }
+            for (index, criterion) in criteria.iter().enumerate() {
+                for example in &criterion.examples {
+                    // A reason other than the default has no flag.
+                    let (kind, default) = match example.expected {
+                        ExampleVerdict::Pass => ("criterion-pass", "The answer is yes."),
+                        ExampleVerdict::Flag => ("criterion-flag", "The answer is no."),
+                    };
+                    if example.reason != default || example.path.is_some() {
+                        return None;
+                    }
+                    flag(kind, &format!("{}={}", index + 1, example.input));
+                }
+                if let Some(unsure) = &criterion.unsure {
+                    flag("criterion-unsure", &format!("{}={unsure}", index + 1));
+                }
+            }
+        }
         None => {}
     }
     for path in fields.paths.iter().flatten() {
@@ -294,6 +361,65 @@ mod tests {
             })
             .expect("accept"),
             "wh change --accept --rationale Why."
+        );
+    }
+
+    #[test]
+    fn the_hierarchy_and_a_tolerated_count_become_their_flags() {
+        let hierarchy = |fields: serde_json::Value| {
+            Some(Box::new(
+                serde_json::from_value::<crate::service::HierarchyFields>(fields).expect("fields"),
+            ))
+        };
+        let principle = ChangeRequest {
+            kind: Some(ChangeKind::Principle),
+            record_id: Some("principle.safe".into()),
+            hierarchy: hierarchy(serde_json::json!({
+                "campaign": "campaign.docs",
+                "category": "security",
+                "yields_to": [{"principle": "principle.ship", "reason": "Ship first."}]
+            })),
+            ..ChangeRequest::default()
+        };
+        assert_eq!(
+            change_command(&principle).expect("expressible"),
+            "wh change --kind principle --record-id principle.safe --campaign campaign.docs --category security --yields-to principle.ship --yields-reason 'Ship first.'"
+        );
+        let campaign = ChangeRequest {
+            kind: Some(ChangeKind::Campaign),
+            record_id: Some("campaign.docs".into()),
+            hierarchy: hierarchy(serde_json::json!({
+                "status": "retired",
+                "measures": [{"rule": "rule.no-dbg", "target": 0}]
+            })),
+            ..ChangeRequest::default()
+        };
+        assert_eq!(
+            change_command(&campaign).expect("expressible"),
+            "wh change --kind campaign --record-id campaign.docs --status retired --measure rule.no-dbg=0"
+        );
+        let category = ChangeRequest {
+            kind: Some(ChangeKind::Category),
+            record_id: Some("security".into()),
+            hierarchy: hierarchy(serde_json::json!({"owner": "@sec"})),
+            ..ChangeRequest::default()
+        };
+        assert_eq!(
+            change_command(&category).expect("expressible"),
+            "wh change --kind category --record-id security --owner @sec"
+        );
+        let tolerate = ChangeRequest {
+            kind: Some(ChangeKind::Rule),
+            record_id: Some("rule.no-dbg".into()),
+            rule: Some(Box::new(
+                serde_json::from_value(serde_json::json!({"strength": "tolerate", "tolerated": 4}))
+                    .expect("fields"),
+            )),
+            ..ChangeRequest::default()
+        };
+        assert_eq!(
+            change_command(&tolerate).expect("expressible"),
+            "wh change --kind rule --record-id rule.no-dbg --strength tolerate --tolerate 4"
         );
     }
 }

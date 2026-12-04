@@ -9,13 +9,15 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
-    Mission, Principle, PrincipleSource, RecordId, Rule, RuleSource, RULE_SCHEMA_V2,
+    Campaign, Category, Principle, PrincipleSource, Purpose, RecordId, Rule, RuleSource, Strength,
+    RULE_SCHEMA_V2,
 };
 use crate::layout::ProjectLayout;
 use crate::probe::ProbeReport;
 use crate::proof::{FixtureReport, ProofState};
 use crate::rulebook::{
-    self, PrincipleEntry, RetiredEntry, Revision, RuleEntry, Rulebook, RulebookError, RULEBOOK_PATH,
+    self, CampaignEntry, PrincipleEntry, RetiredEntry, Revision, RuleEntry, Rulebook,
+    RulebookError, RULEBOOK_PATH,
 };
 
 use super::{
@@ -485,6 +487,7 @@ fn nothing_asked(request: &ChangeRequest) -> bool {
         && request.content.is_none()
         && request.definition.is_none()
         && request.rule.is_none()
+        && request.hierarchy.is_none()
         && request.serves.is_none()
         && request.from_diff.is_none()
 }
@@ -570,7 +573,7 @@ fn ask(request_id: String, question: impl Into<String>) -> ServiceResponse {
     );
     response.blocking_questions = vec![question.into()];
     response.permitted_actions = vec![
-        "wh change --kind <mission|principle|rule> --record-id <id> --content <text> --rationale <why>"
+        "wh change --kind <purpose|campaign|category|principle|rule> --record-id <id> --content <text> --rationale <why>"
             .into(),
     ];
     response
@@ -937,7 +940,10 @@ fn invalid_change(request_id: String, error: &RulebookError) -> ServiceResponse 
 
 fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResponse {
     let Some(kind) = request.kind else {
-        return ask(request_id, "Missing --kind (mission, principle or rule).");
+        return ask(
+            request_id,
+            "Missing --kind (purpose, campaign, category, principle or rule).",
+        );
     };
     let before = match rulebook::load(root) {
         Ok(book) => Some(book),
@@ -956,15 +962,33 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
                 .map(|entry| entry.rule.clone())
         })
         .flatten();
+    // A campaign or a category that exists keeps what an edit does not name.
+    let held = |id: &str| {
+        before.as_ref().is_some_and(|book| match kind {
+            ChangeKind::Campaign => book.campaign(id).is_some(),
+            ChangeKind::Category => book.category(id).is_some(),
+            _ => false,
+        })
+    };
+    let kept = existing.is_some()
+        || request
+            .record_id
+            .as_deref()
+            .is_some_and(|id| held(id.trim()));
     let missing = [
         (
             "--record-id",
-            kind != ChangeKind::Mission && request.record_id.is_none(),
+            kind != ChangeKind::Purpose && request.record_id.is_none(),
         ),
-        ("--content", request.content.is_none() && existing.is_none()),
+        (
+            "--content",
+            request.content.is_none() && !kept && kind != ChangeKind::Category,
+        ),
         (
             "--rationale",
-            kind == ChangeKind::Rule && request.rationale.is_none() && existing.is_none(),
+            matches!(kind, ChangeKind::Rule | ChangeKind::Campaign)
+                && request.rationale.is_none()
+                && !kept,
         ),
     ]
     .into_iter()
@@ -994,11 +1018,13 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
     let request = &request;
     let mut after = match (&before, kind) {
         (Some(book), _) => book.clone(),
-        (None, ChangeKind::Mission) => Rulebook {
-            mission: Mission {
+        (None, ChangeKind::Purpose) => Rulebook {
+            purpose: Purpose {
                 statement: String::new(),
                 rationale: None,
             },
+            campaigns: Vec::new(),
+            categories: Vec::new(),
             principles: Vec::new(),
             rules: Vec::new(),
             retired: Vec::new(),
@@ -1008,13 +1034,33 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         (None, _) => {
             return ask(
                 request_id,
-                format!("{RULEBOOK_PATH} does not exist yet. Set the mission first: wh change --kind mission --content <text>."),
+                format!("{RULEBOOK_PATH} does not exist yet. Set the purpose first: wh change --kind purpose --content <text>."),
             )
         }
     };
+    let hierarchy = request.hierarchy.as_deref().cloned().unwrap_or_default();
     let id = match kind {
-        ChangeKind::Mission => {
-            // The edit replaces the mission whole, as it does a principle:
+        ChangeKind::Campaign => match campaign_of(request, &content, &hierarchy, &after) {
+            Ok(entry) => {
+                let id = entry.id.as_str().to_string();
+                after.campaigns.retain(|held| held.id != entry.id);
+                after.retired.retain(|retired| retired.id != entry.id);
+                after.campaigns.push(entry);
+                id
+            }
+            Err(question) => return ask(request_id, question),
+        },
+        ChangeKind::Category => match category_of(request, &hierarchy, &after) {
+            Ok(category) => {
+                let id = format!("category:{}", category.id);
+                after.categories.retain(|held| held.id != category.id);
+                after.categories.push(category);
+                id
+            }
+            Err(question) => return ask(request_id, question),
+        },
+        ChangeKind::Purpose => {
+            // The edit replaces the purpose whole, as it does a principle:
             // a statement given without a reason carries none.
             let rationale = match request.rationale.as_deref().map(str::trim) {
                 None | Some("") => None,
@@ -1023,11 +1069,11 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
                     Err(question) => return ask(request_id, question),
                 },
             };
-            after.mission = Mission {
+            after.purpose = Purpose {
                 statement: content,
                 rationale,
             };
-            "mission".to_string()
+            "purpose".to_string()
         }
         ChangeKind::Principle | ChangeKind::Rule => {
             let id_text = request.record_id.clone().unwrap_or_default();
@@ -1037,10 +1083,15 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             };
             let (taken, other) = match kind {
                 ChangeKind::Rule => (
-                    after.principles.iter().any(|entry| entry.id == id),
-                    "principle",
+                    after.principles.iter().any(|entry| entry.id == id)
+                        || after.campaign(id.as_str()).is_some(),
+                    "principle or campaign",
                 ),
-                _ => (after.rules.iter().any(|entry| entry.id == id), "rule"),
+                _ => (
+                    after.rules.iter().any(|entry| entry.id == id)
+                        || after.campaign(id.as_str()).is_some(),
+                    "rule or campaign",
+                ),
             };
             if taken {
                 return ask(
@@ -1071,7 +1122,14 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
                     Err(error) => return invalid_change(request_id, &error),
                 }
             } else {
-                let principle = match principle_of(root, request, content) {
+                let current = after
+                    .principles
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .map(|entry| entry.principle.clone());
+                let principle = match principle_of(root, request, content).and_then(|principle| {
+                    linked_principle(principle, current.as_ref(), &hierarchy, &after)
+                }) {
                     Ok(principle) => principle,
                     Err(question) => return ask(request_id, question),
                 };
@@ -1204,11 +1262,165 @@ fn principle_of(
         .or_else(|| request.rationale.clone())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
-    Ok(Principle {
-        statement: content,
-        source,
-        rationale,
+    Ok(Principle::new(content, source, rationale))
+}
+
+/// A principle's category, campaign and yields-to: the ones given, or else
+/// the ones it had. Each has to name what the rulebook holds.
+fn linked_principle(
+    mut principle: Principle,
+    current: Option<&Principle>,
+    hierarchy: &super::HierarchyFields,
+    book: &Rulebook,
+) -> Result<Principle, String> {
+    principle.category = match cleared(hierarchy.category.as_deref()) {
+        Some(Some(category)) => {
+            if book.category(category).is_none() {
+                return Err(format!(
+                    "{category} is not a category in the rulebook; add it first: wh change --kind category --record-id {category} [--owner <handle>]."
+                ));
+            }
+            Some(category.to_string())
+        }
+        Some(None) => None,
+        None => current.and_then(|current| current.category.clone()),
+    };
+    principle.campaign = match cleared(hierarchy.campaign.as_deref()) {
+        Some(Some(campaign)) => Some(held_campaign(book, campaign)?),
+        Some(None) => None,
+        None => current.and_then(|current| current.campaign.clone()),
+    };
+    principle.yields_to = match &hierarchy.yields_to {
+        Some(yields) => yields.clone(),
+        None => current
+            .map(|current| current.yields_to.clone())
+            .unwrap_or_default(),
+    };
+    Ok(principle)
+}
+
+/// A link given as text: `None` when not given, `Some(None)` when `none`
+/// (or empty) clears it.
+fn cleared(value: Option<&str>) -> Option<Option<&str>> {
+    value.map(str::trim).map(|value| match value {
+        "" | "none" => None,
+        value => Some(value),
     })
+}
+
+fn held_campaign(book: &Rulebook, campaign: &str) -> Result<RecordId, String> {
+    match book.campaign(campaign) {
+        Some(entry) => Ok(entry.id.clone()),
+        None => {
+            let held = book
+                .campaigns
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>();
+            Err(format!(
+                "{campaign} is not a campaign in the rulebook{}; add it first: wh change --kind campaign --record-id <id> --content <target> --rationale <why>.",
+                if held.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (held: {})", held.join(", "))
+                }
+            ))
+        }
+    }
+}
+
+/// A campaign as `wh change --kind campaign` writes it: the statement and
+/// the why given, or else the ones it had, with its status and measures.
+fn campaign_of(
+    request: &ChangeRequest,
+    content: &str,
+    hierarchy: &super::HierarchyFields,
+    book: &Rulebook,
+) -> Result<CampaignEntry, String> {
+    let id = RecordId::new(request.record_id.as_deref().unwrap_or_default().trim())
+        .map_err(|error| format!("--record-id: {error}"))?;
+    if book.rules.iter().any(|entry| entry.id == id)
+        || book.principles.iter().any(|entry| entry.id == id)
+    {
+        return Err(format!(
+            "{} is already a rule or principle in the rulebook; pick another id.",
+            id.as_str()
+        ));
+    }
+    let current = book.campaign(id.as_str()).map(|entry| &entry.campaign);
+    let why = match (&request.rationale, current) {
+        (Some(_), _) | (None, None) => {
+            bounded_input(request.rationale.clone(), "rationale", 4_000)?
+        }
+        (None, Some(current)) => current.why.clone(),
+    };
+    let statement = if content.trim().is_empty() {
+        current
+            .map(|current| current.statement.clone())
+            .unwrap_or_default()
+    } else {
+        content.to_string()
+    };
+    let measures = match &hierarchy.measures {
+        Some(measures) => measures.clone(),
+        None => current
+            .map(|current| current.measures.clone())
+            .unwrap_or_default(),
+    };
+    for measure in &measures {
+        let Some(rule) = book.rules.iter().find(|entry| entry.id == measure.rule) else {
+            return Err(format!(
+                "{} is not a rule in the rulebook, so the campaign cannot be measured by it.",
+                measure.rule.as_str()
+            ));
+        };
+        if Rulebook::held_count(&rule.rule).is_none() {
+            return Err(format!(
+                "{} is a {} rule, which holds no count; a campaign is measured by a tolerate rule (or a must rule, at zero).",
+                measure.rule.as_str(),
+                rule.rule.strength.label()
+            ));
+        }
+    }
+    let campaign = Campaign {
+        statement,
+        why,
+        status: hierarchy
+            .status
+            .or(current.map(|current| current.status))
+            .unwrap_or_default(),
+        measures,
+    };
+    campaign
+        .validate()
+        .map_err(|error| format!("The campaign is not valid: {error}"))?;
+    Ok(CampaignEntry { id, campaign })
+}
+
+/// A category as `wh change --kind category` writes it: its id, the
+/// statement given (or the one it had) and its owner.
+fn category_of(
+    request: &ChangeRequest,
+    hierarchy: &super::HierarchyFields,
+    book: &Rulebook,
+) -> Result<Category, String> {
+    let id = request.record_id.as_deref().unwrap_or_default().trim();
+    let current = book.category(id);
+    let category = Category {
+        id: id.to_string(),
+        owner: match cleared(hierarchy.owner.as_deref()) {
+            Some(owner) => owner.map(str::to_string),
+            None => current.and_then(|current| current.owner.clone()),
+        },
+        statement: match request.content.as_deref().map(str::trim) {
+            Some("") | None => current.and_then(|current| current.statement.clone()),
+            Some(statement) => Some(statement.to_string()),
+        },
+    };
+    category
+        .validate()
+        .map_err(|error| format!("The category is not valid: {error}"))?;
+    Ok(category)
 }
 
 fn rule_of(
@@ -1233,6 +1445,7 @@ fn rule_of(
                 sweep,
                 sweep_priority,
                 sweep_unsure,
+                ..
             }) => {
                 conflicts(&fields, request.definition.as_deref())?;
                 Some((
@@ -1299,7 +1512,27 @@ fn rule_of(
         (None, _, _) => return Err(shortest_rule_command(root, request)),
     };
     // Flags (or the page's fields) change only what they name.
-    let strength = fields.strength.unwrap_or(strength);
+    let defined_tolerated = match request.definition.as_deref() {
+        Some(ChangeDefinition::Rule { tolerated, .. }) => *tolerated,
+        _ => current.and_then(|rule| rule.tolerated),
+    };
+    let (strength, tolerated) = tolerance(
+        fields.strength,
+        fields.tolerated,
+        strength,
+        defined_tolerated,
+        current,
+    )?;
+    let campaign = match cleared(
+        request
+            .hierarchy
+            .as_deref()
+            .and_then(|hierarchy| hierarchy.campaign.as_deref()),
+    ) {
+        Some(Some(campaign)) => Some(held_campaign(book, campaign)?),
+        Some(None) => None,
+        None => current.and_then(|rule| rule.campaign.clone()),
+    };
     let enforcer = fields.enforcer.clone().unwrap_or(enforcer);
     let examples = fields.examples.clone().unwrap_or(examples);
     let paths = fields.paths.clone().unwrap_or(paths);
@@ -1369,9 +1602,11 @@ fn rule_of(
         statement: content,
         rationale: bounded_input(request.rationale.clone(), "rationale", 4_000)?,
         strength: *strength,
+        tolerated,
         enforcer: enforcer.clone(),
         examples: examples.clone(),
         source,
+        campaign,
         paths: paths.clone(),
         exclude: exclude.clone(),
         mode: *mode,
@@ -1394,8 +1629,62 @@ fn rule_of(
         }
     }
     rule.validate()
-        .map_err(|error| format!("The rule is not valid: {error}"))?;
+        .map_err(|error| match error {
+            crate::domain::DomainError::InvalidField(reason) if reason.contains("rubric") => format!(
+                "The rule is not valid: {reason}. Give each criterion N its examples: --criterion-pass N=<input> --criterion-flag N=<input> (and --criterion-unsure N=<text> for a borderline case)."
+            ),
+            crate::domain::DomainError::InvalidField(reason) => {
+                format!("The rule is not valid: {reason}.")
+            }
+            error => format!("The rule is not valid: {error}"),
+        })?;
     Ok(rule)
+}
+
+/// A rule's strength and tolerated count after an edit. `--tolerate` alone
+/// makes a rule tolerate; a tolerate rule needs a count; the count of a
+/// tolerate rule only falls; and at zero the rule is written as must.
+fn tolerance(
+    given: Option<Strength>,
+    given_count: Option<u32>,
+    strength: Strength,
+    count: Option<u32>,
+    current: Option<&Rule>,
+) -> Result<(Strength, Option<u32>), String> {
+    let strength = match (given, given_count) {
+        (Some(Strength::Must | Strength::Should), Some(_)) => {
+            return Err(
+                "--tolerate goes with --strength tolerate: only a tolerate rule holds a count."
+                    .into(),
+            )
+        }
+        (None, Some(_)) => Strength::Tolerate,
+        (given, _) => given.unwrap_or(strength),
+    };
+    if strength != Strength::Tolerate {
+        return Ok((strength, None));
+    }
+    let Some(count) = given_count.or(count) else {
+        return Err(
+            "A tolerate rule holds its count of breaks: give --tolerate <count>, the breaks the tree has today (wh check --rule <id> --json counts them)."
+                .into(),
+        );
+    };
+    if let Some(held) = current
+        .filter(|rule| rule.strength == Strength::Tolerate)
+        .and_then(|rule| rule.tolerated)
+    {
+        if count > held {
+            return Err(format!(
+                "A tolerated count only falls: this rule holds {held}, so {count} is refused. Fix the new breaks instead."
+            ));
+        }
+    }
+    Ok(if count == 0 {
+        (Strength::Must, None)
+    } else {
+        (Strength::Tolerate, Some(count))
+    })
 }
 
 /// A flag that says something else than the `--definition` given with it.
@@ -1708,8 +1997,10 @@ pub(super) fn committed(root: &Path) -> Option<Result<Rulebook, RulebookError>> 
 pub(super) fn changes(before: Option<&Rulebook>, after: &Rulebook) -> Vec<(String, String)> {
     let mut lines = Vec::new();
     let Some(before) = before else {
-        lines.push(("set the mission".into(), String::new()));
+        lines.push(("set the purpose".into(), String::new()));
         let empty = Rulebook {
+            campaigns: Vec::new(),
+            categories: Vec::new(),
             principles: Vec::new(),
             rules: Vec::new(),
             retired: Vec::new(),
@@ -1718,13 +2009,23 @@ pub(super) fn changes(before: Option<&Rulebook>, after: &Rulebook) -> Vec<(Strin
         lines.extend(changes(Some(&empty), after));
         return lines;
     };
-    if before.mission != after.mission {
-        lines.push(("change the mission".into(), String::new()));
+    if before.purpose != after.purpose {
+        lines.push(("change the purpose".into(), String::new()));
     }
     let ids = |book: &Rulebook| {
-        book.principles
+        book.campaigns
             .iter()
             .map(|entry| entry.id.as_str().to_string())
+            .chain(
+                book.categories
+                    .iter()
+                    .map(|category| format!("category:{}", category.id)),
+            )
+            .chain(
+                book.principles
+                    .iter()
+                    .map(|entry| entry.id.as_str().to_string()),
+            )
             .chain(book.rules.iter().map(|entry| entry.id.as_str().to_string()))
             .collect::<std::collections::BTreeSet<_>>()
     };
@@ -1782,7 +2083,7 @@ pub(super) fn message(edits: &[(String, String)], rationale: Option<&str>) -> (S
     let subject = match edits {
         [(only, _)] => match only.split_once(' ') {
             Some(("add", id)) => format!("Add {id} to the rulebook"),
-            Some(("change", "the mission")) => "Change the rulebook's mission".into(),
+            Some(("change", "the purpose")) => "Change the rulebook's purpose".into(),
             Some((verb @ ("retire" | "remove"), id)) => {
                 format!("{} {id} from the rulebook", capitalized(verb))
             }
@@ -1945,10 +2246,53 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
         }
         Err(error) => return git_failed(request_id, error),
     }
-    let current = match rulebook::load(root) {
+    let mut current = match rulebook::load(root) {
         Ok(book) => book,
         Err(error) => return rulebook_unreadable(request_id, &error),
     };
+    // A tolerated count only falls, whoever edited the file; and a rule
+    // whose count reached zero is accepted as must.
+    let head_book = committed(root).and_then(Result::ok);
+    if let Some(head) = &head_book {
+        let raised = raised_counts(head, &current);
+        if !raised.is_empty() {
+            let mut response = ask(
+                request_id,
+                format!(
+                    "A tolerated count only falls, and this edit raises {}; lower it back, or fix the new breaks.",
+                    raised.join(", ")
+                ),
+            );
+            response.permitted_actions =
+                vec!["wh change --kind rule --record-id <id> --tolerate <count>".into()];
+            return response;
+        }
+    }
+    let at_zero = current
+        .rules
+        .iter()
+        .filter(|entry| {
+            entry.rule.strength == Strength::Tolerate && entry.rule.tolerated == Some(0)
+        })
+        .map(|entry| entry.id.clone())
+        .collect::<Vec<_>>();
+    if !at_zero.is_empty() && !request.preview {
+        for entry in &mut current.rules {
+            if at_zero.contains(&entry.id) {
+                let mut rule = entry.rule.clone();
+                rule.strength = Strength::Must;
+                rule.tolerated = None;
+                match RuleEntry::new(entry.id.clone(), rule) {
+                    Ok(rewritten) => *entry = rewritten,
+                    Err(error) => return invalid_change(request_id, &error),
+                }
+            }
+        }
+        current = match rulebook::write(root, &current) {
+            Ok(book) => book,
+            Err(error) => return invalid_change(request_id, &error),
+        };
+    }
     // Strict mode holds the chain at the moment the rulebook is committed.
     let coverage = current.coverage();
     if current.require_served && !coverage.is_complete() {
@@ -2075,6 +2419,24 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
 
 /// The untracked files that only rules being withdrawn run or mention: what
 /// an import wrote and withdrawing leaves in place.
+/// The tolerate rules whose count an edit raised, as `id (held -> new)`.
+fn raised_counts(head: &Rulebook, current: &Rulebook) -> Vec<String> {
+    current
+        .rules
+        .iter()
+        .filter_map(|entry| {
+            let now = entry.rule.tolerated?;
+            let held = head
+                .rules
+                .iter()
+                .find(|held| held.id == entry.id && held.rule.strength == Strength::Tolerate)?
+                .rule
+                .tolerated?;
+            (now > held).then(|| format!("{} ({held} -> {now})", entry.id.as_str()))
+        })
+        .collect()
+}
+
 fn untracked_after_withdraw(root: &Path, head: &Rulebook, current: &Rulebook) -> Vec<String> {
     let named = current
         .rules

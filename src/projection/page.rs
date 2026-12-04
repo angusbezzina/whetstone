@@ -210,11 +210,64 @@ pub struct MissionView {
     pub commands: Commands,
 }
 
+/// A campaign under the purpose: what serves it and, when measured, each
+/// rule's count as the rulebook holds it against the target.
+#[derive(Debug, Clone, Serialize)]
+pub struct CampaignView {
+    pub id: String,
+    pub statement: String,
+    pub why: String,
+    /// `active` or `retired`.
+    pub status: &'static str,
+    /// The principles and rules that serve it, by id.
+    pub principles: Vec<String>,
+    pub rules: Vec<String>,
+    pub measures: Vec<MeasureView>,
+    /// An active campaign nothing serves: a gap, never a verdict.
+    pub idle: bool,
+    pub lifecycle: &'static str,
+    /// `explain` and `edit`.
+    pub commands: Commands,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MeasureView {
+    pub rule: String,
+    pub target: u32,
+    /// The rule's count as the rulebook holds it (a tolerate rule's
+    /// tolerated count; 0 for must); none for a rule that holds no count.
+    pub count: Option<u32>,
+    pub met: Option<bool>,
+}
+
+/// A category and who is asked about it.
+#[derive(Debug, Clone, Serialize)]
+pub struct CategoryView {
+    pub id: String,
+    pub owner: Option<String>,
+    pub statement: Option<String>,
+    /// The principles in it, by id.
+    pub principles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct YieldView {
+    pub principle: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PrincipleView {
     pub id: String,
     pub statement: String,
     pub rationale: Option<String>,
+    /// Its category and that category's owner, when the rulebook names one.
+    pub category: Option<String>,
+    pub owner: Option<String>,
+    /// The campaign it serves.
+    pub campaign: Option<String>,
+    /// The principles it gives way to, with the reason.
+    pub yields_to: Vec<YieldView>,
     pub source: String,
     pub lifecycle: &'static str,
     /// The principle as `wh change` takes it, for editing in place.
@@ -235,6 +288,8 @@ pub struct PrincipleView {
 pub struct CoverageView {
     pub unserved: Vec<CoverageEntry>,
     pub unanchored: Vec<CoverageEntry>,
+    /// Active campaigns nothing serves.
+    pub idle_campaigns: Vec<CoverageEntry>,
     /// Whether `wh change --accept` refuses a rulebook with gaps.
     pub require_served: bool,
 }
@@ -297,6 +352,12 @@ pub struct RuleView {
     pub statement: String,
     pub rationale: String,
     pub strength: &'static str,
+    /// A tolerate rule's count of breaks, which only falls.
+    pub tolerated: Option<u32>,
+    /// `hard` (a mechanical enforcer) or `soft` (a rubric a host judges).
+    pub validation: &'static str,
+    /// The campaign the rule (or the principle it serves) serves.
+    pub campaign: Option<String>,
     pub check: Check,
     pub stages: Vec<Stage>,
     pub paths: Vec<String>,
@@ -389,7 +450,12 @@ pub struct PageView {
     pub header: PageHeader,
     pub pending: Option<Pending>,
     pub health: Health,
+    /// Where the work is headed.
+    pub purpose: Option<MissionView>,
+    /// The purpose under its old name, kept until a v2 envelope.
     pub mission: Option<MissionView>,
+    pub campaigns: Vec<CampaignView>,
+    pub categories: Vec<CategoryView>,
     pub principles: Vec<PrincipleView>,
     pub principle_coverage: CoverageView,
     pub groups: Vec<RuleGroup>,
@@ -438,6 +504,7 @@ pub fn check_label(enforcer: &Enforcer) -> &'static str {
         Enforcer::Formatter { .. } => "a formatter",
         Enforcer::Test { .. } => "a test",
         Enforcer::Validator { .. } => "a command",
+        Enforcer::Rubric { .. } => "a rubric a host judges",
     }
 }
 
@@ -450,21 +517,27 @@ fn sweep_label(class: SweepClass) -> &'static str {
 }
 
 fn stages(rule: &Rule) -> Vec<Stage> {
+    // A rubric runs at no stage: a host judges it. A tolerate rule counts
+    // the whole tree, which pre-commit leaves to pre-push and CI.
+    let runs = !rule.enforcer.is_rubric();
     vec![
         Stage {
             key: "commit",
             label: "commit",
-            runs: rule.enforcer.runs_staged() && rule.mode == RuleMode::Tree,
+            runs: runs
+                && rule.enforcer.runs_staged()
+                && rule.mode == RuleMode::Tree
+                && rule.strength != Strength::Tolerate,
         },
         Stage {
             key: "push",
             label: "push",
-            runs: true,
+            runs,
         },
         Stage {
             key: "ci",
             label: "CI",
-            runs: true,
+            runs,
         },
     ]
 }
@@ -652,7 +725,10 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
                     rule.as_str()
                 ),
                 (None, Some(principle)) => format!("wh explain {}", principle.as_str()),
-                (None, None) => "wh explain mission".into(),
+                (None, None) => coverage.idle_campaigns.first().map_or_else(
+                    || "wh explain purpose".into(),
+                    |id| format!("wh explain {}", id.as_str()),
+                ),
             };
             items.push(HealthItem {
                 kind: "principles",
@@ -669,11 +745,18 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
                             .iter()
                             .map(|id| format!("{}: serves no principle", id.as_str())),
                     )
+                    .chain(
+                        coverage
+                            .idle_campaigns
+                            .iter()
+                            .map(|id| format!("{}: nothing serves this campaign", id.as_str())),
+                    )
                     .collect(),
                 records: coverage
                     .unserved
                     .iter()
                     .chain(&coverage.unanchored)
+                    .chain(&coverage.idle_campaigns)
                     .map(|id| id.as_str().to_string())
                     .collect(),
             });
@@ -682,7 +765,7 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
         let unproven = book
             .rules
             .iter()
-            .filter(|entry| entry.rule.strength == Strength::Must)
+            .filter(|entry| entry.rule.strength.blocks())
             .filter_map(|entry| {
                 let proof = input.proofs.get(entry.id.as_str())?;
                 matches!(
@@ -783,9 +866,17 @@ fn coverage_view(book: Option<&Rulebook>) -> CoverageView {
             .map(|entry| entry.rule.statement.clone())
             .unwrap_or_default(),
     };
+    let campaign = |id: &crate::domain::RecordId| CoverageEntry {
+        id: id.as_str().into(),
+        statement: book
+            .campaign(id.as_str())
+            .map(|entry| entry.campaign.statement.clone())
+            .unwrap_or_default(),
+    };
     CoverageView {
         unserved: coverage.unserved.iter().map(principle).collect(),
         unanchored: coverage.unanchored.iter().map(rule).collect(),
+        idle_campaigns: coverage.idle_campaigns.iter().map(campaign).collect(),
         require_served: book.require_served,
     }
 }
@@ -867,24 +958,100 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
             .collect()
     };
     let mission = book
-        .filter(|book| !book.mission.statement.trim().is_empty())
+        .filter(|book| !book.purpose.statement.trim().is_empty())
         .map(|book| MissionView {
-            statement: book.mission.statement.clone(),
-            rationale: book.mission.rationale.clone(),
-            lifecycle: match input.head.map(|head| &head.mission) {
-                Some(then) if *then == book.mission => "accepted",
+            statement: book.purpose.statement.clone(),
+            rationale: book.purpose.rationale.clone(),
+            lifecycle: match input.head.map(|head| &head.purpose) {
+                Some(then) if *then == book.purpose => "accepted",
                 Some(then) if !then.statement.trim().is_empty() => "changed",
                 _ => "new",
             },
             edit: EditBase {
-                kind: "mission",
+                kind: "purpose",
                 record_id: None,
-                content: book.mission.statement.clone(),
-                rationale: book.mission.rationale.clone(),
+                content: book.purpose.statement.clone(),
+                rationale: book.purpose.rationale.clone(),
                 definition: Value::Null,
             },
-            commands: Commands::from([("explain", "wh explain mission".to_string())]),
+            commands: Commands::from([("explain", "wh explain purpose".to_string())]),
         });
+    let campaigns = book
+        .map(|book| {
+            book.campaigns
+                .iter()
+                .map(|entry| {
+                    let id = entry.id.as_str();
+                    let servers = book.serving_campaign(&entry.id);
+                    let principles = servers
+                        .principles
+                        .iter()
+                        .map(|principle| principle.id.as_str().to_string())
+                        .collect::<Vec<_>>();
+                    let rules = servers
+                        .rules
+                        .iter()
+                        .map(|rule| rule.id.as_str().to_string())
+                        .collect::<Vec<_>>();
+                    CampaignView {
+                        id: id.into(),
+                        statement: entry.campaign.statement.clone(),
+                        why: entry.campaign.why.clone(),
+                        status: entry.campaign.status.label(),
+                        measures: entry
+                            .campaign
+                            .measures
+                            .iter()
+                            .map(|measure| {
+                                let count = book
+                                    .rules
+                                    .iter()
+                                    .find(|rule| rule.id == measure.rule)
+                                    .and_then(|rule| Rulebook::held_count(&rule.rule));
+                                MeasureView {
+                                    rule: measure.rule.as_str().into(),
+                                    target: measure.target,
+                                    count,
+                                    met: count.map(|count| count <= measure.target),
+                                }
+                            })
+                            .collect(),
+                        idle: entry.campaign.status.is_active()
+                            && principles.is_empty()
+                            && rules.is_empty(),
+                        principles,
+                        rules,
+                        lifecycle: lifecycle(id),
+                        commands: Commands::from([
+                            ("explain", format!("wh explain {id}")),
+                            (
+                                "edit",
+                                format!("wh change --kind campaign --record-id {id} --content <target> --rationale <why>"),
+                            ),
+                        ]),
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let categories = book
+        .map(|book| {
+            book.categories
+                .iter()
+                .map(|category| CategoryView {
+                    id: category.id.clone(),
+                    owner: category.owner.clone(),
+                    statement: category.statement.clone(),
+                    principles: book
+                        .principles
+                        .iter()
+                        .filter(|entry| entry.principle.category.as_ref() == Some(&category.id))
+                        .map(|entry| entry.id.as_str().to_string())
+                        .collect(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let principles = book
         .map(|book| book.principles.as_slice())
         .unwrap_or_default()
@@ -893,6 +1060,24 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
             id: entry.id.as_str().into(),
             statement: entry.principle.statement.clone(),
             rationale: entry.principle.rationale.clone(),
+            category: entry.principle.category.clone(),
+            owner: book
+                .and_then(|book| book.category(entry.principle.category.as_deref()?))
+                .and_then(|category| category.owner.clone()),
+            campaign: entry
+                .principle
+                .campaign
+                .as_ref()
+                .map(|campaign| campaign.as_str().to_string()),
+            yields_to: entry
+                .principle
+                .yields_to
+                .iter()
+                .map(|yielded| YieldView {
+                    principle: yielded.principle.as_str().into(),
+                    reason: yielded.reason.clone(),
+                })
+                .collect(),
             source: match &entry.principle.source {
                 PrincipleSource::Pstack { version, .. } => format!("pstack {version}"),
                 PrincipleSource::Pack { pack, version, .. } => format!("{pack} {version}"),
@@ -959,6 +1144,15 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 statement: rule.statement.clone(),
                 rationale: rule.rationale.clone(),
                 strength: rule.strength.label(),
+                tolerated: rule.tolerated,
+                validation: if rule.enforcer.is_rubric() {
+                    "soft"
+                } else {
+                    "hard"
+                },
+                campaign: book
+                    .and_then(|book| book.campaign_for(rule))
+                    .map(|entry| entry.id.as_str().to_string()),
                 check: check(rule),
                 stages: stages(rule),
                 paths: rule.paths.clone(),
@@ -998,7 +1192,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
     rules.sort_by(|left, right| left.id.cmp(&right.id));
     let (blocks, reports): (Vec<_>, Vec<_>) = rules
         .into_iter()
-        .partition(|rule| rule.strength == Strength::Must.label());
+        .partition(|rule| rule.strength != Strength::Should.label());
     let counts = Counts {
         rules: blocks.len() + reports.len(),
         blocks: blocks.len(),
@@ -1010,13 +1204,13 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
         RuleGroup {
             strength: "must",
             label: "Hard rules",
-            hint: "Must hold. A violation fails the commit, the push or the CI check.",
+            hint: "Must hold. A violation fails the commit, the push or the CI check; a tolerate rule fails only when the breaks rise above the count it holds.",
             rules: blocks,
         },
         RuleGroup {
             strength: "should",
             label: "Soft rules",
-            hint: "Should hold. A violation is reported as a finding and never blocks.",
+            hint: "Should hold. A violation is reported as a finding and never blocks; a rubric rule is judged by the host.",
             rules: reports,
         },
     ];
@@ -1062,7 +1256,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
             .collect();
     let committed = input
         .head
-        .is_some_and(|head| !head.mission.statement.trim().is_empty() && !head.rules.is_empty());
+        .is_some_and(|head| !head.purpose.statement.trim().is_empty() && !head.rules.is_empty());
     let step_state = |done: bool, drafted: bool| match (done, drafted) {
         (true, _) => "done",
         (false, true) => "drafted",
@@ -1077,7 +1271,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 state: step_state(
                     input
                         .head
-                        .is_some_and(|head| !head.mission.statement.trim().is_empty()),
+                        .is_some_and(|head| !head.purpose.statement.trim().is_empty()),
                     mission.is_some(),
                 ),
                 command: None,
@@ -1132,7 +1326,10 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
         },
         pending,
         health: health(&input, book),
+        purpose: mission.clone(),
         mission,
+        campaigns,
+        categories,
         principles,
         principle_coverage: coverage_view(book),
         groups,

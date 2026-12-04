@@ -2,12 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/angusbezzina/whetstone/references/findings-v1.schema.json",
   "title": "Whetstone sweep findings (findings.json)",
-  "description": "What `wh check --sweep` prints: one finding per flag of every rule below must, or one per batch for a rule with `batch`; a change-mode rule files none (the `--format json` envelope counts its flags in `data.counts`). The same repository state gives byte-identical findings. Runners (Messo inside Virgil, the reusable GitHub Action elsewhere) act on each by class and stay idempotent by fingerprint.",
+  "description": "What `wh check --sweep` prints: one finding per flag of every should rule, or one per batch for a rule with `batch`; a tolerate rule with breaks gives one finding for the whole tree, holding its count; a change-mode rule files none (the `--format json` envelope counts its flags in `data.counts`). The same repository state gives byte-identical findings. Runners (Messo inside Virgil, the reusable GitHub Action elsewhere) act on each by class and stay idempotent by fingerprint.",
   "type": "array",
   "items": {
     "type": "object",
     "additionalProperties": false,
-    "required": ["fingerprint", "subjectDigest", "class", "priority", "title", "responsibility"],
+    "required": [
+      "fingerprint",
+      "subjectDigest",
+      "class",
+      "priority",
+      "title",
+      "responsibility"
+    ],
     "properties": {
       "fingerprint": {
         "type": "string",
@@ -20,14 +27,57 @@
         "description": "Changes exactly when the flagged content does."
       },
       "class": {
-        "enum": ["draft_pr", "confirm_first", "discuss"],
+        "enum": [
+          "draft_pr",
+          "confirm_first",
+          "discuss"
+        ],
         "description": "How far a runner may go: open a draft pull request, ask a person first, or open a discussion."
       },
-      "priority": { "type": "integer", "minimum": 0, "maximum": 4, "description": "0 is most urgent." },
-      "title": { "type": "string", "description": "The rule's statement and where it flagged." },
-      "responsibility": { "type": "string", "description": "The rule id that raised the finding." },
-      "principle": { "type": "string", "description": "The id of the principle the rule serves, when its source names one in the rulebook; `wh explain` gives the statement. A runner quotes it so the why travels with the finding." },
-      "unsure": { "type": "string", "description": "Present only where the rule doubts its own flag; a runner parks such a finding until a person raises it." },
+      "priority": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4,
+        "description": "0 is most urgent."
+      },
+      "title": {
+        "type": "string",
+        "description": "The rule's statement and where it flagged."
+      },
+      "responsibility": {
+        "type": "string",
+        "description": "The rule id that raised the finding."
+      },
+      "principle": {
+        "type": "string",
+        "description": "The id of the principle the rule serves, when its source names one in the rulebook; `wh explain` gives the statement. A runner quotes it so the why travels with the finding."
+      },
+      "unsure": {
+        "type": "string",
+        "description": "Present only where the rule doubts its own flag; a runner parks such a finding until a person raises it."
+      },
+      "campaign": {
+        "type": "string",
+        "description": "The campaign the rule serves (its own, else its principle's), when it serves one."
+      },
+      "category": {
+        "type": "string",
+        "description": "The category of the principle the rule serves, when it has one."
+      },
+      "owner": {
+        "type": "string",
+        "description": "Who is asked about the category: an opaque handle a host reads to route the finding."
+      },
+      "count": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "On a tolerate rule's one finding: the breaks over the whole tree. Its fingerprint is the rule, the repository and `tolerated`, and `sites` lists every break."
+      },
+      "tolerated": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "On a tolerate rule's one finding: the count the rule holds. The check fails when `count` rises above it."
+      },
       "sites": {
         "type": "array",
         "minItems": 1,
@@ -35,11 +85,25 @@
         "items": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["path", "text"],
+          "required": [
+            "path",
+            "text"
+          ],
           "properties": {
-            "path": { "type": "string", "description": "The repository path flagged." },
-            "line": { "type": "integer", "minimum": 1, "description": "The flagged line; absent when the flag is about the whole file." },
-            "text": { "type": "string", "maxLength": 240, "description": "The flagged line, trimmed, or the tool's message for a flag on the whole file." }
+            "path": {
+              "type": "string",
+              "description": "The repository path flagged."
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The flagged line; absent when the flag is about the whole file."
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 240,
+              "description": "The flagged line, trimmed, or the tool's message for a flag on the whole file."
+            }
           }
         }
       },

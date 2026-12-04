@@ -18,9 +18,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
-    Batch, ContentDigest, DomainError, Enforcer, Mission, Principle, PrincipleSource, RecordId,
-    Rule, RuleExample, RuleMode, RuleSource, RuleSourceKind, Strength, SweepClass, SweepUnsure,
-    RULE_SCHEMA_V2,
+    Batch, Campaign, CampaignStatus, Category, ContentDigest, DomainError, Enforcer, Measure,
+    Principle, PrincipleSource, Purpose, RecordId, Rule, RuleExample, RuleMode, RuleSource,
+    RuleSourceKind, Strength, SweepClass, SweepUnsure, YieldsTo, RULE_SCHEMA_V2,
 };
 
 pub const RULEBOOK_SCHEMA: &str = "whetstone.rulebook.v1";
@@ -30,7 +30,11 @@ pub const RULEBOOK_PATH: &str = "whetstone/rulebook.json";
 /// The rulebook as read, with each rule's digest and the file's revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rulebook {
-    pub mission: Mission,
+    pub purpose: Purpose,
+    /// Fixed, tangible targets under the purpose.
+    pub campaigns: Vec<CampaignEntry>,
+    /// The tags principles share, each with who is asked about it.
+    pub categories: Vec<Category>,
     pub principles: Vec<PrincipleEntry>,
     pub rules: Vec<RuleEntry>,
     /// Rules and principles taken out of the rulebook, with the reason.
@@ -47,9 +51,13 @@ pub struct Rulebook {
 pub struct Coverage {
     pub unserved: Vec<RecordId>,
     pub unanchored: Vec<RecordId>,
+    /// Active campaigns no principle and no rule serves.
+    pub idle_campaigns: Vec<RecordId>,
 }
 
 impl Coverage {
+    /// Whether the chain from principle to rule holds (what strict mode
+    /// asks for); an idle campaign is reported beside it.
     pub fn is_complete(&self) -> bool {
         self.unserved.is_empty() && self.unanchored.is_empty()
     }
@@ -74,6 +82,13 @@ impl Coverage {
                     "rules serve no principle",
                 )
             }),
+            (!self.idle_campaigns.is_empty()).then(|| {
+                count(
+                    self.idle_campaigns.len(),
+                    "campaign has nothing serving it",
+                    "campaigns have nothing serving them",
+                )
+            }),
         ];
         let parts = parts.into_iter().flatten().collect::<Vec<_>>();
         (!parts.is_empty()).then(|| parts.join("; "))
@@ -84,6 +99,20 @@ impl Coverage {
 pub struct PrincipleEntry {
     pub id: RecordId,
     pub principle: Principle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CampaignEntry {
+    pub id: RecordId,
+    pub campaign: Campaign,
+}
+
+/// What serves a campaign: the principles and the rules that name it, and
+/// the rules serving those principles.
+#[derive(Debug, Clone, Default)]
+pub struct CampaignServers<'a> {
+    pub principles: Vec<&'a PrincipleEntry>,
+    pub rules: Vec<&'a RuleEntry>,
 }
 
 impl Rulebook {
@@ -126,6 +155,73 @@ impl Rulebook {
                 .filter(|entry| self.principle_for(&entry.rule).is_none())
                 .map(|entry| entry.id.clone())
                 .collect(),
+            idle_campaigns: self
+                .campaigns
+                .iter()
+                .filter(|entry| entry.campaign.status.is_active())
+                .filter(|entry| {
+                    let servers = self.serving_campaign(&entry.id);
+                    servers.principles.is_empty() && servers.rules.is_empty()
+                })
+                .map(|entry| entry.id.clone())
+                .collect(),
+        }
+    }
+
+    pub fn campaign(&self, id: &str) -> Option<&CampaignEntry> {
+        self.campaigns.iter().find(|entry| entry.id.as_str() == id)
+    }
+
+    pub fn category(&self, id: &str) -> Option<&Category> {
+        self.categories.iter().find(|category| category.id == id)
+    }
+
+    /// The campaign a rule serves: the one it names, or else its
+    /// principle's.
+    pub fn campaign_for(&self, rule: &Rule) -> Option<&CampaignEntry> {
+        match &rule.campaign {
+            Some(id) => self.campaign(id.as_str()),
+            None => self
+                .principle_for(rule)
+                .and_then(|principle| principle.principle.campaign.as_ref())
+                .and_then(|id| self.campaign(id.as_str())),
+        }
+    }
+
+    /// The category of the principle a rule serves.
+    pub fn category_for(&self, rule: &Rule) -> Option<&Category> {
+        self.principle_for(rule)
+            .and_then(|principle| principle.principle.category.as_deref())
+            .and_then(|id| self.category(id))
+    }
+
+    /// The principles and rules that serve a campaign, in file order.
+    pub fn serving_campaign(&self, campaign: &RecordId) -> CampaignServers<'_> {
+        CampaignServers {
+            principles: self
+                .principles
+                .iter()
+                .filter(|entry| entry.principle.campaign.as_ref() == Some(campaign))
+                .collect(),
+            rules: self
+                .rules
+                .iter()
+                .filter(|entry| {
+                    self.campaign_for(&entry.rule)
+                        .is_some_and(|served| &served.id == campaign)
+                })
+                .collect(),
+        }
+    }
+
+    /// A rule's count of breaks as the rulebook holds it: a tolerate
+    /// rule's tolerated count, zero for a must rule (any break fails), and
+    /// none for a rule whose breaks are not held to a number.
+    pub fn held_count(rule: &Rule) -> Option<u32> {
+        match rule.strength {
+            Strength::Tolerate => rule.tolerated,
+            Strength::Must => Some(0),
+            Strength::Should => None,
         }
     }
 
@@ -213,7 +309,13 @@ impl std::error::Error for RulebookError {}
 #[serde(deny_unknown_fields)]
 struct RulebookFile {
     schema: String,
-    mission: MissionFile,
+    /// Written as `purpose`; a file that still says `mission` reads the same.
+    #[serde(alias = "mission")]
+    purpose: MissionFile,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    campaigns: Vec<CampaignFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    categories: Vec<Category>,
     principles: Vec<PrincipleFile>,
     rules: Vec<RuleFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -232,12 +334,42 @@ struct MissionFile {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CampaignFile {
+    id: RecordId,
+    statement: String,
+    why: String,
+    #[serde(default, skip_serializing_if = "CampaignStatus::is_active")]
+    status: CampaignStatus,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    measures: Vec<Measure>,
+}
+
+impl CampaignFile {
+    fn from_entry(entry: &CampaignEntry) -> Self {
+        Self {
+            id: entry.id.clone(),
+            statement: entry.campaign.statement.clone(),
+            why: entry.campaign.why.clone(),
+            status: entry.campaign.status,
+            measures: entry.campaign.measures.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PrincipleFile {
     id: RecordId,
     statement: String,
     source: PrincipleOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rationale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    campaign: Option<RecordId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    yields_to: Vec<YieldsTo>,
 }
 
 /// A principle's source in the file: a pstack principle from the pack
@@ -266,10 +398,14 @@ struct RuleFile {
     statement: String,
     rationale: String,
     strength: Strength,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tolerated: Option<u32>,
     enforcer: Enforcer,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     examples: Vec<RuleExample>,
     source: RuleSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    campaign: Option<RecordId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,9 +429,11 @@ impl RuleFile {
             statement: self.statement,
             rationale: self.rationale,
             strength: self.strength,
+            tolerated: self.tolerated,
             enforcer: self.enforcer,
             examples: self.examples,
             source: self.source,
+            campaign: self.campaign,
             paths: self.paths,
             exclude: self.exclude,
             mode: self.mode,
@@ -312,9 +450,11 @@ impl RuleFile {
             statement: rule.statement.clone(),
             rationale: rule.rationale.clone(),
             strength: rule.strength,
+            tolerated: rule.tolerated,
             enforcer: rule.enforcer.clone(),
             examples: rule.examples.clone(),
             source: rule.source.clone(),
+            campaign: rule.campaign.clone(),
             paths: rule.paths.clone(),
             exclude: rule.exclude.clone(),
             mode: rule.mode,
@@ -345,6 +485,9 @@ impl PrincipleFile {
             statement: entry.principle.statement.clone(),
             source,
             rationale: entry.principle.rationale.clone(),
+            category: entry.principle.category.clone(),
+            campaign: entry.principle.campaign.clone(),
+            yields_to: entry.principle.yields_to.clone(),
         }
     }
 }
@@ -366,6 +509,11 @@ pub fn rule_value(entry: &RuleEntry) -> Value {
 /// A principle as the file holds it.
 pub fn principle_value(entry: &PrincipleEntry) -> Value {
     serde_json::to_value(PrincipleFile::from_entry(entry)).expect("a principle always encodes")
+}
+
+/// A campaign as the file holds it.
+pub fn campaign_value(entry: &CampaignEntry) -> Value {
+    serde_json::to_value(CampaignFile::from_entry(entry)).expect("a campaign always encodes")
 }
 
 /// Read the project's rulebook and the commit that last touched it.
@@ -392,22 +540,22 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
     let invalid = |field: String, error: DomainError| {
         RulebookError::Invalid(format!("{field}: {}", domain_message(&error)))
     };
-    let mission = Mission {
-        statement: file.mission.statement,
-        rationale: file.mission.rationale,
+    let purpose = Purpose {
+        statement: file.purpose.statement,
+        rationale: file.purpose.rationale,
     };
-    if mission.statement.trim().is_empty() {
+    if purpose.statement.trim().is_empty() {
         return Err(RulebookError::Invalid(
-            "mission.statement: required text is empty".into(),
+            "purpose.statement: required text is empty".into(),
         ));
     }
-    if mission
+    if purpose
         .rationale
         .as_ref()
         .is_some_and(|rationale| rationale.trim().is_empty())
     {
         return Err(RulebookError::Invalid(
-            "mission.rationale: required text is empty".into(),
+            "purpose.rationale: required text is empty".into(),
         ));
     }
     let mut ids = BTreeSet::new();
@@ -421,6 +569,46 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
             )))
         }
     };
+    let mut campaigns = Vec::with_capacity(file.campaigns.len());
+    for (index, entry) in file.campaigns.into_iter().enumerate() {
+        let field = format!("campaigns[{index}]");
+        unique(format!("{field}.id"), &entry.id)?;
+        let campaign = Campaign {
+            statement: entry.statement,
+            why: entry.why,
+            status: entry.status,
+            measures: entry.measures,
+        };
+        campaign
+            .validate()
+            .map_err(|error| invalid(format!("{field} ({})", entry.id.as_str()), error))?;
+        campaigns.push(CampaignEntry {
+            id: entry.id,
+            campaign,
+        });
+    }
+    let campaign_named = |field: &str, id: &Option<RecordId>| match id {
+        Some(id) if !campaigns.iter().any(|entry| &entry.id == id) => {
+            Err(RulebookError::Invalid(format!(
+                "{field}.campaign: {} is not a campaign in the rulebook",
+                id.as_str()
+            )))
+        }
+        _ => Ok(()),
+    };
+    let mut categories = BTreeSet::new();
+    for (index, category) in file.categories.iter().enumerate() {
+        let field = format!("categories[{index}]");
+        category
+            .validate()
+            .map_err(|error| invalid(format!("{field} ({})", category.id), error))?;
+        if !categories.insert(category.id.clone()) {
+            return Err(RulebookError::Invalid(format!(
+                "{field}.id: {} appears more than once",
+                category.id
+            )));
+        }
+    }
     let pstack = crate::catalogue::pinned_pack();
     let mut principles = Vec::with_capacity(file.principles.len());
     for (index, entry) in file.principles.into_iter().enumerate() {
@@ -443,10 +631,21 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
             }
             PrincipleOrigin::Custom => PrincipleSource::Custom,
         };
+        if let Some(category) = &entry.category {
+            if !categories.contains(category) {
+                return Err(RulebookError::Invalid(format!(
+                    "{field}.category: {category} is not a category the rulebook lists"
+                )));
+            }
+        }
+        campaign_named(&field, &entry.campaign)?;
         let principle = Principle {
             statement: entry.statement,
             source,
             rationale: entry.rationale,
+            category: entry.category,
+            campaign: entry.campaign,
+            yields_to: entry.yields_to,
         };
         principle
             .validate()
@@ -460,12 +659,24 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
     for (index, entry) in file.rules.into_iter().enumerate() {
         let field = format!("rules[{index}]");
         unique(format!("{field}.id"), &entry.id)?;
+        campaign_named(&field, &entry.campaign)?;
         let digest = digest(&entry)?;
         let id = entry.id.clone();
         let rule = entry.into_rule();
         rule.validate()
             .map_err(|error| invalid(format!("{field} ({})", id.as_str()), error))?;
         rules.push(RuleEntry { id, rule, digest });
+    }
+    yields_hold(&principles)?;
+    for (index, campaign) in campaigns.iter().enumerate() {
+        for measure in &campaign.campaign.measures {
+            if !rules.iter().any(|rule: &RuleEntry| rule.id == measure.rule) {
+                return Err(RulebookError::Invalid(format!(
+                    "campaigns[{index}].measures: {} is not a rule in the rulebook",
+                    measure.rule.as_str()
+                )));
+            }
+        }
     }
     for (index, entry) in file.retired.iter().enumerate() {
         let field = format!("retired[{index}]");
@@ -477,13 +688,64 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
         }
     }
     Ok(Rulebook {
-        mission,
+        purpose,
+        campaigns,
+        categories: file.categories,
         principles,
         rules,
         retired: file.retired,
         require_served: file.require_served,
         revision,
     })
+}
+
+/// Every principle a principle yields to is held and is not itself, and
+/// no chain of yields comes back to where it started: a cycle is refused
+/// with the two ids that close it.
+fn yields_hold(principles: &[PrincipleEntry]) -> Result<(), RulebookError> {
+    let held = |id: &RecordId| principles.iter().find(|entry| &entry.id == id);
+    for (index, entry) in principles.iter().enumerate() {
+        for yielded in &entry.principle.yields_to {
+            if yielded.principle == entry.id {
+                return Err(RulebookError::Invalid(format!(
+                    "principles[{index}].yields_to: {} yields to itself",
+                    entry.id.as_str()
+                )));
+            }
+            if held(&yielded.principle).is_none() {
+                return Err(RulebookError::Invalid(format!(
+                    "principles[{index}].yields_to: {} is not a principle in the rulebook",
+                    yielded.principle.as_str()
+                )));
+            }
+        }
+    }
+    // Depth-first from each principle: reaching it again closes a cycle,
+    // whose last step names the two ids.
+    for start in principles {
+        let mut stack = vec![(&start.id, start.principle.yields_to.iter())];
+        let mut seen = BTreeSet::new();
+        while let Some((from, next)) = stack.last_mut() {
+            let from = *from;
+            let Some(yielded) = next.next() else {
+                stack.pop();
+                continue;
+            };
+            if yielded.principle == start.id {
+                return Err(RulebookError::Invalid(format!(
+                    "principles: {} and {} yield to each other (a yields-to cycle); one of them has to give way",
+                    from.as_str(),
+                    yielded.principle.as_str()
+                )));
+            }
+            if seen.insert(yielded.principle.clone()) {
+                if let Some(entry) = held(&yielded.principle) {
+                    stack.push((&entry.id, entry.principle.yields_to.iter()));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The rulebook's text: principles, rules and retired entries sorted by id,
@@ -495,20 +757,28 @@ pub fn render(book: &Rulebook) -> Result<String, RulebookError> {
     Ok(text)
 }
 
-/// One entry as the file holds it: a principle or rule by id, or the
-/// mission under `mission`.
+/// One entry as the file holds it: a principle, rule or campaign by id, a
+/// category as `category:<id>`, or the purpose under `purpose` (or its old
+/// name, `mission`).
 pub fn entry(book: &Rulebook, id: &str) -> Option<Value> {
-    if id == "mission" {
-        return to_json(book).ok().map(|value| value["mission"].clone());
+    if id == "purpose" || id == "mission" {
+        return to_json(book).ok().map(|value| value["purpose"].clone());
     }
-    match book.rules.iter().find(|entry| entry.id.as_str() == id) {
-        Some(rule) => Some(rule_value(rule)),
-        None => book
-            .principles
-            .iter()
-            .find(|entry| entry.id.as_str() == id)
-            .map(principle_value),
+    if let Some(category) = id.strip_prefix("category:") {
+        return book
+            .category(category)
+            .map(|category| serde_json::to_value(category).expect("a category always encodes"));
     }
+    if let Some(rule) = book.rules.iter().find(|entry| entry.id.as_str() == id) {
+        return Some(rule_value(rule));
+    }
+    if let Some(campaign) = book.campaign(id) {
+        return Some(campaign_value(campaign));
+    }
+    book.principles
+        .iter()
+        .find(|entry| entry.id.as_str() == id)
+        .map(principle_value)
 }
 
 fn to_json(book: &Rulebook) -> Result<Value, RulebookError> {
@@ -526,12 +796,22 @@ fn to_json(book: &Rulebook) -> Result<Value, RulebookError> {
     rules.sort_by(|left, right| left.id.cmp(&right.id));
     let mut retired = book.retired.clone();
     retired.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut campaigns = book
+        .campaigns
+        .iter()
+        .map(CampaignFile::from_entry)
+        .collect::<Vec<_>>();
+    campaigns.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut categories = book.categories.clone();
+    categories.sort_by(|left, right| left.id.cmp(&right.id));
     serde_json::to_value(RulebookFile {
         schema: RULEBOOK_SCHEMA.into(),
-        mission: MissionFile {
-            statement: book.mission.statement.clone(),
-            rationale: book.mission.rationale.clone(),
+        purpose: MissionFile {
+            statement: book.purpose.statement.clone(),
+            rationale: book.purpose.rationale.clone(),
         },
+        campaigns,
+        categories,
         principles,
         rules,
         retired,
@@ -745,7 +1025,7 @@ mod tests {
     #[test]
     fn a_rulebook_reads_into_the_domain_types() {
         let book = read(&rulebook()).expect("valid");
-        assert_eq!(book.mission.statement, "Ship code people can trust.");
+        assert_eq!(book.purpose.statement, "Ship code people can trust.");
         assert_eq!(book.principles[0].id.as_str(), "principle.prove-it-works");
         let rule = &book.rules[0];
         assert_eq!(rule.id.as_str(), "rule.no-dbg");
@@ -984,14 +1264,14 @@ mod tests {
         assert!(error(&value).contains("repository-relative"));
         let mut value = rulebook();
         value["mission"]["statement"] = json!(" ");
-        assert_eq!(error(&value), "mission.statement: required text is empty");
+        assert_eq!(error(&value), "purpose.statement: required text is empty");
         let mut value = rulebook();
         value["mission"]["rationale"] = json!(" ");
-        assert_eq!(error(&value), "mission.rationale: required text is empty");
+        assert_eq!(error(&value), "purpose.rationale: required text is empty");
         value["mission"]["rationale"] = json!("Trust is the product.");
         let book = read(&value).expect("a mission may carry its reason");
         assert_eq!(
-            book.mission.rationale.as_deref(),
+            book.purpose.rationale.as_deref(),
             Some("Trust is the product.")
         );
         assert_eq!(
@@ -1002,8 +1282,11 @@ mod tests {
 
     #[test]
     fn the_writer_keeps_the_hand_written_layout_byte_for_byte() {
-        let text = include_str!("../whetstone/rulebook.json");
-        let book = parse(text, Revision::Uncommitted).expect("Whetstone's rulebook");
+        // Whetstone's own rulebook still says `mission`; the writer says
+        // `purpose`, and changes nothing else.
+        let file = include_str!("../whetstone/rulebook.json");
+        let text = file.replacen("\"mission\": {", "\"purpose\": {", 1);
+        let book = parse(file, Revision::Uncommitted).expect("Whetstone's rulebook");
         assert_eq!(render(&book).expect("render"), text);
         let mut shuffled = book.clone();
         shuffled.rules.reverse();

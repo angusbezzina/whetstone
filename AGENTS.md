@@ -32,8 +32,10 @@ and what must not move.
   ([schema](references/rulebook.schema.json)). The reader is strict and the
   writer keeps entries sorted by id. A revision is the commit that last
   touched the file. A rule's digest is the sha256 of its canonical JSON.
-- **Rules.** `src/domain/rule.rs` defines the two strengths and the five
-  enforcers. `Rulebook::coverage()` in `src/rulebook.rs` is the one
+- **Rules.** `src/domain/rule.rs` defines the three strengths (must,
+  should, tolerate) and the six enforcers (five mechanical, and the rubric
+  a host judges). `src/domain/mod.rs` defines the purpose, campaigns,
+  categories and principles. `Rulebook::coverage()` in `src/rulebook.rs` is the one
   computation of the chain from principle to rule; `wh check`, `wh dash`,
   `wh explain` and `wh change` all read it. Every rule `wh change` writes is probed first (`src/probe.rs`),
   including those from onboarding, prose compilation and pack imports.
@@ -45,8 +47,9 @@ and what must not move.
 - **Findings.** `src/service/check/findings.rs` writes `findings.json`
   ([schema](references/findings-v1.schema.json)): `fingerprint`,
   `subjectDigest`, `class`, `priority`, `title`, `responsibility`, and when
-  present `principle`, `unsure`, `sites` (a batched rule's finding) and
-  `fix`. The shape is a contract: add fields, never change one.
+  present `principle`, `unsure`, `campaign`, `category`, `owner`, `count`
+  and `tolerated` (a tolerate rule's one finding), `sites` (a batched or
+  tolerate rule's finding) and `fix`. The shape is a contract: add fields, never change one.
 - **The envelope.** `src/service/mod.rs` builds
   `whetstone.command-response.v1`
   ([schema](references/command-response-v1.schema.json)) for every command.

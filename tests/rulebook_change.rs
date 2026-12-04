@@ -160,7 +160,7 @@ fn change_accept_and_retire_round_trip_through_the_file() {
     assert!(
         refused["blocking_questions"][0]
             .as_str()
-            .is_some_and(|question| question.contains("Set the mission first")),
+            .is_some_and(|question| question.contains("Set the purpose first")),
         "{refused}"
     );
 
@@ -174,7 +174,7 @@ fn change_accept_and_retire_round_trip_through_the_file() {
     assert_eq!(mission["state"], "success", "{mission}");
     assert_eq!(mission["data"]["revision"], "uncommitted");
     assert_eq!(
-        repo.rulebook()["mission"]["statement"],
+        repo.rulebook()["purpose"]["statement"],
         "Ship code people can trust."
     );
 
@@ -236,12 +236,12 @@ fn change_accept_and_retire_round_trip_through_the_file() {
     assert_eq!(accepted["data"]["revision"], first_commit.as_str());
     assert_eq!(
         accepted["data"]["message"]["subject"],
-        "Change the rulebook: set the mission, add rule.no-dbg"
+        "Change the rulebook: set the purpose, add rule.no-dbg"
     );
     assert_eq!(
         accepted["data"]["changes"],
         json!([
-            "set the mission",
+            "set the purpose",
             format!("add rule.no-dbg ({first_digest})")
         ])
     );
@@ -307,7 +307,7 @@ fn change_accept_and_retire_round_trip_through_the_file() {
     assert_eq!(first[1], "rulebook");
     assert_eq!(
         first[2],
-        "Change the rulebook: set the mission, add rule.no-dbg"
+        "Change the rulebook: set the purpose, add rule.no-dbg"
     );
     assert_eq!(first[3], "The owner agreed the mission and the first rule.");
     assert_eq!(first[4], format!("git:{first_commit} {RULEBOOK}"));
@@ -473,7 +473,7 @@ fn the_file_holds_only_valid_rules_and_an_agent_never_widens_a_sweep() {
     assert!(
         broken["summary"]
             .as_str()
-            .is_some_and(|summary| summary.contains("missing field `mission`")),
+            .is_some_and(|summary| summary.contains("missing field `purpose`")),
         "{broken}"
     );
 }

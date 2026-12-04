@@ -24,7 +24,7 @@ fn whetstones_own_rulebook_holds_its_three_shared_must_rules() {
     let text = std::fs::read_to_string(root.join(RULEBOOK_PATH)).expect("rulebook");
     let book = rulebook::parse(&text, Revision::Uncommitted).expect("Whetstone's rulebook loads");
     assert_eq!(
-        book.mission.statement,
+        book.purpose.statement,
         "Give every repository a rulebook in a committed file: rules with a rationale, enforced mechanically at pre-commit, pre-push and CI, with findings any agent or host can act on."
     );
     // The repository holds the chain it enforces: every principle is served
@@ -98,12 +98,14 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         "id": "rule.full",
         "statement": "Every field is set.",
         "rationale": "The schema and the reader agree.",
-        "strength": "should",
+        "strength": "tolerate",
+        "tolerated": 3,
         "enforcer": {"kind": "test", "command": "cargo test"},
         "examples": [{"input": "x", "expected": "flag", "reason": "an example", "path": "src/x.rs"}],
         "source": {"kind": "principle", "reference": "principle.prove-it-works", "provenance": [
             {"system": "git", "locator": "README.md"}
         ]},
+        "campaign": "campaign.green",
         "paths": ["src/**"],
         "exclude": ["src/vendor/**"],
         "mode": "change",
@@ -116,23 +118,46 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         "id": "principle.prove-it-works",
         "statement": "Prove it works.",
         "source": {"kind": "pstack", "id": "prove-it-works", "version": "0.15.5"},
-        "rationale": "Evidence over claims."
+        "rationale": "Evidence over claims.",
+        "category": "quality",
+        "campaign": "campaign.green",
+        "yields_to": [{"principle": "principle.ship", "reason": "Shipping comes first."}]
+    });
+    let ship = json!({
+        "id": "principle.ship",
+        "statement": "Ship.",
+        "source": {"kind": "custom"}
     });
     let book = json!({
         "schema": RULEBOOK_SCHEMA,
-        "mission": {"statement": "Ship code people can trust.", "rationale": "Trust is the product."},
-        "principles": [full_principle],
+        "purpose": {"statement": "Ship code people can trust.", "rationale": "Trust is the product."},
+        "campaigns": [{"id": "campaign.green", "statement": "A green tree.", "why": "Red hides news.",
+            "status": "retired", "measures": [{"rule": "rule.full", "target": 0}]}],
+        "categories": [{"id": "quality", "owner": "@quality", "statement": "How the code holds up."}],
+        "principles": [full_principle, ship],
         "rules": [full_rule],
         "retired": [{"id": "rule.retired", "reason": "Superseded by rule.full."}],
         "require_served": true
     });
     rulebook::parse(&book.to_string(), Revision::Uncommitted).expect("every field parses");
-    assert_eq!(keys(&schema["properties"]), keys(&book));
+    // `mission` is the purpose's old name: the schema lists it, a file
+    // holds one or the other.
+    let mut properties = keys(&schema["properties"]);
+    properties.retain(|key| key != "mission");
+    assert_eq!(properties, keys(&book));
     assert_eq!(
-        keys(&schema["properties"]["mission"]["properties"]),
-        keys(&book["mission"])
+        keys(&schema["properties"]["purpose"]["properties"]),
+        keys(&book["purpose"])
     );
     let defs = &schema["$defs"];
+    assert_eq!(
+        keys(&defs["campaign"]["properties"]),
+        keys(&book["campaigns"][0])
+    );
+    assert_eq!(
+        keys(&defs["category"]["properties"]),
+        keys(&book["categories"][0])
+    );
     assert_eq!(keys(&defs["rule"]["properties"]), keys(&book["rules"][0]));
     assert_eq!(
         keys(&defs["principle"]["properties"]),
@@ -189,7 +214,10 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
                 .expect("kind")
         })
         .collect::<Vec<_>>();
-    assert_eq!(kinds, ["ast", "lint", "formatter", "test", "validator"]);
+    assert_eq!(
+        kinds,
+        ["ast", "lint", "formatter", "test", "validator", "rubric"]
+    );
 }
 
 fn git(root: &Path, args: &[&str]) -> String {

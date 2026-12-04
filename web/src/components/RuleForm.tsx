@@ -76,6 +76,8 @@ function enforcerFor(kind: Enforcer["kind"], from: Enforcer): Enforcer {
       return { kind, command: text };
     case "ast":
       return { kind, query: "", language: "rust" };
+    case "rubric":
+      return { kind, scope: "", criteria: [] };
   }
 }
 
@@ -255,6 +257,8 @@ export function RuleForm({
             <Textarea aria-label="Tree-sitter query" placeholder="((macro_invocation macro: (identifier) @name) @match (#eq? @name &quot;dbg&quot;))" value={enforcer.query} onChange={(e) => setEnforcer({ query: e.target.value })} className="font-mono text-[0.8125rem]" rows={3} required />
             <Input aria-label="Language" placeholder="rust" value={enforcer.language ?? ""} onChange={(e) => setEnforcer({ language: e.target.value })} className="w-40 font-mono text-[0.8125rem]" />
           </div>
+        ) : enforcer.kind === "rubric" ? (
+          <p className="text-ink-3">A rubric a host judges ({enforcer.criteria.length} criteria over {enforcer.scope}); edit it with wh change.</p>
         ) : (
           <Input aria-label="Command" placeholder={enforcer.kind === "test" ? "cargo test" : "sh whetstone/checks/my-check.sh"} value={enforcer.command} onChange={(e) => setEnforcer({ command: e.target.value })} className="font-mono text-[0.8125rem]" required />
         )}

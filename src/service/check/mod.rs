@@ -46,6 +46,47 @@ pub(crate) struct Selection {
     pub(crate) changed_paths: Vec<String>,
     /// Change-mode rules this check leaves to a check against a base.
     pub(crate) change_only: Vec<String>,
+    /// Rubric rules in scope: a host judges them; they never run here.
+    pub(crate) judgement: Vec<SelectedRule>,
+    /// Tolerate rules pre-commit leaves to pre-push and CI, which count
+    /// the whole tree.
+    pub(crate) tree_only: Vec<String>,
+    /// For a check of a change: the rules whose scope covers a changed
+    /// path, the ones `wh explain --for <paths>` names for the same paths.
+    pub(crate) in_scope: Vec<String>,
+}
+
+/// Whether a rule's scope covers `path`: its checker reads the file (a
+/// rubric, which no checker reads, by its paths alone).
+pub(crate) fn covers(rule: &Rule, path: &str) -> bool {
+    if rule.enforcer.is_rubric() {
+        rule.applies_to(path)
+    } else {
+        crate::coverage::reads(rule, path)
+    }
+}
+
+/// The rules whose scope covers any of `paths`, by id, each with the paths
+/// it covers. A check of a change and `wh explain --for` both read it, so
+/// the brief and the check never disagree.
+pub(crate) fn rules_covering<'a>(
+    rulebook: &'a Rulebook,
+    paths: &[String],
+) -> Vec<(&'a crate::rulebook::RuleEntry, Vec<String>)> {
+    let mut covering = rulebook
+        .rules
+        .iter()
+        .filter_map(|entry| {
+            let covered = paths
+                .iter()
+                .filter(|path| covers(&entry.rule, path))
+                .cloned()
+                .collect::<Vec<_>>();
+            (!covered.is_empty()).then_some((entry, covered))
+        })
+        .collect::<Vec<_>>();
+    covering.sort_by(|left, right| left.0.id.cmp(&right.0.id));
+    covering
 }
 
 fn invalid(summary: &str) -> ServiceResponse {
@@ -172,14 +213,18 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                 "Fixtures run inside a Git repository; this is not one.".into(),
             );
         };
-        if selection.rules.is_empty() {
+        // A rubric rule is listed too, so its proof says it is the host's.
+        let mut proving = selection.rules;
+        proving.extend(selection.judgement);
+        proving.sort_by(|left, right| left.id.cmp(&right.id));
+        if proving.is_empty() {
             return unknown_response(
                 "check",
                 request_id,
                 "No rule is selected, so no fixture ran, which is not a pass.".into(),
             );
         }
-        return proofs::fixtures_response(request_id, layout, &rulebook, &selection.rules);
+        return proofs::fixtures_response(request_id, layout, &rulebook, &proving);
     }
     let snapshot = match compute_check_snapshot(&project, &request.rules) {
         Ok(snapshot) => snapshot,
@@ -233,18 +278,51 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             GateMode::Changed => crate::gates::RunMode::Changed,
             GateMode::All => crate::gates::RunMode::All,
         };
+        // A tolerate rule counts the whole tree whatever the check looks
+        // at: its count is the tree's, held against the one it tolerates.
+        let tree = selection
+            .rules
+            .iter()
+            .any(|selected| selected.rule.strength == Strength::Tolerate)
+            .then(|| match request.gate_mode {
+                GateMode::All | GateMode::Sweep => None,
+                _ => Some(
+                    FileSet::repository(&project)
+                        .unwrap_or_default()
+                        .retain(|path| !crate::wire::is_generated(path)),
+                ),
+            })
+            .flatten();
         for selected in &selection.rules {
+            let tolerated = selected
+                .rule
+                .tolerated
+                .filter(|_| selected.rule.strength == Strength::Tolerate);
             let context = crate::gates::GateContext {
                 project_root: &project,
                 run_dir: &run_dir,
                 run_id: &run_id,
                 timeout,
-                files: &files,
-                changed: &content_changed,
-                mode,
+                files: match (&tree, tolerated) {
+                    (Some(tree), Some(_)) => tree,
+                    _ => &files,
+                },
+                changed: if tolerated.is_some() {
+                    &[]
+                } else {
+                    &content_changed
+                },
+                mode: match (tolerated, mode) {
+                    (Some(_), crate::gates::RunMode::Sweep) => mode,
+                    (Some(_), _) => crate::gates::RunMode::All,
+                    (None, _) => mode,
+                },
                 base: request.base.as_deref(),
             };
-            let outcome = crate::gates::run_gate(&context, &selected.id, &selected.rule);
+            let mut outcome = crate::gates::run_gate(&context, &selected.id, &selected.rule);
+            if let Some(tolerated) = tolerated {
+                outcome = outcome.tolerated(tolerated, request.gate_mode == GateMode::Sweep);
+            }
             results.push(gate_result(selected, &rulebook.revision, &outcome, &run_id));
             outcomes.push(outcome);
         }
@@ -257,6 +335,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
     if results.is_empty() {
         let mut response = nothing_ran(request_id, &request, &rulebook, &selection, &outcomes);
         attach_findings(&mut response, sweep_findings.as_ref());
+        attach_judgement(&mut response, &rulebook, &selection);
         return response;
     }
     let required = results.iter().any(|result| result.required);
@@ -285,7 +364,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
     }
     let flags = outcomes
         .iter()
-        .filter(|outcome| outcome.state == GateState::Fail && outcome.strength != Strength::Must)
+        .filter(|outcome| outcome.state == GateState::Fail && !outcome.strength.blocks())
         .map(|outcome| outcome.id.clone())
         .collect::<Vec<_>>();
     if !flags.is_empty() {
@@ -299,7 +378,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
     // is not a pass either, so it is named beside the flags.
     let no_verdict = outcomes
         .iter()
-        .filter(|outcome| outcome.state == GateState::Unknown && outcome.strength != Strength::Must)
+        .filter(|outcome| outcome.state == GateState::Unknown && !outcome.strength.blocks())
         .map(|outcome| outcome.id.clone())
         .collect::<Vec<_>>();
     if !no_verdict.is_empty() {
@@ -316,6 +395,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             selection.change_only.join(", ")
         ));
     }
+
     // The chain from principle to rule is a fact about the rulebook, not the
     // code: it is reported beside the result and never changes the state.
     // Pre-commit stays fast, and the sweep's findings keep their shape.
@@ -371,6 +451,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         response.data["coverage"] = coverage_json(coverage);
     }
     attach_findings(&mut response, sweep_findings.as_ref());
+    attach_judgement(&mut response, &rulebook, &selection);
     if let (Some(layout), true) = (layout.as_ref(), request.ci) {
         let started = std::time::Instant::now();
         let finder = proofs::line_finder(&project);
@@ -418,8 +499,61 @@ fn rulebook_json(rulebook: &Rulebook) -> Value {
     json!({ "path": RULEBOOK_PATH, "revision": rulebook.revision })
 }
 
-/// One gate run as a report result: a must rule is required, a should rule
-/// is not.
+/// The rubric rules in scope, handed to the host that judges them. They
+/// never pass and never block: the check's state is the same without them.
+fn attach_judgement(response: &mut ServiceResponse, rulebook: &Rulebook, selection: &Selection) {
+    if !selection.tree_only.is_empty() {
+        response.summary.push_str(&format!(
+            "\n{} tolerate rule(s) count the whole tree at pre-push and in CI: {}.",
+            selection.tree_only.len(),
+            selection.tree_only.join(", ")
+        ));
+    }
+    if selection.judgement.is_empty() {
+        return;
+    }
+    let ids = selection
+        .judgement
+        .iter()
+        .map(|selected| selected.id.as_str())
+        .collect::<Vec<_>>();
+    response.summary.push_str(&format!(
+        "\n{} rule(s) need judgement by the host, which never passes or blocks here: {} (data.judgement holds each rubric).",
+        ids.len(),
+        ids.join(", ")
+    ));
+    response.data["judgement"] = json!(selection
+        .judgement
+        .iter()
+        .map(|selected| judgement_json(rulebook, selected))
+        .collect::<Vec<_>>());
+}
+
+/// A rubric rule as the host judges it: the rule, its rubric and its chain.
+pub(crate) fn judgement_json(rulebook: &Rulebook, selected: &SelectedRule) -> Value {
+    let rule = &selected.rule;
+    let (scope, criteria) = match &rule.enforcer {
+        Enforcer::Rubric { scope, criteria } => (scope.as_str(), criteria.as_slice()),
+        _ => ("", &[][..]),
+    };
+    json!({
+        "id": selected.id.as_str(),
+        "statement": rule.statement,
+        "rationale": rule.rationale,
+        "strength": rule.strength.label(),
+        "state": "needs_judgement",
+        "scope": scope,
+        "criteria": criteria,
+        "answers": ["yes", "no", "unsure"],
+        "paths": rule.paths,
+        "exclude": rule.exclusions(),
+        "principle": rulebook.principle_for(rule).map(|entry| entry.id.as_str()),
+        "campaign": rulebook.campaign_for(rule).map(|entry| entry.id.as_str()),
+    })
+}
+
+/// One gate run as a report result: must and tolerate rules are required
+/// (tolerate above its count), a should rule is not.
 fn gate_result(
     selected: &SelectedRule,
     revision: &Revision,
@@ -429,7 +563,7 @@ fn gate_result(
     let id = selected.id.as_str();
     CheckResult {
         requirement_id: format!("gate:{id}"),
-        required: selected.rule.strength == Strength::Must,
+        required: selected.rule.strength.blocks(),
         state: match outcome.state {
             GateState::Pass => CheckState::Success,
             GateState::Fail => CheckState::Violated,
@@ -528,6 +662,7 @@ fn selection_json(request: &CheckRequest, selection: &Selection) -> Value {
         "mode": format!("{:?}", request.gate_mode).to_ascii_lowercase(),
         "rules": selection.rules.iter().map(|rule| rule.id.as_str()).collect::<Vec<_>>(),
         "change_only": selection.change_only,
+        "in_scope": selection.in_scope,
         "changed_paths": selection.changed_paths,
         "base": request.base,
     })
@@ -645,6 +780,7 @@ pub(crate) fn select_rules(
 ) -> Result<Selection, String> {
     let mut entries = rulebook.rules.iter().collect::<Vec<_>>();
     entries.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut repository = None::<Vec<String>>;
     let mut selection = Selection {
         rule_ids: entries
             .iter()
@@ -669,11 +805,25 @@ pub(crate) fn select_rules(
             selection
                 .changed_paths
                 .extend(staged.deleted.iter().cloned());
+            // A tolerate rule counts the whole tree, which pre-commit does
+            // not read; pre-push and CI count it.
             let content = entries
                 .iter()
-                .filter(|entry| entry.rule.enforcer.runs_staged())
+                .filter(|entry| {
+                    entry.rule.enforcer.runs_staged() && entry.rule.strength != Strength::Tolerate
+                })
                 .map(|entry| entry.id.as_str().to_string())
                 .collect::<BTreeSet<_>>();
+            selection.tree_only = entries
+                .iter()
+                .filter(|entry| {
+                    entry.rule.strength == Strength::Tolerate
+                        && wanted
+                            .as_ref()
+                            .map_or(true, |named| named.contains(entry.id.as_str()))
+                })
+                .map(|entry| entry.id.as_str().to_string())
+                .collect();
             wanted = Some(match wanted {
                 Some(named) => named.intersection(&content).cloned().collect(),
                 None => content,
@@ -688,11 +838,46 @@ pub(crate) fn select_rules(
         }
         GateMode::All | GateMode::Sweep => {}
     }
+    if matches!(request.gate_mode, GateMode::Staged | GateMode::Changed) {
+        selection.in_scope = rules_covering(rulebook, &selection.changed_paths)
+            .into_iter()
+            .map(|(entry, _)| entry.id.as_str().to_string())
+            .collect();
+    }
     for entry in entries {
         if wanted
             .as_ref()
             .is_some_and(|wanted| !wanted.contains(entry.id.as_str()))
         {
+            continue;
+        }
+        // A rubric rule runs nothing: it is handed to the host when the
+        // check covers a file in its scope.
+        if entry.rule.enforcer.is_rubric() {
+            if request.gate_mode == GateMode::Sweep && !request.fixtures {
+                continue;
+            }
+            let in_scope = match request.gate_mode {
+                GateMode::Staged | GateMode::Changed => selection
+                    .changed_paths
+                    .iter()
+                    .any(|path| covers(&entry.rule, path)),
+                GateMode::All | GateMode::Sweep => repository
+                    .get_or_insert_with(|| {
+                        FileSet::repository(project)
+                            .map(|files| files.paths().map(str::to_owned).collect())
+                            .unwrap_or_default()
+                    })
+                    .iter()
+                    .any(|path| entry.rule.applies_to(path)),
+            };
+            if in_scope || request.fixtures {
+                selection.judgement.push(SelectedRule {
+                    id: entry.id.clone(),
+                    digest: entry.digest.clone(),
+                    rule: entry.rule.clone(),
+                });
+            }
             continue;
         }
         if request.gate_mode == GateMode::Sweep && !findings::sweepable(&entry.rule) {

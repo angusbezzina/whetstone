@@ -167,9 +167,40 @@ pub struct InitRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
-    Mission,
+    /// The purpose (`mission` is its old name).
+    Purpose,
+    Campaign,
+    Category,
     Principle,
     Rule,
+}
+
+/// The links of the rulebook's hierarchy, given one by one (`wh change
+/// --campaign ... --category ... --owner ...`, or the page's form): what a
+/// rule or principle serves, a principle's category and what it yields to,
+/// a category's owner and a campaign's status and measures. An edit changes
+/// only the fields given; `none` clears a campaign or a category.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HierarchyFields {
+    /// The campaign a rule or principle serves, or `none`.
+    pub campaign: Option<String>,
+    /// A principle's category, or `none`.
+    pub category: Option<String>,
+    /// A category's owner (an opaque handle), or `none`.
+    pub owner: Option<String>,
+    /// The principles a principle yields to, replacing the ones it has.
+    pub yields_to: Option<Vec<crate::domain::YieldsTo>>,
+    /// A campaign's status.
+    pub status: Option<crate::domain::CampaignStatus>,
+    /// The rules a campaign is measured by, replacing the ones it has.
+    pub measures: Option<Vec<crate::domain::Measure>>,
+}
+
+impl HierarchyFields {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A rule's fields given one by one (`wh change --strength ... --ast ...`,
@@ -179,6 +210,9 @@ pub enum ChangeKind {
 #[serde(default, deny_unknown_fields)]
 pub struct RuleFields {
     pub strength: Option<Strength>,
+    /// A tolerate rule's count of breaks; it only falls, and at zero the
+    /// rule is written as must.
+    pub tolerated: Option<u32>,
     pub enforcer: Option<Enforcer>,
     pub paths: Option<Vec<String>>,
     /// The paths the rule never applies to; an empty list excludes nothing.
@@ -224,6 +258,9 @@ impl BatchField {
 pub enum ChangeDefinition {
     Rule {
         strength: Strength,
+        /// A tolerate rule's count of breaks.
+        #[serde(default)]
+        tolerated: Option<u32>,
         enforcer: Enforcer,
         #[serde(default)]
         examples: Vec<RuleExample>,
@@ -274,6 +311,9 @@ pub struct ChangeRequest {
     pub definition: Option<Box<ChangeDefinition>>,
     /// A rule's fields one by one; with `definition`, they must agree.
     pub rule: Option<Box<RuleFields>>,
+    /// The hierarchy's links: campaign, category, owner, yields-to, a
+    /// campaign's status and measures.
+    pub hierarchy: Option<Box<HierarchyFields>>,
     /// Seed a rule's examples from a reviewer's correction: a commit, a
     /// range (`a..b`) or a patch file; each hunk's before is a flag example
     /// and its after a pass example.
@@ -567,7 +607,8 @@ fn rulebook_map(project_dir: &std::path::Path) -> Option<ServiceResponse> {
         ),
     );
     response.permitted_actions = vec![
-        "wh explain <id> (or mission)".into(),
+        "wh explain --for <paths>".into(),
+        "wh explain <id> (or purpose)".into(),
         "wh change".into(),
         "wh check".into(),
         "wh check --fixtures".into(),

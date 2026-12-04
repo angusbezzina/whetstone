@@ -94,7 +94,7 @@ pub(crate) fn line_finder(project: &Path) -> impl Fn(&str) -> usize {
 pub(crate) fn state(gates: &[FixtureGate], require_evidence: bool) -> ServiceState {
     let must = gates
         .iter()
-        .filter(|gate| gate.strength == Strength::Must)
+        .filter(|gate| gate.strength.blocks())
         .filter(|gate| require_evidence || gate.proof != ProofState::NoEvidence)
         .collect::<Vec<_>>();
     if must.iter().any(|gate| gate.state == ServiceState::Violated) {
@@ -244,12 +244,12 @@ pub(crate) fn fold(response: &mut ServiceResponse, gates: Vec<FixtureGate>, seco
         gates.len()
     ));
     for gate in gates.iter().filter(|gate| !gate.proof.is_proven()) {
-        let effect = match (gate.strength, gate.state, gate.proof) {
-            (Strength::Must, _, ProofState::NoEvidence) => {
+        let effect = match (gate.strength.blocks(), gate.state, gate.proof) {
+            (true, _, ProofState::NoEvidence) => {
                 "is not proven (reported; it does not change the check)"
             }
-            (Strength::Must, ServiceState::Violated, _) => "fails the check",
-            (Strength::Must, _, _) => "is not green",
+            (true, ServiceState::Violated, _) => "fails the check",
+            (true, _, _) => "is not green",
             _ => "is reported and does not block",
         };
         response.summary.push_str(&format!(

@@ -1,0 +1,489 @@
+//! The rulebook's hierarchy end to end: a purpose (and `mission`, its old
+//! name), campaigns, categorised principles that yield to each other, rules
+//! of strength must, should or tolerate, rubric rules a host judges, and
+//! `wh explain --for <paths>`, the brief for files in hand.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::{json, Value};
+
+const RULEBOOK: &str = "whetstone/rulebook.json";
+const DBG_QUERY: &str =
+    r#"((macro_invocation macro: (identifier) @name) @match (#eq? @name "dbg"))"#;
+
+struct Repo {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+}
+
+impl Repo {
+    fn new(book: &Value, main: &str) -> Self {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().join("project");
+        let home = temp.path().join("home");
+        fs::create_dir_all(root.join("src")).expect("src");
+        fs::create_dir_all(root.join("whetstone")).expect("whetstone");
+        fs::create_dir_all(&home).expect("home");
+        let repo = Self {
+            _temp: temp,
+            root,
+            home,
+        };
+        repo.git(&["init", "--quiet"]);
+        repo.git(&["config", "user.name", "Test Owner"]);
+        repo.git(&["config", "user.email", "owner@example.invalid"]);
+        repo.git(&["config", "commit.gpgsign", "false"]);
+        repo.write_book(book);
+        repo.write_main(main);
+        fs::write(repo.root.join("README.md"), "# Project\n").expect("readme");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "--quiet", "-m", "Start"]);
+        repo
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&self.root)
+            .env("HOME", &self.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf-8")
+    }
+
+    fn write_book(&self, book: &Value) {
+        fs::write(
+            self.root.join(RULEBOOK),
+            serde_json::to_vec_pretty(book).expect("encode"),
+        )
+        .expect("rulebook");
+    }
+
+    fn write_main(&self, body: &str) {
+        fs::write(self.root.join("src/main.rs"), body).expect("source");
+    }
+
+    fn wh(&self, args: &[&str]) -> Value {
+        let mut args = args.to_vec();
+        args.insert(args.len().min(1), "--json");
+        let output = Command::new(env!("CARGO_BIN_EXE_whetstone"))
+            .args(&args)
+            .current_dir(&self.root)
+            .env("HOME", &self.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run whetstone");
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "expected JSON ({error})\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+    }
+
+    fn rulebook(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.root.join(RULEBOOK)).expect("read")).expect("JSON")
+    }
+}
+
+fn dbg_lines(count: usize) -> String {
+    let body = (1..=count)
+        .map(|index| format!("    dbg!({index});\n"))
+        .collect::<String>();
+    format!("fn main() {{\n{body}}}\n")
+}
+
+fn tolerate_rule(tolerated: u32) -> Value {
+    json!({
+        "id": "rule.no-dbg",
+        "statement": "No dbg! is left in the source.",
+        "rationale": "Debug output is unfinished work.",
+        "strength": "tolerate",
+        "tolerated": tolerated,
+        "enforcer": {"kind": "ast", "query": DBG_QUERY, "language": "rust"},
+        "examples": [
+            {"input": "fn f() { dbg!(1); }", "expected": "flag", "reason": "a dbg!", "path": "src/a.rs"},
+            {"input": "fn f() {}", "expected": "pass", "reason": "none", "path": "src/a.rs"}
+        ],
+        "source": {"kind": "principle", "reference": "principle.finish"},
+        "paths": ["src/**"]
+    })
+}
+
+fn criterion(question: &str) -> Value {
+    json!({"question": question, "examples": [
+        {"input": "yes case", "expected": "pass", "reason": "The answer is yes."},
+        {"input": "no case", "expected": "flag", "reason": "The answer is no."}
+    ]})
+}
+
+fn rubric_rule() -> Value {
+    json!({
+        "id": "rule.small-functions",
+        "statement": "A function reads in one screen.",
+        "rationale": "Readers hold one screen at a time.",
+        "strength": "should",
+        "enforcer": {"kind": "rubric", "scope": "the diff", "criteria": [
+            criterion("Is each new function under 40 lines?"),
+            criterion("Does each function do one thing?"),
+            criterion("Does each name say what the function does?")
+        ]},
+        "source": {"kind": "principle", "reference": "principle.finish"},
+        "paths": ["src/**"]
+    })
+}
+
+/// A rulebook holding `rules`; the campaign measures `rule.no-dbg` only
+/// when the rulebook holds it.
+fn book(rules: Vec<Value>) -> Value {
+    let measured = rules.iter().any(|rule| rule["id"] == "rule.no-dbg");
+    let mut book = json!({
+        "schema": "whetstone.rulebook.v1",
+        "purpose": {"statement": "Ship finished code."},
+        "campaigns": [
+            {"id": "campaign.no-debug", "statement": "No debug output in the tree.", "why": "It is noise.",
+             "measures": [{"rule": "rule.no-dbg", "target": 0}]},
+            {"id": "campaign.docs", "statement": "Every module documented.", "why": "Readers.", "status": "retired"}
+        ],
+        "categories": [{"id": "quality", "owner": "@team-quality"}],
+        "principles": [
+            {"id": "principle.finish", "statement": "Finish the work.", "source": {"kind": "custom"},
+             "category": "quality", "campaign": "campaign.no-debug",
+             "yields_to": [{"principle": "principle.ship", "reason": "A release outranks polish."}]},
+            {"id": "principle.ship", "statement": "Ship.", "source": {"kind": "custom"}}
+        ],
+        "rules": rules
+    });
+    if !measured {
+        book["campaigns"][0]
+            .as_object_mut()
+            .expect("campaign")
+            .remove("measures");
+    }
+    book
+}
+
+fn gate<'a>(response: &'a Value, id: &str) -> &'a Value {
+    response["data"]["gates"]
+        .as_array()
+        .expect("gates")
+        .iter()
+        .find(|gate| gate["id"] == id)
+        .unwrap_or_else(|| panic!("no gate {id} in {response}"))
+}
+
+#[test]
+fn a_tolerate_rule_fails_only_when_its_count_rises() {
+    let repo = Repo::new(&book(vec![tolerate_rule(2)]), &dbg_lines(2));
+
+    let unchanged = repo.wh(&["check"]);
+    assert_eq!(unchanged["state"], "success", "{unchanged}");
+    assert_eq!(gate(&unchanged, "rule.no-dbg")["state"], "pass");
+
+    repo.write_main(&dbg_lines(3));
+    let risen = repo.wh(&["check"]);
+    assert_eq!(risen["state"], "violated", "{risen}");
+    let failed = gate(&risen, "rule.no-dbg");
+    assert_eq!(failed["state"], "fail");
+    assert_eq!(failed["count"], 3);
+    assert_eq!(failed["tolerated"], 2);
+
+    repo.write_main(&dbg_lines(1));
+    let fallen = repo.wh(&["check"]);
+    assert_eq!(fallen["state"], "success", "{fallen}");
+    assert!(
+        fallen["summary"]
+            .as_str()
+            .is_some_and(|summary| summary.contains("--tolerate 1")),
+        "a fall suggests the lower count: {fallen}"
+    );
+}
+
+#[test]
+fn pre_commit_leaves_a_tolerate_rule_to_pre_push_and_ci() {
+    let repo = Repo::new(&book(vec![tolerate_rule(2)]), &dbg_lines(2));
+    repo.write_main(&dbg_lines(5));
+    repo.git(&["add", "-A"]);
+    let staged = repo.wh(&["check", "--staged"]);
+    assert_eq!(staged["state"], "success", "{staged}");
+    assert!(
+        staged["summary"]
+            .as_str()
+            .is_some_and(|summary| summary.contains("rule.no-dbg")),
+        "the summary names the rule it leaves: {staged}"
+    );
+    assert_eq!(repo.wh(&["check"])["state"], "violated");
+}
+
+#[test]
+fn a_tolerate_rule_sweeps_to_one_finding_that_carries_the_hierarchy() {
+    let repo = Repo::new(&book(vec![tolerate_rule(3)]), &dbg_lines(2));
+    let sweep = repo.wh(&["check", "--sweep"]);
+    let findings: Value =
+        serde_json::from_str(sweep["data"]["findings_json"].as_str().expect("findings"))
+            .expect("array");
+    let findings = findings.as_array().expect("array");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let finding = &findings[0];
+    assert_eq!(finding["responsibility"], "rule.no-dbg");
+    assert_eq!(finding["count"], 2);
+    assert_eq!(finding["tolerated"], 3);
+    assert_eq!(finding["campaign"], "campaign.no-debug");
+    assert_eq!(finding["category"], "quality");
+    assert_eq!(finding["owner"], "@team-quality");
+    assert_eq!(finding["sites"].as_array().expect("sites").len(), 2);
+
+    let explained = repo.wh(&[
+        "explain",
+        finding["fingerprint"].as_str().expect("fingerprint"),
+    ]);
+    assert_eq!(explained["state"], "success", "{explained}");
+}
+
+#[test]
+fn a_tolerate_rule_is_proven_by_its_examples() {
+    let repo = Repo::new(&book(vec![tolerate_rule(2)]), &dbg_lines(2));
+    let fixtures = repo.wh(&["check", "--fixtures"]);
+    assert_eq!(fixtures["state"], "success", "{fixtures}");
+    assert_eq!(gate(&fixtures, "rule.no-dbg")["proof"], "proven");
+}
+
+#[test]
+fn a_tolerated_count_only_falls_and_at_zero_the_rule_is_must() {
+    let repo = Repo::new(&book(vec![tolerate_rule(2)]), &dbg_lines(0));
+    let raised = repo.wh(&[
+        "change",
+        "--kind",
+        "rule",
+        "--record-id",
+        "rule.no-dbg",
+        "--tolerate",
+        "5",
+    ]);
+    assert_ne!(raised["state"], "success", "{raised}");
+    assert_eq!(
+        repo.rulebook()["rules"][0]["tolerated"],
+        2,
+        "nothing written"
+    );
+
+    let lowered = repo.wh(&[
+        "change",
+        "--kind",
+        "rule",
+        "--record-id",
+        "rule.no-dbg",
+        "--tolerate",
+        "0",
+    ]);
+    assert_eq!(lowered["state"], "success", "{lowered}");
+    let rule = &repo.rulebook()["rules"][0];
+    assert_eq!(rule["strength"], "must", "{rule}");
+    assert!(rule.get("tolerated").is_none(), "{rule}");
+}
+
+#[test]
+fn a_rubric_is_handed_to_the_host_and_never_changes_the_verdict() {
+    // The verdict is the one the rulebook gives without the rubric.
+    let repo = Repo::new(&book(vec![tolerate_rule(1)]), &dbg_lines(2));
+    let without = repo.wh(&["check"]);
+    assert_eq!(without["state"], "violated", "{without}");
+    repo.write_book(&book(vec![tolerate_rule(1), rubric_rule()]));
+    assert_eq!(repo.wh(&["check"])["state"], "violated");
+    repo.write_main(&dbg_lines(0));
+    let check = repo.wh(&["check"]);
+    assert_eq!(check["state"], "success", "{check}");
+    let judgement = check["data"]["judgement"].as_array().expect("judgement");
+    assert_eq!(judgement.len(), 1);
+    assert_eq!(judgement[0]["id"], "rule.small-functions");
+    assert_eq!(judgement[0]["state"], "needs_judgement");
+    assert_eq!(
+        judgement[0]["criteria"].as_array().expect("criteria").len(),
+        3
+    );
+    assert_eq!(judgement[0]["campaign"], "campaign.no-debug");
+    assert!(
+        check["data"]["gates"].as_array().is_none_or(|gates| gates
+            .iter()
+            .all(|gate| gate["id"] != "rule.small-functions")),
+        "a rubric never runs as a gate: {check}"
+    );
+
+    let fixtures = repo.wh(&["check", "--fixtures"]);
+    assert_eq!(
+        gate(&fixtures, "rule.small-functions")["proof"],
+        "judged_by_host",
+        "{fixtures}"
+    );
+    assert_ne!(fixtures["state"], "violated", "{fixtures}");
+}
+
+#[test]
+fn a_rubric_is_should_and_each_criterion_has_a_pass_and_a_flag() {
+    let mut must = rubric_rule();
+    must["strength"] = json!("must");
+    let repo = Repo::new(&book(vec![tolerate_rule(2)]), "fn main() {}\n");
+    repo.write_book(&book(vec![must]));
+    assert_eq!(repo.wh(&["check"])["state"], "unknown");
+
+    let mut bare = rubric_rule();
+    bare["enforcer"]["criteria"][0]["examples"] = json!([]);
+    repo.write_book(&book(vec![bare]));
+    assert_eq!(repo.wh(&["check"])["state"], "unknown");
+
+    let mut two = rubric_rule();
+    two["enforcer"]["criteria"]
+        .as_array_mut()
+        .expect("criteria")
+        .truncate(2);
+    repo.write_book(&book(vec![two]));
+    assert_eq!(repo.wh(&["check"])["state"], "unknown");
+}
+
+#[test]
+fn a_campaign_lists_what_serves_it_and_its_measured_count() {
+    let repo = Repo::new(&book(vec![tolerate_rule(2), rubric_rule()]), &dbg_lines(2));
+    let explained = repo.wh(&["explain", "campaign.no-debug"]);
+    assert_eq!(explained["state"], "success", "{explained}");
+    assert_eq!(explained["data"]["resolved"]["kind"], "campaign");
+    assert_eq!(explained["data"]["principles"][0]["id"], "principle.finish");
+    assert_eq!(
+        explained["data"]["rules"].as_array().expect("rules").len(),
+        2
+    );
+    assert_eq!(
+        explained["data"]["measures"][0],
+        json!({"rule": "rule.no-dbg", "target": 0, "count": 2, "met": false})
+    );
+
+    let retired = repo.wh(&["explain", "campaign.docs"]);
+    assert_eq!(
+        retired["data"]["campaign"]["status"], "retired",
+        "{retired}"
+    );
+    assert_eq!(
+        retired["data"]["idle"], false,
+        "a retired campaign is never idle"
+    );
+
+    let current = &repo.wh(&[])["data"]["current"];
+    assert_eq!(current["campaigns"].as_array().expect("campaigns").len(), 2);
+    assert_eq!(current["purpose"]["statement"], "Ship finished code.");
+    assert_eq!(current["mission"], current["purpose"]);
+    assert_eq!(current["principles"][0]["owner"], "@team-quality");
+}
+
+#[test]
+fn a_principle_names_its_category_owner_and_what_it_yields_to() {
+    let repo = Repo::new(&book(vec![tolerate_rule(2)]), &dbg_lines(0));
+    let explained = repo.wh(&["explain", "principle.finish"]);
+    assert_eq!(
+        explained["data"]["category"]["id"], "quality",
+        "{explained}"
+    );
+    assert_eq!(explained["data"]["owner"], "@team-quality");
+    assert_eq!(
+        explained["data"]["yields_to"][0]["principle"],
+        "principle.ship"
+    );
+    let shipped = repo.wh(&["explain", "principle.ship"]);
+    assert_eq!(shipped["data"]["yielded_by"], json!(["principle.finish"]));
+
+    let rule = repo.wh(&["explain", "rule.no-dbg"]);
+    let chain = &rule["data"]["chain"];
+    assert_eq!(chain["category"]["owner"], "@team-quality", "{rule}");
+    assert_eq!(chain["campaign"]["id"], "campaign.no-debug");
+    assert_eq!(chain["purpose"]["statement"], "Ship finished code.");
+}
+
+#[test]
+fn principles_that_yield_to_each_other_are_refused_naming_both() {
+    let mut cyclic = book(vec![tolerate_rule(2)]);
+    cyclic["principles"][1]["yields_to"] =
+        json!([{"principle": "principle.finish", "reason": "Polish first."}]);
+    let repo = Repo::new(&book(vec![tolerate_rule(2)]), &dbg_lines(0));
+    repo.write_book(&cyclic);
+    let refused = repo.wh(&["check"]);
+    assert_eq!(refused["state"], "unknown", "{refused}");
+    let summary = refused["summary"].as_str().expect("summary");
+    assert!(
+        summary.contains("principle.finish") && summary.contains("principle.ship"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_rulebook_that_says_mission_reads_as_its_purpose() {
+    let mut old = book(vec![tolerate_rule(2)]);
+    let purpose = old
+        .as_object_mut()
+        .expect("object")
+        .remove("purpose")
+        .expect("purpose");
+    old["mission"] = purpose;
+    let repo = Repo::new(&old, &dbg_lines(2));
+    for target in ["purpose", "mission"] {
+        let explained = repo.wh(&["explain", target]);
+        assert_eq!(explained["state"], "success", "{explained}");
+        assert_eq!(
+            explained["data"]["purpose"]["statement"],
+            "Ship finished code."
+        );
+    }
+    assert_eq!(repo.wh(&["check"])["state"], "success");
+}
+
+#[test]
+fn explain_for_names_the_rules_a_check_of_the_same_paths_selects() {
+    let mut scoped = tolerate_rule(2);
+    scoped["id"] = json!("rule.docs-only");
+    scoped["paths"] = json!(["docs/**"]);
+    let repo = Repo::new(
+        &book(vec![tolerate_rule(2), rubric_rule(), scoped]),
+        &dbg_lines(0),
+    );
+    repo.write_main("fn main() {\n    run();\n}\n");
+    repo.git(&["add", "-A"]);
+
+    let brief = repo.wh(&["explain", "--for", "src/main.rs", "README.md"]);
+    assert_eq!(brief["state"], "success", "{brief}");
+    let ids = brief["data"]["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .map(|rule| rule["id"].as_str().expect("id").to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["rule.no-dbg", "rule.small-functions"]);
+    assert_eq!(brief["data"]["unread"], json!(["README.md"]));
+    let rubric = &brief["data"]["rules"][1];
+    assert_eq!(rubric["validation"], "soft");
+    assert_eq!(rubric["proof"], "judged_by_host");
+    assert_eq!(
+        rubric["rubric"]["criteria"]
+            .as_array()
+            .expect("criteria")
+            .len(),
+        3
+    );
+    assert_eq!(brief["data"]["rules"][0]["strength"], "tolerate");
+    assert_eq!(brief["data"]["rules"][0]["tolerated"], 2);
+
+    let check = repo.wh(&["check", "--staged"]);
+    assert_eq!(
+        check["data"]["selection"]["in_scope"],
+        json!(["rule.no-dbg", "rule.small-functions"]),
+        "{check}"
+    );
+}

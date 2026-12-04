@@ -292,6 +292,7 @@ fn explain(root: &Path, finding: &Finding, findings_path: &Path) -> String {
         request_id: None,
         target: finding.fingerprint.clone(),
         findings: Some(findings_path.to_path_buf()),
+        paths: Vec::new(),
     }));
     response.data["text"]
         .as_str()

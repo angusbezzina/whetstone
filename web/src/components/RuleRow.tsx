@@ -80,6 +80,8 @@ function retarget(kind: Enforcer["kind"], from: Enforcer): Enforcer {
       return { kind, command: text };
     case "ast":
       return { kind, query: text, language: "rust" };
+    case "rubric":
+      return { kind, scope: text, criteria: [] };
   }
 }
 
@@ -262,6 +264,10 @@ function Detail({ rule, edit, changed, tiered = false }: { rule: Rule; edit: Ret
                 <span className="label">over</span>
                 <InlineText editable label="Language" value={enforcer.language ?? ""} placeholder="language" className={mono} onSave={(language) => saveEnforcer({ language })} />
               </span>
+            </span>
+          ) : enforcer.kind === "rubric" ? (
+            <span className={mono}>
+              {enforcer.scope} · {enforcer.criteria.length} criteria, judged by the host
             </span>
           ) : (
             <InlineText editable label="Command" value={enforcer.command} pending={changed.has("enforcer")} className={mono} onSave={(command) => saveEnforcer({ command })} />
