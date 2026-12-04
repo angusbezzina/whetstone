@@ -22,13 +22,19 @@ The top of [README.md](README.md) states the product, and
 The dashboard has to carry four facts from them:
 
 - The rulebook is one committed file, `whetstone/rulebook.json`. It holds
-  the mission, the principles and the rules.
-- Each rule has one strength (must blocks, should reports), one mechanical
-  enforcer and its sweep fields. It may also name the principle it serves.
+  the purpose, the campaigns under it, the principles (each may name a
+  category, its owner and what it yields to) and the rules.
+- Each rule has one strength (must blocks, tolerate blocks only a rise
+  above its count, should reports), one validation (a mechanical enforcer,
+  or a rubric a host judges, which never passes and never blocks) and its
+  sweep fields. It may also name the principle and the campaign it serves.
+  (Owner, 2026-12-04: purpose, campaigns, categories, tolerate and soft
+  validation; see [direction](planning/direction.md).)
 - A revision is a commit, and the changelog is the file's Git history.
 - Agents and hosts read the same file. Next to it they read `findings.json`
   (fingerprint, subjectDigest, class, priority, title, responsibility,
-  principle, unsure, fix) and the JSON envelope. The dashboard is the
+  principle, unsure, fix, and since 2026-12-04 campaign, category, owner,
+  count and tolerated) and the JSON envelope. The dashboard is the
   person's view of the same file.
 
 What makes it different:
@@ -78,9 +84,13 @@ repository is where rules arrive.
    examples do not prove; each with the exact command that fixes it and
    links to the records it names. One healthy line when nothing is wrong,
    and nothing at all before there is a rulebook.
-4. **The rulebook**: the mission as a sentence, then the principles, each
+4. **The rulebook**: the purpose as a sentence, its campaigns as lines under
+   it (each with what serves it and, when measured, its rules' counts
+   against their targets), then the principles, each
    one line with how many of the rules serving it `wh` last reported
-   proven (1/1 proven), and how many fail. No principle's score is blended
+   proven (1/1 proven), and how many fail, with its category and owner on
+   the same line (2026-12-04: categories are lines in this list, not new
+   sections). No principle's score is blended
    from anything else. While the rulebook holds none, one button adopts the
    starting set the packs offer. Opening a principle shows the rules that
    serve it, numbered H1, S1 and so on; in an editing tab it can be reworded
@@ -89,7 +99,8 @@ repository is where rules arrive.
    serves says what kind of rule could serve it, and has a button that
    opens Add rule with Serves and the enforcer set from its pack's hint. A
    rule's line says the rule, its proof, how it is checked, where it runs
-   and its strength. Opened, it shows the rationale, the exact command, the
+   and its strength (a tolerate rule with its count; a rubric rule as
+   judged by the host, never proven). Opened, it shows the rationale, the exact command, the
    paths and exclusions, the mode and batching, the examples with what each
    expects and what the enforcer said, and, folded under one line, the
    source, the rule's own history and its terminal commands. In an editing
@@ -164,8 +175,9 @@ repository is where rules arrive.
 
 ## Terminology
 
-Mission, principle (a catalogue principle or the owner's own), rule (one
-strength must/should and one mechanical enforcer), rulebook, draft (an
+Purpose (formerly mission), campaign, category, principle (a catalogue
+principle or the owner's own), rule (one strength must/should/tolerate and
+one validation: a mechanical enforcer or a rubric), rulebook, draft (an
 uncommitted edit to the rulebook), accepted (committed), retired, check,
 finding, sweep, owner. A rule pack is the file; sharing rules is the act.
 
