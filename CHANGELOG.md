@@ -9,6 +9,77 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-04
+
+### Added
+
+- The rulebook hierarchy, decided by the owner on 2026-12-04 and recorded in
+  `planning/direction.md`. A rulebook states a purpose, campaigns under it
+  (fixed targets, each with a why, a status and the rules it is measured
+  by) and categories (tags principles share, each with an owner a host
+  reads to route a finding). A principle may name its category, the
+  campaign it serves and the principles it yields to, each with a reason; a
+  yields-to cycle is refused, naming both principles. A rule may name a
+  campaign of its own.
+- `tolerate`, a third strength: the rule holds a count of breaks
+  (`tolerated`) over the whole tree. The check fails when the count rises
+  above it and passes otherwise, naming the lower count when it falls. The
+  count only falls: `wh change` and `wh change --accept` refuse a raise, and
+  a count of zero is written as `must`. Pre-commit leaves tolerate rules to
+  pre-push and CI. A sweep files one finding per tolerate rule with breaks,
+  carrying `count`, `tolerated` and every site.
+- Soft validation: an enforcer of kind `rubric` holds 3 to 7 yes/no
+  criteria, each with a pass and a flag example. A rubric rule is `should`;
+  no tool runs it. `wh check` lists the rubric rules in scope in
+  `data.judgement` for the host to judge and never changes its state for
+  them, and their proof is `judged_by_host`. Flags: `--rubric-scope`,
+  `--criterion`, `--criterion-pass`, `--criterion-flag`, `--criterion-unsure`.
+- `wh explain --for <paths>`: the brief for files in hand. Every rule whose
+  scope covers them (the same rules a check of those paths selects, also
+  listed in `data.selection.in_scope`), each with its strength and count,
+  proof, how it is checked and its chain; paths no rule reads are named.
+  The agent contract in `AGENTS.md` asks for it before starting and before
+  pushing.
+- `wh explain <campaign id>` lists what serves a campaign and each measured
+  rule's count against its target. The chain from a rule names its
+  principle's category and owner and its campaign.
+- `wh change --kind campaign|category`, and `--campaign`, `--category`,
+  `--owner`, `--yields-to`/`--yields-reason`, `--status`, `--measure` and
+  `--tolerate`. The dashboard's change body takes the same fields under
+  `hierarchy`.
+- A fourth, widest sweep class, `merge`: the host may open the fix and hand
+  it to its own merge gate with no person, when the host's own guards pass.
+  Whetstone carries the class on the rule and each finding and never merges.
+  A rubric rule cannot take it, `wh change` refuses it for a rule its
+  examples do not prove, and a sweep files a merge rule's findings as
+  `draft_pr` while its proof has lapsed. Only a person widens to it.
+  `wh act` opens a merge finding's fix as a pull request labelled
+  `whetstone:merge`.
+- Findings carry `campaign`, `category` and `owner` when the rulebook names
+  them. `data.current` carries `purpose`, `campaigns` and `categories`, each
+  principle's category, owner, campaign and yields-to, and each rule's
+  `tolerated`, `validation` (hard or soft) and campaign.
+
+### Changed
+
+- The mission is now the purpose. The rulebook file says `purpose`, and a
+  file that says `mission` still reads; the writer writes `purpose` on the
+  next change. `wh change --kind purpose` and `wh init --purpose` take
+  `mission` and `--mission` as aliases, `wh explain purpose` and `wh explain
+  mission` give the same answer, and the envelope keeps `mission` beside
+  `purpose` in `data.current` and in the chain.
+
+### Adopting
+
+- A rulebook that uses none of the new fields loads unchanged and gives the
+  same verdicts, and its rules keep their digests.
+- A binary older than 0.20.0 refuses a rulebook that says `purpose` or uses
+  campaigns, categories, `tolerate`, a rubric or the `merge` sweep class.
+- `findings.json` gains the class value `merge`. A host reads a class it
+  does not know as `discuss`, the strictest, so a runner built for the
+  three earlier classes never acts further than it did. Upgrade every machine and
+  the CI action before the first change is accepted with 0.20.0.
+
 ## [0.19.1] - 2026-12-01
 
 ### Changed
