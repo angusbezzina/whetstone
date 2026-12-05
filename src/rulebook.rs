@@ -161,7 +161,9 @@ impl Rulebook {
                 .filter(|entry| entry.campaign.status.is_active())
                 .filter(|entry| {
                     let servers = self.serving_campaign(&entry.id);
-                    servers.principles.is_empty() && servers.rules.is_empty()
+                    servers.principles.is_empty()
+                        && servers.rules.is_empty()
+                        && entry.campaign.measures.is_empty()
                 })
                 .map(|entry| entry.id.clone())
                 .collect(),

@@ -95,7 +95,7 @@ principles (in categories), rules, validation (hard or soft).
   once, which need not end. Each has an id, a statement, a why, a status
   (active or retired) and, optionally, the rules it is measured by with a
   target count. A principle or a rule may name the campaign it serves. An
-  active campaign nothing serves is a gap `wh check`, `wh dash` and
+  active campaign nothing serves or measures is a gap `wh check`, `wh dash` and
   `wh explain` report, never a verdict. A measured campaign reads its
   rules' tolerated counts; Whetstone keeps no other number.
 

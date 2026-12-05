@@ -259,7 +259,10 @@ fn explain_campaign(
             })
         })
         .collect::<Vec<_>>();
-    let idle = campaign.status.is_active() && principles.is_empty() && rules.is_empty();
+    let idle = campaign.status.is_active()
+        && principles.is_empty()
+        && rules.is_empty()
+        && campaign.measures.is_empty();
     let mut text = format!(
         "Campaign {id} · {}\n  {}\nWhy: {}\n",
         campaign.status.label(),

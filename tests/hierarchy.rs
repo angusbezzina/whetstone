@@ -585,3 +585,27 @@ fn a_merge_rule_whose_proof_lapsed_sweeps_as_draft_pr() {
             .expect("array");
     assert_eq!(findings[0]["class"], "draft_pr", "{findings}");
 }
+
+#[test]
+fn a_campaign_only_measured_is_not_idle_and_one_with_nothing_is() {
+    let mut measured = book(vec![tolerate_rule(2)]);
+    measured["principles"][0]
+        .as_object_mut()
+        .expect("principle")
+        .remove("campaign");
+    measured["rules"][0]
+        .as_object_mut()
+        .expect("rule")
+        .remove("campaign");
+    let repo = Repo::new(&measured, &dbg_lines(2));
+    let explained = repo.wh(&["explain", "campaign.no-debug"]);
+    assert_eq!(explained["data"]["idle"], false, "{explained}");
+
+    measured["campaigns"][0]
+        .as_object_mut()
+        .expect("campaign")
+        .remove("measures");
+    let repo = Repo::new(&measured, &dbg_lines(2));
+    let explained = repo.wh(&["explain", "campaign.no-debug"]);
+    assert_eq!(explained["data"]["idle"], true, "{explained}");
+}

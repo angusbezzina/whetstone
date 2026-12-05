@@ -1019,7 +1019,8 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                             .collect(),
                         idle: entry.campaign.status.is_active()
                             && principles.is_empty()
-                            && rules.is_empty(),
+                            && rules.is_empty()
+                            && entry.campaign.measures.is_empty(),
                         principles,
                         rules,
                         lifecycle: lifecycle(id),
