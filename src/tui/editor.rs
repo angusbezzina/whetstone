@@ -13,7 +13,7 @@ use crate::domain::ActorKind;
 use crate::projection::page::PageView;
 use crate::service::{ChangeDefinition, ChangeKind, ChangeRequest, HierarchyFields, RuleFields};
 
-use super::tree::{find_principle, find_rule, NodeKind};
+use super::book::{find_campaign, find_principle, find_rule, Page};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewRecordKind {
@@ -205,10 +205,10 @@ pub fn template_for_new(kind: NewRecordKind, serves_principle: Option<&str>) -> 
     serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into())
 }
 
-/// Pre-populate an editable JSON buffer for the currently selected node.
-pub fn template_for_edit(page: &PageView, node: &NodeKind) -> Option<String> {
-    let value = match node {
-        NodeKind::Purpose => {
+/// Pre-populate an editable JSON buffer for the currently opened notebook page.
+pub fn template_for_edit(page: &PageView, current: &Page) -> Option<String> {
+    let value = match current {
+        Page::Contents => {
             let purpose = page.purpose.as_ref().or(page.mission.as_ref())?;
             json!({
                 "kind": "purpose",
@@ -216,8 +216,8 @@ pub fn template_for_edit(page: &PageView, node: &NodeKind) -> Option<String> {
                 "rationale": purpose.rationale,
             })
         }
-        NodeKind::Campaign(id) => {
-            let campaign = page.campaigns.iter().find(|entry| entry.id == *id)?;
+        Page::Campaign { id } => {
+            let campaign = find_campaign(page, id)?;
             json!({
                 "kind": "campaign",
                 "record_id": campaign.id,
@@ -232,7 +232,18 @@ pub fn template_for_edit(page: &PageView, node: &NodeKind) -> Option<String> {
                 }
             })
         }
-        NodeKind::Principle(id) => {
+        Page::Category { id } => {
+            let category = page.categories.iter().find(|entry| entry.id == *id)?;
+            json!({
+                "kind": "category",
+                "record_id": category.id,
+                "content": category.statement,
+                "hierarchy": {
+                    "owner": category.owner,
+                }
+            })
+        }
+        Page::Principle { id, .. } => {
             let principle = find_principle(page, id)?;
             json!({
                 "kind": "principle",
@@ -250,7 +261,7 @@ pub fn template_for_edit(page: &PageView, node: &NodeKind) -> Option<String> {
                 }
             })
         }
-        NodeKind::Rule(id) => {
+        Page::Rule { id, .. } => {
             let rule = find_rule(page, id)?;
             json!({
                 "kind": "rule",
@@ -264,7 +275,7 @@ pub fn template_for_edit(page: &PageView, node: &NodeKind) -> Option<String> {
                 }
             })
         }
-        _ => return None,
+        Page::Changelog => return None,
     };
     serde_json::to_string_pretty(&value).ok()
 }

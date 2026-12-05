@@ -1,76 +1,59 @@
-# Design System: Whetstone (Terminal Standards Sheet)
+# Design System: Whetstone (Terminal Notebook)
 
-## North Star: Calm Standards Sheet in the Terminal
+## North Star: A Calm Field Rulebook You Turn Pages Through
 
-Whetstone's interface follows the restraint of modern terminal-native tools
-(Claude Code, Codex) paired with Whetstone's editorial identity: **hierarchy
-comes from whitespace, weight, indentation, and hairline Unicode rules —
-never from nested double borders or heavy boxes.**
+`wh dash` is designed like a **bound engineering notebook**, not a noisy
+multi-pane console. One calm, centered page sits on screen at a time
+(max width `94` cols, clean down to `80×24`), bounded on the left by a
+subtle spine (`┃`) and divided by thin horizontal rules (`─`).
 
-## Color & Theme Discipline
+## Page-Turn Flow
 
-The TUI never paints an opaque background color and never hardcodes white
-or black foreground text. Using `Color::Reset` lets the sheet adapt natively
-to both light and dark terminal themes.
+1. **Page 1 — Cover & Table of Contents:**
+   - **Animated isometric Whetstone logo** (`src/tui/anim.rs`, crisp
+     Unicode half-blocks with a gentle honing-edge light glint) beside the
+     `W H E T S T O N E` wordmark, project, branch/revision and health.
+   - **Purpose / Mission** right up top in bold statement + quiet rationale.
+   - **Campaigns** listed cleanly underneath with live `count → target`
+     measures (selectable to turn to that campaign's page).
+   - **Table of Contents** with dotted leaders (`····· p. N →`) listing
+     every **Category** (`@owner`, principle & rule counts) plus
+     **Changelog & Retired**.
+2. **Category Page:** Lists the **Principles** in that category with quiet
+   tallies (`1/1 hard proven · 1 rubric`) — rubrics never penalize
+   mechanical proof counts.
+3. **Principle Page:** Shows the **Principle** prominently at the top with
+   its quiet rationale and optional `YIELDS TO` note, and the **Rules**
+   serving it underneath.
+4. **Rule Page:** Shows the **Rule**, its **Why**, and 3 crisp stamps
+   (**Gate strength** · **Validation** · **Proof**), followed by:
+   - **Hard check:** exact command/query, animated **`commit → push → CI`**
+     gate-pass stage sweep, and `MUST FLAG` / `MUST PASS` examples.
+   - **Soft rubric:** `Judges: <scope>` and numbered yes/no criteria with
+     `PASS` / `FLAG` snippets and `unsure:` guidance.
+   - Plumbing (`paths`, `exclude`, `sweep`, `history`, `wh` commands)
+     stays folded under **Margin notes (`d`)**.
+5. **Changelog & Retired Page:** Dated Git decision log with struck/added
+   diffs and retired entries.
 
-- **Ink (`Color::Reset`):** Primary statements, prose, active titles, and
-  `✓ PROVEN` marks.
-- **Dim (`Modifier::DIM`):** Hairline separators (`─`, `│`, `├`, `└`),
-  metadata (`commit · push · CI`), paths, short hashes, and folded hints.
-- **Whetstone Orange (`Color::Rgb(230, 108, 58)`):** Spent strictly within
-  the Orange Budget:
-  - active selection marker (`›`) and focused header accents;
-  - uncommitted revision marks (`Δ`) and added lines in diffs;
-  - failures (`✗ FAIL`), health problems (`!`), and `MUST` gate emphasis.
-- **`NO_COLOR`:** When `NO_COLOR` is set (non-empty), orange collapses to
-  bold/reverse styling with zero color escape codes; every status remains
-  distinguishable by glyph (`›`, `Δ`, `✓`, `✗`, `○`, `◆`, `!`).
+## Color & Motion Discipline
 
-## Layout Geometry
-
-- **Wide (`width >= 100` cols):** Two-pane master-detail split separated by
-  a single `│` hairline (`42%` trickle-down tree left, `58%` reading sheet
-  right). Both panes scroll independently.
-- **Narrow (`width < 100` cols, clean down to `80×24`):** Single-pane
-  drilldown. The trickle-down tree fills the width; `Enter` opens the full-
-  width reading sheet for the selected item; `Esc` / `Backspace` returns.
-- **Header (2 rows + `─` hairline):**
-  - Row 1: `WHETSTONE` wordmark · project · `branch @ rev` · mode badge
-    (`[EDIT]` / `[READ-ONLY]`) · right-aligned `Δ N pending` / `! N to fix`.
-  - Row 2: Active filter banner (`/query`, `campaign: …`, `category: …`) or
-    quiet 1-line summary.
-- **Footer (1 row + optional status bar):**
-  - Context-aware, zero-memorization key hints (`↑↓ move · Enter inspect · d details · f fixtures · e edit · n new · p pending · ! to fix · / filter · ? help · q quit`).
-  - Status/warning bar sits directly above the footer; warnings and probe
-    refusals stay visible until dismissed (`Esc`) or replaced by the next
-    action.
-
-## Trickle-Down Tree & Reading Sheet
-
-- **Expanded by default:** Opening `wh dash` immediately reveals the full
-  chain: `Purpose` → `Campaigns` (with live `count → target`) → `Principles`
-  (`[category · @owner]`, mechanical tally `2/2 proven` + quiet `1 rubric`)
-  → 1-line `Rules` (`must`/`tol≤N`/`should` · `hard`/`rubric` · proof mark).
-  Retired and Changelog start collapsed at the bottom.
-- **Read-first Rule Sheet:** Shows only 4 calm blocks upfront:
-  1. Statement + Gate & Validation line (`MUST · blocks gate` / `HARD · lint · commit · push · CI · ✓ PROVEN` or `SOFT · rubric (3 criteria) · ◆ JUDGED BY HOST`)
-  2. **Why** (rationale prose)
-  3. **Validation** (enforcer command/query, or rubric `scope` + numbered yes/no criteria with `flag:` / `pass:` / `unsure:`)
-  4. **Proof & Examples** (per-example verdicts)
-  All mechanical plumbing (`paths`, `exclude`, `mode`, `sweep`, `priority`,
-  `batch`, `serves`, `source`, `history`, `id/digest`, `wh` commands) folds
-  behind `d` (`Details`) with a 1-line summary.
-- **Zero painful TUI forms:** Fast toggles use inline `↑↓` + `Enter`
-  pickers (`s` strength, `p` pending accept/withdraw); prose-heavy edits
-  (`e` edit, `n` new record/rubric) hand off cleanly to `$EDITOR` on a
-  structured template and auto-probe on save.
+- **Theme-adaptive ink (`Color::Reset`):** Never paints opaque backgrounds
+  or hardcodes white/black ink, so it adapts automatically to light and
+  dark terminals.
+- **Orange budget (`#e66c3a`):** Spent only on the isometric Whetstone
+  logo, active cursor/selection (`›`), uncommitted deltas (`Δ`), failures
+  (`!`/`✗`), and `MUST` gate emphasis.
+- **`NO_COLOR`:** Collapses orange to bold styling; every state remains
+  distinguishable by glyph (`◈`, `›`, `Δ`, `✓`, `✗`, `○`, `◆`, `!`).
+- **Motion (`src/tui/anim.rs`):** 260ms `outExpo` page-turn slide &
+  hairline plotting, 460ms `commit → push → CI` gate-pass stage sweep on
+  hard rule pages, and a calm periodic honing glint across the isometric
+  stone logo. `Animator::settled()` keeps `TestBackend` snapshots 100%
+  deterministic.
 
 ## Static HTML Export (`wh dash --export <dir>`)
 
-A single zero-JS, self-contained HTML file generated directly in Rust
-(`src/service/export.rs`). Uses the same Standards-Sheet visual grammar:
-square corners, hairline borders, `prefers-color-scheme` light/dark tokens,
-WCAG AA text contrast (`#c2410c` on `#ffffff` = 5.18:1 in light; `#ef7d4e`
-on `#0b0c0f` = 7.18:1 in dark), semantic `<h1>`–`<h3>` headings, collapsible
-`<details>` for rubric criteria and commit diffs, and clean wrapping down
-to 320px.
+A standalone zero-JS HTML file generated directly in Rust
+(`src/service/export.rs`) with WCAG AA contrast in light and dark modes,
+zero third-party requests, and responsive layout down to 320px.

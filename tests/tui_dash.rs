@@ -1,8 +1,10 @@
-//! Headless `ratatui::backend::TestBackend` tests for the `wh dash` TUI,
-//! covering the full 5-tier trickle-down hierarchy (Purpose -> Campaigns ->
-//! Categories/Owners -> Principles/Yields-to -> Rules with hard checks and
-//! soft rubrics), responsive layouts, overlays, `$EDITOR` draft round-trip,
-//! read-only guards, and rubric validation/preview improvements.
+//! Headless `ratatui::backend::TestBackend` tests for the `wh dash` Notebook
+//! TUI, covering the animated isometric Whetstone logo + Purpose + Campaigns +
+//! Categories/Changelog TOC on p. 1, page-turning through Category ->
+//! Principle -> Hard Rule (stage sweep + examples + margin notes) -> Soft
+//! Rubric Rule (numbered criteria + pass/flag/unsure), sibling flipping,
+//! `$EDITOR` draft round-trip, read-only guards, rubric bounds, and static
+//! HTML export.
 
 use std::path::Path;
 use std::process::Command;
@@ -12,9 +14,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use whetstone::domain::ActorKind;
 use whetstone::service::{ChangeKind, ChangeRequest, CommandService, ServiceRequest, ServiceState};
+use whetstone::tui::anim::Animator;
+use whetstone::tui::book::Page;
 use whetstone::tui::editor::{template_for_new, NewRecordKind};
 use whetstone::tui::theme::Theme;
-use whetstone::tui::{App, Overlay, Pane};
+use whetstone::tui::{App, Overlay};
 
 fn git(root: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -73,7 +77,7 @@ fn render_text(app: &App, width: u16, height: u16) -> String {
     out
 }
 
-/// Build a repo holding the full 5-tier trickle-down cascade:
+/// Build a repo holding the full 5-tier cascade:
 /// Purpose -> Campaign (with measure) -> Category + Owner -> Principle (+ yields_to)
 /// -> Hard rule (`tolerate`) + Soft rubric rule (`should`, 3 criteria).
 fn rich_repo() -> tempfile::TempDir {
@@ -256,23 +260,8 @@ fn rich_repo() -> tempfile::TempDir {
     temp
 }
 
-fn select_node(app: &mut App, target: whetstone::tui::tree::NodeKind) {
-    let index = app
-        .rows
-        .iter()
-        .position(|row| row.kind == target)
-        .unwrap_or_else(|| panic!("target {target:?} not found in rows: {:?}", app.rows));
-    while app.selected < index {
-        app.handle_key(key(KeyCode::Down));
-    }
-    while app.selected > index {
-        app.handle_key(key(KeyCode::Up));
-    }
-    assert_eq!(app.selected_node(), Some(&target));
-}
-
 #[test]
-fn tui_renders_full_five_tier_trickle_down_including_tolerate_and_rubrics() {
+fn notebook_tui_turns_from_contents_through_category_principle_and_hard_soft_rules() {
     let repo = rich_repo();
     let page = whetstone::service::load_page(repo.path()).expect("load page");
     let mut app = App::from_page(
@@ -281,95 +270,100 @@ fn tui_renders_full_five_tier_trickle_down_including_tolerate_and_rubrics() {
         false,
         ActorKind::Person,
         Theme::monochrome(),
+        Animator::settled(),
     );
 
-    // Wide layout (120x36): Purpose, Campaign measure, Category, Principle tally, Tolerate & Rubric rules all visible upfront!
-    let wide = render_text(&app, 120, 36);
-    assert!(wide.contains("PURPOSE"), "Purpose visible:\n{wide}");
-    assert!(wide.contains("Ship clear, dependable code."), "{wide}");
-    assert!(wide.contains("CAMPAIGN"), "Campaign visible:\n{wide}");
+    // 1. Cover / Table of Contents (p. 1): Logo + Purpose + Campaigns + Categories TOC + Changelog
+    let cover = render_text(&app, 100, 44);
     assert!(
-        wide.contains("3→0"),
-        "Measured campaign progress visible:\n{wide}"
-    );
-    assert!(wide.contains("[clarity]"), "Category visible:\n{wide}");
-    assert!(
-        wide.contains("1/1 proven · 1 rubric"),
-        "Tally keeps mechanical proof separate from rubrics:\n{wide}"
+        cover.contains("W H E T S T O N E"),
+        "Wordmark visible:\n{cover}"
     );
     assert!(
-        wide.contains("tol≤3"),
-        "Tolerate count visible in tree:\n{wide}"
+        cover.contains("▄▄██▄▄"),
+        "Isometric stone logo visible:\n{cover}"
+    );
+    assert!(cover.contains("PURPOSE"), "Purpose section:\n{cover}");
+    assert!(cover.contains("Ship clear, dependable code."), "{cover}");
+    assert!(cover.contains("CAMPAIGNS"), "Campaigns section:\n{cover}");
+    assert!(
+        cover.contains("3→0"),
+        "Measured campaign progress:\n{cover}"
+    );
+    assert!(cover.contains("TABLE OF CONTENTS"), "{cover}");
+    assert!(cover.contains("Clarity"), "Category in TOC:\n{cover}");
+    assert!(
+        cover.contains("@platform-team"),
+        "Category owner in TOC:\n{cover}"
     );
     assert!(
-        wide.contains("rubric"),
-        "Rubric tag visible in tree:\n{wide}"
+        cover.contains("Changelog & Retired"),
+        "Changelog in TOC:\n{cover}"
     );
 
-    // Navigate to the Principle to verify owner & yields_to render cleanly.
-    select_node(
-        &mut app,
-        whetstone::tui::tree::NodeKind::Principle("principle.clean-code".into()),
+    // 2. Press `2` to turn straight to the `Clarity` Category page (1 = Campaign, 2 = Clarity)
+    app.handle_key(key(KeyCode::Char('2')));
+    assert_eq!(
+        app.current,
+        Page::Category {
+            id: "clarity".into()
+        }
     );
-    let principle_screen = render_text(&app, 120, 36);
+    let cat_page = render_text(&app, 100, 36);
     assert!(
-        principle_screen.contains("@platform-team"),
-        "{principle_screen}"
+        cat_page.contains("CATEGORY  ·  @platform-team"),
+        "{cat_page}"
     );
-    assert!(principle_screen.contains("YIELDS TO"), "{principle_screen}");
     assert!(
-        principle_screen.contains("An incident fix outranks polish."),
-        "{principle_screen}"
+        cat_page.contains("Leave no debug macros or vague names."),
+        "{cat_page}"
+    );
+    assert!(
+        cat_page.contains("1/1 hard proven · 1 rubric"),
+        "Mechanical tally stays separate from rubrics:\n{cat_page}"
     );
 
-    // Navigate to the tolerate hard rule: verify Gate vs Validation separation + folded details (`d`).
-    select_node(
-        &mut app,
-        whetstone::tui::tree::NodeKind::Rule("rule.no-dbg".into()),
-    );
-    let hard_folded = render_text(&app, 120, 36);
-    assert!(hard_folded.contains("TOLERATE ≤ 3"), "{hard_folded}");
-    assert!(hard_folded.contains("HARD · ast"), "{hard_folded}");
-    assert!(hard_folded.contains("PROVEN"), "{hard_folded}");
+    // 3. Turn to `principle.clean-code` (item 1 on Clarity page)
+    app.handle_key(key(KeyCode::Char('1')));
+    assert!(matches!(
+        &app.current,
+        Page::Principle { id, .. } if id == "principle.clean-code"
+    ));
+    let prin_page = render_text(&app, 100, 36);
+    assert!(prin_page.contains("PRINCIPLE"), "{prin_page}");
+    assert!(prin_page.contains("YIELDS TO"), "{prin_page}");
     assert!(
-        hard_folded.contains("▸ Details (press d):"),
-        "{hard_folded}"
+        prin_page.contains("An incident fix outranks polish."),
+        "{prin_page}"
     );
     assert!(
-        !hard_folded.contains("wh explain rule.no-dbg"),
-        "CLI hidden until d:\n{hard_folded}"
+        prin_page.contains("RULES SERVING THIS PRINCIPLE (2)"),
+        "{prin_page}"
     );
+    assert!(prin_page.contains("tolerate ≤ 3"), "{prin_page}");
+    assert!(prin_page.contains("soft · rubric (3)"), "{prin_page}");
 
-    app.handle_key(key(KeyCode::Char('d')));
-    let hard_expanded = render_text(&app, 120, 36);
+    // 4. Turn to Rule 1 (`rule.clear-names` — soft rubric sorts first alphabetically)
+    app.handle_key(key(KeyCode::Char('1')));
+    assert!(matches!(
+        &app.current,
+        Page::Rule { id, .. } if id == "rule.clear-names"
+    ));
+    let rubric_page = render_text(&app, 100, 44);
     assert!(
-        hard_expanded.contains("wh explain rule.no-dbg"),
-        "{hard_expanded}"
+        rubric_page.contains("SOFT RUBRIC (3 criteria)"),
+        "{rubric_page}"
     );
-
-    // Navigate to the soft rubric rule: verify scope + numbered yes/no criteria + pass/flag/unsure render!
-    select_node(
-        &mut app,
-        whetstone::tui::tree::NodeKind::Rule("rule.clear-names".into()),
-    );
-    let rubric_screen = render_text(&app, 120, 42);
+    assert!(rubric_page.contains("judged by host"), "{rubric_page}");
     assert!(
-        rubric_screen.contains("SOFT RUBRIC (3 criteria)"),
-        "{rubric_screen}"
+        rubric_page.contains("Is each function name a verb phrase?"),
+        "{rubric_page}"
     );
-    assert!(rubric_screen.contains("JUDGED BY HOST"), "{rubric_screen}");
+    assert!(rubric_page.contains("fn load_rulebook()"), "{rubric_page}");
+    assert!(rubric_page.contains("fn data()"), "{rubric_page}");
     assert!(
-        rubric_screen.contains("Is each function name a verb phrase?"),
-        "{rubric_screen}"
-    );
-    assert!(rubric_screen.contains("fn data()"), "{rubric_screen}");
-    assert!(
-        rubric_screen.contains("fn load_rulebook()"),
-        "{rubric_screen}"
-    );
-    assert!(
-        rubric_screen.contains("Unsure when matching a wire trait."),
-        "{rubric_screen}"
+        rubric_page.contains("Unsure when matching a wire trait."),
+        "{rubric_page}"
     );
 
     // Pressing `s` on a rubric refuses changing strength (always should).
@@ -382,18 +376,47 @@ fn tui_renders_full_five_tier_trickle_down_including_tolerate_and_rubrics() {
         app.status
     );
 
-    // Narrow layout (80x24): single-pane drilldown Enter <-> Esc works cleanly.
-    let narrow_tree = render_text(&app, 80, 24);
-    assert!(narrow_tree.contains("WHETSTONE"), "{narrow_tree}");
-    assert_eq!(app.pane, Pane::Tree);
-    app.handle_key(key(KeyCode::Enter));
-    assert_eq!(app.pane, Pane::Detail);
-    let narrow_detail = render_text(&app, 80, 24);
-    assert!(narrow_detail.contains("SOFT RUBRIC"), "{narrow_detail}");
-    app.handle_key(key(KeyCode::Esc));
-    // First Esc clears the status banner; second Esc returns to Tree.
-    app.handle_key(key(KeyCode::Esc));
-    assert_eq!(app.pane, Pane::Tree);
+    // 5. Flip `]` to sibling Rule 2 (`rule.no-dbg` — hard AST tolerate rule)
+    app.handle_key(key(KeyCode::Char(']')));
+    assert!(matches!(
+        &app.current,
+        Page::Rule { id, .. } if id == "rule.no-dbg"
+    ));
+    let hard_page = render_text(&app, 100, 44);
+    assert!(hard_page.contains("TOLERATE ≤ 3"), "{hard_page}");
+    assert!(hard_page.contains("HARD · ast"), "{hard_page}");
+    assert!(hard_page.contains("✓ proven"), "{hard_page}");
+    assert!(
+        hard_page.contains("PUSH"),
+        "Stage sweep rendered:\n{hard_page}"
+    );
+    assert!(hard_page.contains("MUST FLAG"), "{hard_page}");
+    assert!(
+        hard_page.contains("▸ Margin notes (press d):"),
+        "{hard_page}"
+    );
+    assert!(
+        !hard_page.contains("wh explain rule.no-dbg"),
+        "CLI hidden in margin notes until d:\n{hard_page}"
+    );
+
+    // Expand margin notes (`d`)
+    app.handle_key(key(KeyCode::Char('d')));
+    let hard_notes = render_text(&app, 100, 52);
+    assert!(
+        hard_notes.contains("wh explain rule.no-dbg"),
+        "{hard_notes}"
+    );
+
+    // 6. Narrow 80x24 check + jump to Changelog (`g`) + back to Contents (`c`)
+    let narrow = render_text(&app, 80, 24);
+    assert!(narrow.contains("rule.no-dbg"), "{narrow}");
+    app.handle_key(key(KeyCode::Char('g')));
+    assert_eq!(app.current, Page::Changelog);
+    let log_page = render_text(&app, 100, 36);
+    assert!(log_page.contains("Adopt full hierarchy."), "{log_page}");
+    app.handle_key(key(KeyCode::Char('c')));
+    assert_eq!(app.current, Page::Contents);
 }
 
 #[test]

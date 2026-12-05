@@ -1,10 +1,13 @@
-//! Pure rendering for the `wh dash` Standards Sheet TUI.
+//! Pure Notebook-style renderer for the `wh dash` TUI.
 //!
-//! Layout grammar:
-//! - Calm borderless-first hierarchy using whitespace, bold/dim weights,
-//!   thin Unicode hairlines (`─`, `│`, `├`, `└`) and restrained orange.
-//! - Wide (`width >= 100`): 42% trickle-down tree | `│` | 58% reading sheet.
-//! - Narrow (`width < 100`): single-pane drilldown (Tree <-> Reading sheet).
+//! Centered single-page field book (max 94 cols, clean down to 80×24):
+//! - Page 1: Animated isometric Whetstone logo + Purpose/Mission + Campaigns +
+//!   dotted-leader Table of Contents (Categories + Changelog).
+//! - Category page: Principles listed cleanly with tallies.
+//! - Principle page: Principle + Why + Yields-to at top, Rules underneath.
+//! - Rule page: Hard check + animated gate-pass stage sweep + examples, OR
+//!   Soft rubric checklist with numbered yes/no criteria & pass/flag.
+//! - Changelog page: Dated commit log with diffs + retired entries.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
@@ -12,52 +15,79 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::projection::diff::EntryChange;
-use crate::projection::page::{CampaignView, PrincipleView, RuleView};
+use crate::projection::page::RuleView;
 use crate::proof::ProofState;
 
-use super::tree::{find_principle, find_rule, principle_tally, NodeKind, TreeRow};
-use super::{App, Overlay, Pane, PickerState, PromptState};
+use super::anim::{render_gate_pass_stages, render_stone_logo};
+use super::book::{
+    changelog_page_num, chapters, find_campaign, find_principle, find_rule, page_number,
+    parent_page, principle_tally, sibling_rule, Chapter, Page, PageTarget,
+};
+use super::{App, Overlay, PickerState, PromptState};
 
-const WIDE_THRESHOLD: u16 = 100;
+const MAX_NOTEBOOK_WIDTH: u16 = 94;
 
 pub fn draw(frame: &mut Frame, app: &App) {
-    let area = frame.area();
-    if area.width < 20 || area.height < 8 {
+    let full = frame.area();
+    if full.width < 24 || full.height < 10 {
         return;
     }
 
+    // Center the notebook sheet gracefully on wide terminals while filling
+    // cleanly on standard 80-column panes.
+    let sheet_width = full.width.min(MAX_NOTEBOOK_WIDTH);
+    let side_margin = (full.width.saturating_sub(sheet_width)) / 2;
+    let sheet = Rect {
+        x: full.x + side_margin,
+        y: full.y,
+        width: sheet_width,
+        height: full.height,
+    };
+
+    // Subtle notebook spine on the left edge when room allows.
+    let (spine_col, inner_sheet) = if sheet.width >= 60 {
+        (
+            Some(Rect {
+                x: sheet.x,
+                y: sheet.y,
+                width: 2,
+                height: sheet.height,
+            }),
+            Rect {
+                x: sheet.x + 2,
+                y: sheet.y,
+                width: sheet.width - 2,
+                height: sheet.height,
+            },
+        )
+    } else {
+        (None, sheet)
+    };
+
+    if let Some(spine) = spine_col {
+        let spine_lines = (0..spine.height)
+            .map(|_| Line::from(Span::styled("┃ ", app.theme.hairline())))
+            .collect::<Vec<_>>();
+        frame.render_widget(Paragraph::new(spine_lines), spine);
+    }
+
     let status_rows = u16::from(app.status.is_some());
-    let chunks = Layout::default()
+    let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),           // Header (2 lines + hairline)
-            Constraint::Min(3),              // Body (Setup or Trickle-down Sheet)
+            Constraint::Length(2),           // Running notebook header + plotted hairline
+            Constraint::Min(4),              // Single calm page body
             Constraint::Length(status_rows), // Persistent status / alert bar
-            Constraint::Length(1),           // Context-aware footer hint bar
+            Constraint::Length(2),           // Bottom hairline + folio & hints
         ])
-        .split(area);
+        .split(inner_sheet);
 
-    draw_header(frame, chunks[0], app);
+    draw_running_header(frame, rows[0], app);
 
     if app.in_setup() {
-        draw_setup(frame, chunks[1], app);
-    } else if chunks[1].width >= WIDE_THRESHOLD {
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage(42),
-                Constraint::Length(1),
-                Constraint::Percentage(58),
-            ])
-            .split(chunks[1]);
-        draw_tree(frame, cols[0], app);
-        draw_vertical_hairline(frame, cols[1], app);
-        draw_detail(frame, cols[2], app);
+        draw_setup(frame, rows[1], app);
     } else {
-        match app.pane {
-            Pane::Tree => draw_tree(frame, chunks[1], app),
-            Pane::Detail => draw_detail(frame, chunks[1], app),
-        }
+        draw_page_body(frame, rows[1], app);
     }
 
     if let Some(status) = &app.status {
@@ -71,916 +101,1292 @@ pub fn draw(frame: &mut Frame, app: &App) {
             Span::styled(prefix, style),
             Span::styled(status.text.clone(), style),
         ]);
-        frame.render_widget(Paragraph::new(line), chunks[2]);
+        frame.render_widget(Paragraph::new(line), rows[2]);
     }
 
-    draw_footer(frame, chunks[3], app);
+    draw_folio_footer(frame, rows[3], app);
 
-    // Overlays render cleanly above the sheet.
+    // Overlays
     match &app.overlay {
         Overlay::None => {}
-        Overlay::Search => draw_search_bar(frame, chunks[0], app),
-        Overlay::Pending { scroll } => draw_pending_overlay(frame, area, app, *scroll),
-        Overlay::Health { selected } => draw_health_overlay(frame, area, app, *selected),
-        Overlay::Picker(picker) => draw_picker_overlay(frame, area, app, picker),
-        Overlay::Prompt(prompt) => draw_prompt_overlay(frame, area, app, prompt),
-        Overlay::Help => draw_help_overlay(frame, area, app),
+        Overlay::Search => draw_search_bar(frame, rows[0], app),
+        Overlay::Pending { scroll } => draw_pending_overlay(frame, full, app, *scroll),
+        Overlay::Health { selected } => draw_health_overlay(frame, full, app, *selected),
+        Overlay::Picker(picker) => draw_picker_overlay(frame, full, app, picker),
+        Overlay::Prompt(prompt) => draw_prompt_overlay(frame, full, app, prompt),
+        Overlay::Help => draw_help_overlay(frame, full, app),
     }
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
-    let header = &app.page.header;
+fn draw_running_header(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let rev = header
-        .revision
-        .as_deref()
-        .map(|rev| &rev[..rev.len().min(7)])
-        .unwrap_or("uncommitted");
-    let branch = header.branch.as_deref().unwrap_or("HEAD");
+    let width = area.width as usize;
 
-    let mut row1 = vec![
-        Span::styled("WHET", theme.bold()),
-        Span::styled("STONE", theme.accent_bold()),
-        Span::styled("  ", theme.dim()),
-        Span::styled(header.project.clone(), theme.bold()),
-        Span::styled(format!("  {branch}@{rev}"), theme.dim()),
-        Span::styled(
-            if app.editable() {
-                "  [EDIT]"
-            } else {
-                "  [READ-ONLY]"
-            },
-            theme.dim(),
-        ),
-    ];
+    let mut left_spans = Vec::new();
+    if app.current == Page::Contents {
+        left_spans.push(Span::styled("◈ ", theme.accent_bold()));
+        left_spans.push(Span::styled(app.page.header.project.clone(), theme.bold()));
+        let branch = app.page.header.branch.as_deref().unwrap_or("HEAD");
+        let rev = app
+            .page
+            .header
+            .revision
+            .as_deref()
+            .map(|r| &r[..r.len().min(7)])
+            .unwrap_or("uncommitted");
+        left_spans.push(Span::styled(format!("  {branch}@{rev}"), theme.dim()));
+    } else {
+        left_spans.push(Span::styled("◈ ", theme.accent_bold()));
+        left_spans.push(Span::styled("Contents", theme.dim()));
+        for crumb in breadcrumbs(app) {
+            left_spans.push(Span::styled(" › ", theme.hairline()));
+            left_spans.push(Span::styled(crumb, theme.bold()));
+        }
+    }
 
+    // Right side: pending Δ / health ! + page number
+    let pnum = format!("p. {}", page_number(&app.page, &app.current));
+    let mut right_parts = Vec::new();
     if let Some(pending) = &app.page.pending {
-        row1.push(Span::styled("   ", theme.dim()));
-        row1.push(Span::styled(
-            format!("Δ {} pending", pending.count),
-            theme.delta(),
+        right_parts.push((format!("Δ {} pending  ", pending.count), theme.delta()));
+    }
+    if !app.page.health.items.is_empty() {
+        right_parts.push((
+            format!("! {} to fix  ", app.page.health.items.len()),
+            theme.fail(),
         ));
     }
-    let issues = app.page.health.items.len();
-    if issues > 0 {
-        row1.push(Span::styled("   ", theme.dim()));
-        row1.push(Span::styled(format!("! {issues} to fix"), theme.fail()));
-    } else if app.page.health.healthy.is_some() {
-        row1.push(Span::styled("   ✓ healthy", theme.dim()));
+    right_parts.push((pnum, theme.dim()));
+
+    let left_len: usize = left_spans.iter().map(|s| s.content.chars().count()).sum();
+    let right_len: usize = right_parts.iter().map(|(s, _)| s.chars().count()).sum();
+    let pad = width.saturating_sub(left_len + right_len);
+
+    let mut line1 = left_spans;
+    if pad > 0 {
+        line1.push(Span::raw(" ".repeat(pad)));
+    }
+    for (text, style) in right_parts {
+        line1.push(Span::styled(text, style));
     }
 
-    let row2 = if app.filter.is_active() {
-        let mut parts = Vec::new();
-        if !app.filter.query.trim().is_empty() {
-            parts.push(format!("/{}", app.filter.query));
-        }
-        if let Some(campaign) = &app.filter.campaign {
-            parts.push(format!("campaign:{campaign}"));
-        }
-        if let Some(category) = &app.filter.category {
-            parts.push(format!("category:{category}"));
-        }
-        Line::from(vec![
-            Span::styled("Filter: ", theme.accent_bold()),
-            Span::styled(parts.join(" · "), theme.bold()),
-            Span::styled("   (Esc to clear)", theme.dim()),
-        ])
-    } else {
-        let strict = if app.page.principle_coverage.require_served {
-            " · strict"
-        } else {
-            ""
-        };
-        let campaigns = if app.page.campaigns.is_empty() {
-            String::new()
-        } else {
-            format!(" · {} campaign(s)", app.page.campaigns.len())
-        };
-        Line::from(Span::styled(
-            format!(
-                "{}{} · {} principle(s){strict}",
-                header.summary, campaigns, header.counts.principles
-            ),
-            theme.dim(),
-        ))
-    };
+    let plotted = app.anim.plotted_rule_width(width);
+    let rule_line = Line::from(vec![
+        Span::styled("─".repeat(plotted), theme.hairline()),
+        Span::raw(" ".repeat(width.saturating_sub(plotted))),
+    ]);
 
-    let hairline = Line::from(Span::styled(
-        "─".repeat(area.width as usize),
-        theme.hairline(),
-    ));
-    let widget = Paragraph::new(vec![Line::from(row1), row2, hairline]);
-    frame.render_widget(widget, area);
+    frame.render_widget(Paragraph::new(vec![Line::from(line1), rule_line]), area);
 }
 
-fn draw_vertical_hairline(frame: &mut Frame, area: Rect, app: &App) {
-    let lines = (0..area.height)
-        .map(|_| Line::from(Span::styled("│", app.theme.hairline())))
-        .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines), area);
-}
-
-fn draw_tree(frame: &mut Frame, area: Rect, app: &App) {
-    let height = area.height as usize;
-    if height == 0 {
-        return;
-    }
-    let start = if app.selected >= height {
-        app.selected + 1 - height
-    } else {
-        0
+fn breadcrumbs(app: &App) -> Vec<String> {
+    let chap_title = |id: &str| {
+        chapters(&app.page)
+            .into_iter()
+            .find(|c| c.id == id)
+            .map_or_else(|| id.to_string(), |c| c.title)
     };
-    let end = (start + height).min(app.rows.len());
-    let mut lines = Vec::with_capacity(end.saturating_sub(start));
-    for (idx, row) in app.rows[start..end].iter().enumerate() {
-        let absolute = start + idx;
-        let is_selected = absolute == app.selected;
-        lines.push(render_tree_row(app, row, is_selected, area.width as usize));
-    }
-    if lines.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  No entries match this filter (press Esc to clear).",
-            app.theme.dim(),
-        )));
-    }
-    frame.render_widget(Paragraph::new(lines), area);
-}
-
-fn render_tree_row(app: &App, row: &TreeRow, selected: bool, max_width: usize) -> Line<'static> {
-    let theme = &app.theme;
-    let cursor = if selected {
-        Span::styled("› ", theme.selected_cursor())
-    } else {
-        Span::styled("  ", theme.dim())
-    };
-    let text_style = if selected {
-        theme.selected()
-    } else {
-        theme.fg()
-    };
-
-    match &row.kind {
-        NodeKind::Purpose => {
-            let purpose = app.page.purpose.as_ref().or(app.page.mission.as_ref());
-            let drafted = purpose.is_some_and(|p| p.lifecycle != "accepted");
-            let statement = purpose
-                .map(|p| p.statement.as_str())
-                .unwrap_or("No purpose set yet");
-            let mut spans = vec![cursor, Span::styled("PURPOSE ", theme.accent_bold())];
-            if drafted {
-                spans.push(Span::styled("Δ ", theme.delta()));
-            }
-            spans.push(Span::styled(
-                truncate(statement, max_width.saturating_sub(14)),
-                text_style,
-            ));
-            Line::from(spans)
-        }
-        NodeKind::Campaign(id) => {
-            let Some(campaign) = app.page.campaigns.iter().find(|c| c.id == *id) else {
-                return Line::from(vec![cursor, Span::raw(id.clone())]);
-            };
-            let active_filter = app.filter.campaign.as_deref() == Some(id.as_str());
-            let mut spans = vec![
-                cursor,
-                Span::styled(
-                    if active_filter { "● " } else { "○ " },
-                    if active_filter {
-                        theme.accent_bold()
-                    } else {
-                        theme.dim()
-                    },
-                ),
-                Span::styled("CAMPAIGN ", theme.dim()),
-            ];
-            if campaign.lifecycle != "accepted" {
-                spans.push(Span::styled("Δ ", theme.delta()));
-            }
-            spans.push(Span::styled(
-                truncate(&campaign.statement, max_width.saturating_sub(26)),
-                text_style,
-            ));
-            if let Some(measure) = campaign.measures.first() {
-                let progress = match measure.count {
-                    Some(count) if measure.met == Some(true) => {
-                        format!(" ✓ {count}→{}", measure.target)
-                    }
-                    Some(count) => format!(" {count}→{}", measure.target),
-                    None => format!(" →{}", measure.target),
-                };
-                spans.push(Span::styled(progress, theme.accent()));
-            } else if campaign.idle {
-                spans.push(Span::styled(" idle", theme.fail()));
-            }
-            Line::from(spans)
-        }
-        NodeKind::Principle(id) => {
-            let Some(principle) = find_principle(&app.page, id) else {
-                return Line::from(vec![cursor, Span::raw(id.clone())]);
-            };
-            let caret = if !row.collapsible {
-                "· "
-            } else if row.expanded {
-                "▾ "
+    match &app.current {
+        Page::Contents => Vec::new(),
+        Page::Campaign { id } => vec![format!("Campaign: {id}")],
+        Page::Category { id } => vec![chap_title(id)],
+        Page::Principle { category_id, .. } => vec![chap_title(category_id), "Principle".into()],
+        Page::Rule {
+            category_id,
+            principle_id,
+            id,
+        } => {
+            if principle_id.is_some() {
+                vec![chap_title(category_id), "Principle".into(), id.clone()]
             } else {
-                "▸ "
-            };
-            let tally = principle_tally(&app.page, principle);
-            let mut spans = vec![cursor, Span::styled(caret, theme.dim())];
-            if principle.lifecycle != "accepted" {
-                spans.push(Span::styled("Δ ", theme.delta()));
+                vec![chap_title(category_id), id.clone()]
             }
-            if let Some(category) = &principle.category {
-                spans.push(Span::styled(format!("[{category}] "), theme.dim()));
-            }
-            let badge = format_tally(&tally);
-            let reserve = 8 + principle.category.as_ref().map_or(0, |c| c.len() + 3) + badge.len();
-            spans.push(Span::styled(
-                truncate(&principle.statement, max_width.saturating_sub(reserve)),
-                text_style,
-            ));
-            spans.push(Span::styled(
-                format!(" {badge}"),
-                if tally.failing > 0 {
-                    theme.fail()
-                } else {
-                    theme.dim()
-                },
-            ));
-            Line::from(spans)
         }
-        NodeKind::UnlinkedGroup => {
-            let caret = if row.expanded { "▾ " } else { "▸ " };
-            Line::from(vec![
-                cursor,
-                Span::styled(caret, theme.dim()),
-                Span::styled("Unlinked rules", text_style),
-            ])
-        }
-        NodeKind::Rule(id) => {
-            let Some(rule) = find_rule(&app.page, id) else {
-                return Line::from(vec![cursor, Span::raw(id.clone())]);
-            };
-            let (glyph, glyph_style) = proof_glyph(rule, theme);
-            let strength_tag = match rule.strength {
-                "must" => "must".to_string(),
-                "tolerate" => format!("tol≤{}", rule.tolerated.unwrap_or(0)),
-                _ => "should".to_string(),
-            };
-            let strength_style = if rule.strength == "must" {
-                theme.accent()
-            } else {
-                theme.dim()
-            };
-            let kind_tag = if rule.validation == "soft" {
-                "rubric"
-            } else {
-                rule.check.kind
-            };
-            let mut spans = vec![
-                cursor,
-                Span::styled(format!("  {}", row.prefix), theme.hairline()),
-                Span::styled(format!("{glyph} "), glyph_style),
-            ];
-            if rule.lifecycle != "accepted" {
-                spans.push(Span::styled("Δ ", theme.delta()));
-            }
-            let tail = format!("  {strength_tag} · {kind_tag}");
-            spans.push(Span::styled(
-                truncate(&rule.statement, max_width.saturating_sub(tail.len() + 8)),
-                text_style,
-            ));
-            spans.push(Span::styled(format!("  {strength_tag}"), strength_style));
-            spans.push(Span::styled(format!(" · {kind_tag}"), theme.dim()));
-            Line::from(spans)
-        }
-        NodeKind::RetiredGroup => {
-            let caret = if row.expanded { "▾ " } else { "▸ " };
-            Line::from(vec![
-                cursor,
-                Span::styled(caret, theme.dim()),
-                Span::styled(format!("Retired ({})", app.page.retired.len()), theme.dim()),
-            ])
-        }
-        NodeKind::Retired(id) => Line::from(vec![
-            cursor,
-            Span::styled(format!("  {}", row.prefix), theme.hairline()),
-            Span::styled(id.clone(), theme.struck()),
-        ]),
-        NodeKind::ChangelogGroup => {
-            let caret = if row.expanded { "▾ " } else { "▸ " };
-            Line::from(vec![
-                cursor,
-                Span::styled(caret, theme.dim()),
-                Span::styled(
-                    format!("Changelog ({})", app.page.history.len()),
-                    theme.dim(),
-                ),
-            ])
-        }
-        NodeKind::Commit(commit) => {
-            let entry = app.page.history.iter().find(|h| h.commit == *commit);
-            let label = entry.map_or_else(
-                || commit[..commit.len().min(7)].to_string(),
-                |h| format!("{}  {}", short_day(&h.at), h.subject),
-            );
-            Line::from(vec![
-                cursor,
-                Span::styled(format!("  {}", row.prefix), theme.hairline()),
-                Span::styled(truncate(&label, max_width.saturating_sub(8)), text_style),
-            ])
-        }
+        Page::Changelog => vec!["Changelog".into()],
     }
 }
 
-fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
-    let padded = Rect {
-        x: area.x.saturating_add(1),
+fn draw_page_body(frame: &mut Frame, area: Rect, app: &App) {
+    let slide = app.anim.turn_offset_cols() as u16;
+    let body_area = Rect {
+        x: area.x.saturating_add(1 + slide),
         y: area.y,
-        width: area.width.saturating_sub(2),
+        width: area.width.saturating_sub(2 + slide),
         height: area.height,
     };
-    let lines = match app.selected_node() {
-        Some(NodeKind::Purpose) => purpose_detail(app),
-        Some(NodeKind::Campaign(id)) => app
-            .page
-            .campaigns
-            .iter()
-            .find(|c| c.id == *id)
-            .map(|c| campaign_detail(app, c))
-            .unwrap_or_default(),
-        Some(NodeKind::Principle(id)) => find_principle(&app.page, id)
-            .map(|p| principle_detail(app, p))
-            .unwrap_or_default(),
-        Some(NodeKind::Rule(id)) => find_rule(&app.page, id)
-            .map(|r| rule_detail(app, r))
-            .unwrap_or_default(),
-        Some(NodeKind::UnlinkedGroup) => vec![
-            Line::from(Span::styled("UNLINKED RULES", app.theme.bold())),
-            Line::from(""),
-            Line::from(Span::styled(
-                "These rules serve no named principle yet. Select a rule and press v to link it to a principle.",
-                app.theme.fg(),
-            )),
-        ],
-        Some(NodeKind::RetiredGroup) => vec![
-            Line::from(Span::styled("RETIRED ENTRIES", app.theme.bold())),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Retired rules and principles stay on record with their reason. Press Enter or Space to expand.",
-                app.theme.dim(),
-            )),
-        ],
-        Some(NodeKind::Retired(id)) => retired_detail(app, id),
-        Some(NodeKind::ChangelogGroup) => vec![
-            Line::from(Span::styled("CHANGELOG", app.theme.bold())),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Every commit that touched whetstone/rulebook.json, newest first. Press Enter or Space to expand.",
-                app.theme.dim(),
-            )),
-        ],
-        Some(NodeKind::Commit(commit)) => commit_detail(app, commit),
-        None => vec![Line::from(Span::styled(
-            "Select an entry in the tree.",
-            app.theme.dim(),
-        ))],
+    let width = body_area.width as usize;
+
+    let mut lines = match &app.current {
+        Page::Contents => render_contents_page(app, width),
+        Page::Campaign { id } => render_campaign_page(app, id, width),
+        Page::Category { id } => render_category_page(app, id, width),
+        Page::Principle { category_id, id } => render_principle_page(app, category_id, id, width),
+        Page::Rule { id, .. } => render_rule_page(app, id, width),
+        Page::Changelog => render_changelog_page(app, width),
     };
 
-    let paragraph = Paragraph::new(lines)
+    // Subtle staggered cascade during the 200ms page-turn wipe.
+    for (idx, line) in lines.iter_mut().enumerate() {
+        if !app.anim.row_visible(idx) {
+            *line = Line::from("");
+        }
+    }
+
+    let widget = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
-        .scroll((app.detail_scroll, 0));
-    frame.render_widget(paragraph, padded);
+        .scroll((app.scroll, 0));
+    frame.render_widget(widget, body_area);
 }
 
-fn purpose_detail(app: &App) -> Vec<Line<'static>> {
+fn render_contents_page(app: &App, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let mut lines = vec![
-        Line::from(Span::styled("PURPOSE", theme.accent_bold())),
+    let mut lines = Vec::new();
+    lines.push(Line::from(""));
+
+    // 1. Animated Isometric Whetstone Logo beside Wordmark & Metadata
+    let logo = render_stone_logo(&app.anim, theme);
+    let mode = if app.editable() {
+        "EDITING"
+    } else {
+        "READ-ONLY"
+    };
+    let strict = if app.page.principle_coverage.require_served {
+        " · strict"
+    } else {
+        ""
+    };
+    let counts_line = format!(
+        "{} · {} principle(s){strict}",
+        app.page.header.summary, app.page.header.counts.principles
+    );
+    let last_line = app
+        .page
+        .header
+        .last_change
+        .as_ref()
+        .map(|c| format!("Last updated {} by {}", short_day(&c.at), c.author))
+        .unwrap_or_else(|| "Not committed yet".into());
+
+    let meta_rows: [Line<'static>; 5] = [
+        Line::from(vec![
+            Span::styled("W H E T ", theme.bold()),
+            Span::styled("S T O N E", theme.accent_bold()),
+            Span::styled(format!("    [{mode}]"), theme.dim()),
+        ]),
+        Line::from(Span::styled(counts_line, theme.fg())),
+        Line::from(Span::styled(last_line, theme.dim())),
+        Line::from(Span::styled(
+            if app.page.health.items.is_empty() {
+                "✓ Gates & coverage look clean".to_string()
+            } else {
+                format!(
+                    "! {} item(s) to fix (press ! to inspect)",
+                    app.page.health.items.len()
+                )
+            },
+            if app.page.health.items.is_empty() {
+                theme.dim()
+            } else {
+                theme.fail()
+            },
+        )),
         Line::from(""),
     ];
-    if let Some(purpose) = app.page.purpose.as_ref().or(app.page.mission.as_ref()) {
-        lines.push(Line::from(Span::styled(
-            purpose.statement.clone(),
-            theme.bold(),
-        )));
-        if let Some(why) = &purpose.rationale {
+
+    for (stone_row, info_row) in logo.into_iter().zip(meta_rows) {
+        let mut combined = stone_row.spans;
+        combined.push(Span::raw("   "));
+        combined.extend(info_row.spans);
+        lines.push(Line::from(combined));
+    }
+
+    lines.push(Line::from(""));
+    lines.push(plotted_divider(app, width));
+    lines.push(Line::from(""));
+
+    // 2. Purpose / Mission right up top
+    let purpose = app.page.purpose.as_ref().or(app.page.mission.as_ref());
+    let drafted = purpose.is_some_and(|p| p.lifecycle != "accepted");
+    let mut eyebrow = vec![Span::styled("PURPOSE", theme.accent_bold())];
+    if drafted {
+        eyebrow.push(Span::styled("  Δ drafted", theme.delta()));
+    }
+    lines.push(Line::from(eyebrow));
+    lines.push(Line::from(""));
+    if let Some(p) = purpose {
+        lines.push(Line::from(Span::styled(p.statement.clone(), theme.bold())));
+        if let Some(why) = &p.rationale {
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled("WHY", theme.dim())));
-            lines.push(Line::from(Span::styled(why.clone(), theme.fg())));
+            lines.push(Line::from(Span::styled(why.clone(), theme.dim())));
         }
     } else {
         lines.push(Line::from(Span::styled(
-            "No purpose is set yet. Press e or n to draft one.",
+            "No purpose set yet. Press e or n to draft one.",
             theme.dim(),
         )));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "TRICKLE-DOWN OVERVIEW",
-        theme.dim(),
-    )));
-    lines.push(Line::from(Span::styled(
-        format!(
-            "Campaigns: {} · Categories: {} · Principles: {} · Rules: {}",
-            app.page.campaigns.len(),
-            app.page.categories.len(),
-            app.page.principles.len(),
-            app.page.header.counts.rules,
-        ),
-        theme.fg(),
-    )));
-    if !app.page.categories.is_empty() {
+
+    let targets = app.targets();
+    let chaps = chapters(&app.page);
+
+    // 3. Active Campaigns listed clearly beneath Purpose
+    if !app.page.campaigns.is_empty() {
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled("CATEGORIES", theme.dim())));
-        for category in &app.page.categories {
-            let owner = category
-                .owner
-                .as_deref()
-                .map(|o| format!(" · {o}"))
-                .unwrap_or_default();
+        lines.push(plotted_divider(app, width));
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled("CAMPAIGNS", theme.dim())));
+        lines.push(Line::from(""));
+
+        for (target_idx, target) in targets.iter().enumerate() {
+            let PageTarget::Campaign(cid) = target else {
+                continue;
+            };
+            let Some(camp) = find_campaign(&app.page, cid) else {
+                continue;
+            };
+            let selected = target_idx == app.cursor;
+            let num = format!("{}.", target_idx + 1);
+            let pnum = page_number(&app.page, &Page::Campaign { id: cid.clone() });
+            let measure_str = camp
+                .measures
+                .first()
+                .map(|m| match m.count {
+                    Some(c) if m.met == Some(true) => format!("✓ {}: {c}→{}", m.rule, m.target),
+                    Some(c) => format!("{}: {c}→{}", m.rule, m.target),
+                    None => format!("{}: →{}", m.rule, m.target),
+                })
+                .unwrap_or_else(|| {
+                    if camp.idle {
+                        "idle (nothing serves it)".into()
+                    } else {
+                        format!(
+                            "{} principle(s) · {} rule(s)",
+                            camp.principles.len(),
+                            camp.rules.len()
+                        )
+                    }
+                });
+            lines.push(dotted_toc_row(
+                selected,
+                &num,
+                &camp.statement,
+                &format!("p. {pnum} →"),
+                width,
+                theme,
+            ));
             lines.push(Line::from(vec![
-                Span::styled(format!("  [{}]{owner}", category.id), theme.bold()),
+                Span::raw("      "),
+                Span::styled(camp.status.to_uppercase(), theme.dim()),
+                Span::styled("  ·  ", theme.hairline()),
                 Span::styled(
-                    format!("  ({} principle(s))", category.principles.len()),
-                    theme.dim(),
+                    measure_str,
+                    if camp.idle {
+                        theme.fail()
+                    } else {
+                        theme.accent()
+                    },
                 ),
             ]));
+            lines.push(Line::from(""));
+        }
+    } else {
+        lines.push(Line::from(""));
+    }
+
+    // 4. Table of Contents — Categories + Changelog
+    lines.push(plotted_divider(app, width));
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled("TABLE OF CONTENTS", theme.dim()),
+        Span::styled(
+            if app.search.is_empty() {
+                "    (1–9 or Enter to turn page)".to_string()
+            } else {
+                format!("    filter: /{}", app.search)
+            },
+            theme.hairline(),
+        ),
+    ]));
+    lines.push(Line::from(""));
+
+    for (target_idx, target) in targets.iter().enumerate() {
+        let selected = target_idx == app.cursor;
+        let num = format!("{}.", target_idx + 1);
+        match target {
+            PageTarget::Category(cat_id) => {
+                let Some(chap) = chaps.iter().find(|c| c.id == *cat_id) else {
+                    continue;
+                };
+                let rule_count: usize = chap
+                    .principle_ids
+                    .iter()
+                    .filter_map(|pid| find_principle(&app.page, pid))
+                    .map(|p| p.served_by.len())
+                    .sum::<usize>()
+                    + chap.unlinked_rule_ids.len();
+                lines.push(dotted_toc_row(
+                    selected,
+                    &num,
+                    &chap.title,
+                    &format!("p. {} →", chap.page_num),
+                    width,
+                    theme,
+                ));
+                let mut sub = Vec::new();
+                if let Some(owner) = &chap.owner {
+                    sub.push(owner.clone());
+                }
+                if !chap.principle_ids.is_empty() {
+                    let n = chap.principle_ids.len();
+                    sub.push(format!(
+                        "{n} {}",
+                        if n == 1 { "principle" } else { "principles" }
+                    ));
+                }
+                sub.push(format!(
+                    "{rule_count} {}",
+                    if rule_count == 1 { "rule" } else { "rules" }
+                ));
+                lines.push(Line::from(vec![
+                    Span::raw("      "),
+                    Span::styled(sub.join(" · "), theme.dim()),
+                ]));
+                lines.push(Line::from(""));
+            }
+            PageTarget::Changelog => {
+                let c_page = changelog_page_num(&app.page);
+                lines.push(dotted_toc_row(
+                    selected,
+                    &num,
+                    "Changelog & Retired",
+                    &format!("p. {c_page} →"),
+                    width,
+                    theme,
+                ));
+                let mut sub = vec![format!(
+                    "{} {}",
+                    app.page.history.len(),
+                    if app.page.history.len() == 1 {
+                        "commit"
+                    } else {
+                        "commits"
+                    }
+                )];
+                if let Some(latest) = app.page.history.first() {
+                    sub.push(format!(
+                        "last {} by {}",
+                        short_day(&latest.at),
+                        latest.author
+                    ));
+                }
+                if !app.page.retired.is_empty() {
+                    sub.push(format!("{} retired", app.page.retired.len()));
+                }
+                lines.push(Line::from(vec![
+                    Span::raw("      "),
+                    Span::styled(sub.join(" · "), theme.dim()),
+                ]));
+                lines.push(Line::from(""));
+            }
+            _ => {}
         }
     }
-    if app.show_details {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled("DETAILS (d to hide)", theme.dim())));
-        lines.push(Line::from(Span::styled(
-            "  wh explain purpose",
-            theme.code(),
-        )));
-    }
+
     lines
 }
 
-fn campaign_detail(app: &App, campaign: &CampaignView) -> Vec<Line<'static>> {
+fn render_campaign_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let active_filter = app.filter.campaign.as_deref() == Some(campaign.id.as_str());
+    let Some(camp) = find_campaign(&app.page, id) else {
+        return vec![Line::from(Span::styled("Campaign not found.", theme.dim()))];
+    };
     let mut lines = vec![
+        Line::from(""),
         Line::from(vec![
             Span::styled("CAMPAIGN  ", theme.accent_bold()),
-            Span::styled(campaign.status.to_uppercase(), theme.dim()),
-            if active_filter {
-                Span::styled("  · FILTERING TREE (Space to clear)", theme.accent())
+            Span::styled(camp.status.to_uppercase(), theme.dim()),
+            if camp.lifecycle != "accepted" {
+                Span::styled("  Δ drafted", theme.delta())
             } else {
-                Span::styled("  · press Space to filter tree", theme.dim())
+                Span::raw("")
             },
         ]),
         Line::from(""),
-        Line::from(Span::styled(campaign.statement.clone(), theme.bold())),
+        Line::from(Span::styled(camp.statement.clone(), theme.bold())),
         Line::from(""),
-        Line::from(Span::styled("WHY", theme.dim())),
-        Line::from(Span::styled(campaign.why.clone(), theme.fg())),
+        Line::from(Span::styled(camp.why.clone(), theme.dim())),
     ];
-    if !campaign.measures.is_empty() {
+
+    if !camp.measures.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(plotted_divider(app, width));
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled("MEASURES", theme.dim())));
-        for measure in &campaign.measures {
-            let current = measure
-                .count
-                .map_or_else(|| "no count".into(), |c| c.to_string());
-            let met = match measure.met {
+        lines.push(Line::from(""));
+        for m in &camp.measures {
+            let count = m.count.map_or_else(|| "no count".into(), |c| c.to_string());
+            let status = match m.met {
                 Some(true) => "  ✓ met",
                 Some(false) => "  in progress",
                 None => "",
             };
             lines.push(Line::from(vec![
-                Span::styled(format!("  {}  ", measure.rule), theme.code()),
-                Span::styled(format!("{current} → {}{met}", measure.target), theme.bold()),
+                Span::styled("  │ ", theme.accent()),
+                Span::styled(format!("{}   ", m.rule), theme.code()),
+                Span::styled(format!("{count} → {}{status}", m.target), theme.bold()),
             ]));
         }
     }
+
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled("SERVED BY", theme.dim())));
-    if campaign.idle {
+    lines.push(plotted_divider(app, width));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "SERVING THIS CAMPAIGN",
+        theme.dim(),
+    )));
+    lines.push(Line::from(""));
+
+    let targets = app.targets();
+    if targets.is_empty() {
         lines.push(Line::from(Span::styled(
             "  ! Nothing serves this campaign yet.",
             theme.fail(),
         )));
     } else {
-        for principle_id in &campaign.principles {
-            let label = find_principle(&app.page, principle_id)
-                .map(|p| p.statement.as_str())
-                .unwrap_or(principle_id.as_str());
-            lines.push(Line::from(vec![
-                Span::styled("  principle  ", theme.dim()),
-                Span::styled(label.to_string(), theme.fg()),
-            ]));
-        }
-        for rule_id in &campaign.rules {
-            let label = find_rule(&app.page, rule_id)
-                .map(|r| r.statement.as_str())
-                .unwrap_or(rule_id.as_str());
-            lines.push(Line::from(vec![
-                Span::styled("  rule       ", theme.dim()),
-                Span::styled(label.to_string(), theme.fg()),
-            ]));
+        for (idx, target) in targets.iter().enumerate() {
+            let selected = idx == app.cursor;
+            let num = format!("{}.", idx + 1);
+            match target {
+                PageTarget::Principle { category_id, id } => {
+                    if let Some(p) = find_principle(&app.page, id) {
+                        let pnum = page_number(
+                            &app.page,
+                            &Page::Principle {
+                                category_id: category_id.clone(),
+                                id: id.clone(),
+                            },
+                        );
+                        lines.push(dotted_toc_row(
+                            selected,
+                            &num,
+                            &p.statement,
+                            &format!("p. {pnum} →"),
+                            width,
+                            theme,
+                        ));
+                        lines.push(Line::from(vec![
+                            Span::raw("      "),
+                            Span::styled(
+                                format!("principle · {}", principle_tally(&app.page, p).summary()),
+                                theme.dim(),
+                            ),
+                        ]));
+                        lines.push(Line::from(""));
+                    }
+                }
+                PageTarget::Rule {
+                    category_id,
+                    principle_id,
+                    id,
+                } => {
+                    if let Some(r) = find_rule(&app.page, id) {
+                        let pnum = page_number(
+                            &app.page,
+                            &Page::Rule {
+                                category_id: category_id.clone(),
+                                principle_id: principle_id.clone(),
+                                id: id.clone(),
+                            },
+                        );
+                        lines.push(dotted_toc_row(
+                            selected,
+                            &num,
+                            &r.statement,
+                            &format!("p. {pnum} →"),
+                            width,
+                            theme,
+                        ));
+                        lines.push(rule_subtitle_line(r, theme));
+                        lines.push(Line::from(""));
+                    }
+                }
+                _ => {}
+            }
         }
     }
-    if app.show_details {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled("DETAILS (d to hide)", theme.dim())));
-        lines.push(Line::from(Span::styled(
-            format!("  id: {}", campaign.id),
-            theme.dim(),
-        )));
-        for command in campaign.commands.values() {
-            lines.push(Line::from(Span::styled(
-                format!("  {command}"),
-                theme.code(),
-            )));
-        }
-    }
+
     lines
 }
 
-fn principle_detail(app: &App, principle: &PrincipleView) -> Vec<Line<'static>> {
+fn render_category_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let tally = principle_tally(&app.page, principle);
-    let mut header = vec![Span::styled("PRINCIPLE", theme.accent_bold())];
-    if let Some(category) = &principle.category {
-        header.push(Span::styled(format!("  [{category}]"), theme.bold()));
-    }
-    if let Some(owner) = &principle.owner {
-        header.push(Span::styled(format!(" · {owner}"), theme.dim()));
-    }
-    if let Some(campaign) = &principle.campaign {
-        header.push(Span::styled(format!("  → {campaign}"), theme.dim()));
+    let Some(chap): Option<Chapter> = chapters(&app.page).into_iter().find(|c| c.id == id) else {
+        return vec![Line::from(Span::styled("Category not found.", theme.dim()))];
+    };
+
+    let mut eyebrow = vec![Span::styled("CATEGORY", theme.accent_bold())];
+    if let Some(owner) = &chap.owner {
+        eyebrow.push(Span::styled(format!("  ·  {owner}"), theme.dim()));
     }
 
     let mut lines = vec![
-        Line::from(header),
         Line::from(""),
-        Line::from(Span::styled(principle.statement.clone(), theme.bold())),
+        Line::from(eyebrow),
+        Line::from(""),
+        Line::from(Span::styled(chap.title.clone(), theme.bold())),
     ];
-    if let Some(why) = &principle.rationale {
+    if let Some(stmt) = &chap.statement {
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled("WHY", theme.dim())));
-        lines.push(Line::from(Span::styled(why.clone(), theme.fg())));
+        lines.push(Line::from(Span::styled(stmt.clone(), theme.dim())));
     }
-    if !principle.yields_to.is_empty() {
+
+    lines.push(Line::from(""));
+    lines.push(plotted_divider(app, width));
+    lines.push(Line::from(""));
+
+    let targets = app.targets();
+    let heading = if !chap.principle_ids.is_empty() {
+        format!("PRINCIPLES ({})", chap.principle_ids.len())
+    } else {
+        format!("RULES ({})", chap.unlinked_rule_ids.len())
+    };
+    lines.push(Line::from(vec![
+        Span::styled(heading, theme.dim()),
+        Span::styled("    (choose one to turn the page)", theme.hairline()),
+    ]));
+    lines.push(Line::from(""));
+
+    if targets.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  No entries in this category yet. Press n to draft one.",
+            theme.dim(),
+        )));
+    } else {
+        for (idx, target) in targets.iter().enumerate() {
+            let selected = idx == app.cursor;
+            let num = format!("{}.", idx + 1);
+            match target {
+                PageTarget::Principle { category_id, id } => {
+                    let Some(p) = find_principle(&app.page, id) else {
+                        continue;
+                    };
+                    let pnum = page_number(
+                        &app.page,
+                        &Page::Principle {
+                            category_id: category_id.clone(),
+                            id: id.clone(),
+                        },
+                    );
+                    let tally = principle_tally(&app.page, p);
+                    lines.push(dotted_toc_row(
+                        selected,
+                        &num,
+                        &p.statement,
+                        &format!("p. {pnum} →"),
+                        width,
+                        theme,
+                    ));
+                    let mut sub = vec![Span::raw("      ")];
+                    if p.lifecycle != "accepted" {
+                        sub.push(Span::styled("Δ drafted  ·  ", theme.delta()));
+                    }
+                    sub.push(Span::styled(
+                        tally.summary(),
+                        if tally.failing > 0 {
+                            theme.fail()
+                        } else {
+                            theme.dim()
+                        },
+                    ));
+                    if let Some(y) = p.yields_to.first() {
+                        sub.push(Span::styled(
+                            format!("  ·  yields to {}", y.principle),
+                            theme.dim(),
+                        ));
+                    }
+                    lines.push(Line::from(sub));
+                    lines.push(Line::from(""));
+                }
+                PageTarget::Rule {
+                    category_id,
+                    principle_id,
+                    id,
+                } => {
+                    let Some(r) = find_rule(&app.page, id) else {
+                        continue;
+                    };
+                    let pnum = page_number(
+                        &app.page,
+                        &Page::Rule {
+                            category_id: category_id.clone(),
+                            principle_id: principle_id.clone(),
+                            id: id.clone(),
+                        },
+                    );
+                    lines.push(dotted_toc_row(
+                        selected,
+                        &num,
+                        &r.statement,
+                        &format!("p. {pnum} →"),
+                        width,
+                        theme,
+                    ));
+                    lines.push(rule_subtitle_line(r, theme));
+                    lines.push(Line::from(""));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    lines
+}
+
+fn render_principle_page(
+    app: &App,
+    category_id: &str,
+    id: &str,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let theme = &app.theme;
+    let Some(p) = find_principle(&app.page, id) else {
+        return vec![Line::from(Span::styled(
+            "Principle not found.",
+            theme.dim(),
+        ))];
+    };
+    let tally = principle_tally(&app.page, p);
+
+    let mut eyebrow = vec![Span::styled("PRINCIPLE", theme.accent_bold())];
+    if let Some(cat) = &p.category {
+        eyebrow.push(Span::styled(format!("  ·  {cat}"), theme.dim()));
+    }
+    if let Some(owner) = &p.owner {
+        eyebrow.push(Span::styled(format!("  ·  {owner}"), theme.dim()));
+    }
+    if p.lifecycle != "accepted" {
+        eyebrow.push(Span::styled("  Δ drafted", theme.delta()));
+    }
+
+    let mut lines = vec![
+        Line::from(""),
+        Line::from(eyebrow),
+        Line::from(""),
+        Line::from(Span::styled(p.statement.clone(), theme.bold())),
+    ];
+    if let Some(why) = &p.rationale {
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled("YIELDS TO", theme.dim())));
-        for yielded in &principle.yields_to {
+        lines.push(Line::from(Span::styled(why.clone(), theme.dim())));
+    }
+    if !p.yields_to.is_empty() {
+        lines.push(Line::from(""));
+        for y in &p.yields_to {
             lines.push(Line::from(vec![
-                Span::styled(format!("  {}  ", yielded.principle), theme.bold()),
-                Span::styled(yielded.reason.clone(), theme.fg()),
+                Span::styled("│ ", theme.hairline()),
+                Span::styled("YIELDS TO  ", theme.dim()),
+                Span::styled(format!("{} — ", y.principle), theme.bold()),
+                Span::styled(y.reason.clone(), theme.dim()),
             ]));
         }
     }
+
+    lines.push(Line::from(""));
+    lines.push(plotted_divider(app, width));
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
-        Span::styled("COVERAGE  ", theme.dim()),
-        Span::styled(format_tally(&tally), theme.bold()),
+        Span::styled(
+            format!("RULES SERVING THIS PRINCIPLE ({})", p.served_by.len()),
+            theme.dim(),
+        ),
+        Span::styled(format!("    {}", tally.summary()), theme.hairline()),
     ]));
-    if principle.served_by.is_empty() {
+    lines.push(Line::from(""));
+
+    let targets = app.targets();
+    if targets.is_empty() {
         lines.push(Line::from(Span::styled(
-            format!("  ! No rule serves this yet. {}", principle.hint),
+            format!("  ! No rule serves this principle yet. {}", p.hint),
             theme.fail(),
         )));
         if app.editable() {
+            lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                "  Press n to draft a hard rule or soft rubric serving this principle.",
+                "  Press n to draft a hard check or a 3-criterion soft rubric serving this principle.",
                 theme.dim(),
             )));
         }
     } else {
-        for rule_id in &principle.served_by {
-            if let Some(rule) = find_rule(&app.page, rule_id) {
-                let (glyph, glyph_style) = proof_glyph(rule, theme);
-                lines.push(Line::from(vec![
-                    Span::styled("  ", theme.dim()),
-                    Span::styled(format!("{glyph} "), glyph_style),
-                    Span::styled(rule.statement.clone(), theme.fg()),
-                    Span::styled(
-                        format!("  ({} · {})", rule.strength, rule.validation),
-                        theme.dim(),
-                    ),
-                ]));
-            }
+        for (idx, target) in targets.iter().enumerate() {
+            let PageTarget::Rule { id: rid, .. } = target else {
+                continue;
+            };
+            let Some(r) = find_rule(&app.page, rid) else {
+                continue;
+            };
+            let selected = idx == app.cursor;
+            let num = format!("{}.", idx + 1);
+            let pnum = page_number(
+                &app.page,
+                &Page::Rule {
+                    category_id: category_id.to_string(),
+                    principle_id: Some(id.to_string()),
+                    id: rid.clone(),
+                },
+            );
+            lines.push(dotted_toc_row(
+                selected,
+                &num,
+                &r.statement,
+                &format!("p. {pnum} →"),
+                width,
+                theme,
+            ));
+            lines.push(rule_subtitle_line(r, theme));
+            lines.push(Line::from(""));
         }
     }
+
     if app.show_details {
+        lines.push(plotted_divider(app, width));
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled("DETAILS (d to hide)", theme.dim())));
         lines.push(Line::from(Span::styled(
-            format!("  id: {} · source: {}", principle.id, principle.source),
+            "MARGIN NOTES (d to hide)",
             theme.dim(),
         )));
-        for command in principle.commands.values() {
-            lines.push(Line::from(Span::styled(
-                format!("  {command}"),
-                theme.code(),
-            )));
+        lines.push(Line::from(Span::styled(
+            format!("  id: {}  ·  source: {}", p.id, p.source),
+            theme.dim(),
+        )));
+        for cmd in p.commands.values() {
+            lines.push(Line::from(Span::styled(format!("  {cmd}"), theme.code())));
         }
     }
+
     lines
 }
 
-fn rule_detail(app: &App, rule: &RuleView) -> Vec<Line<'static>> {
+fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let mut lines = Vec::new();
+    let Some(r) = find_rule(&app.page, id) else {
+        return vec![Line::from(Span::styled("Rule not found.", theme.dim()))];
+    };
 
-    // 1. Statement + Revision delta
-    let mut title = vec![Span::styled(rule.statement.clone(), theme.bold())];
-    if rule.lifecycle != "accepted" {
-        title.push(Span::styled("  Δ drafted", theme.delta()));
+    let mut eyebrow = vec![
+        Span::styled("RULE  ·  ", theme.accent_bold()),
+        Span::styled(r.id.clone(), theme.dim()),
+    ];
+    if r.lifecycle != "accepted" {
+        eyebrow.push(Span::styled("   Δ drafted", theme.delta()));
     }
-    lines.push(Line::from(title));
-    lines.push(Line::from(""));
 
-    // 2. Two-Axis Gate + Validation Line (never conflating strength & hard/soft)
-    let gate_text = match rule.strength {
-        "must" => "MUST (blocks gate)".to_string(),
-        "tolerate" => format!(
-            "TOLERATE ≤ {} (blocks rises above count)",
-            rule.tolerated.unwrap_or(0)
+    let mut lines = vec![
+        Line::from(""),
+        Line::from(eyebrow),
+        Line::from(""),
+        Line::from(Span::styled(r.statement.clone(), theme.bold())),
+        Line::from(""),
+        Line::from(Span::styled(r.rationale.clone(), theme.dim())),
+        Line::from(""),
+    ];
+
+    // Crisp 3-stamp status row: Gate strength | Validation | Proof
+    let gate_stamp = match r.strength {
+        "must" => ("MUST · blocks gate".to_string(), theme.accent_bold()),
+        "tolerate" => (
+            format!("TOLERATE ≤ {} · blocks rises", r.tolerated.unwrap_or(0)),
+            theme.bold(),
         ),
-        _ => "SHOULD (reports; never blocks)".to_string(),
+        _ => ("SHOULD · reports".to_string(), theme.dim()),
     };
-    let gate_style = if rule.strength == "must" {
-        theme.accent_bold()
+    let val_stamp = if r.validation == "soft" {
+        let count = r.rubric.as_ref().map_or(0, |rb| rb.criteria.len());
+        (format!("SOFT RUBRIC ({count} criteria)"), theme.bold())
     } else {
-        theme.bold()
+        (format!("HARD · {}", r.check.kind), theme.bold())
     };
+    let (proof_glyph, proof_label, proof_style) = proof_parts(r, theme);
+
     lines.push(Line::from(vec![
-        Span::styled("GATE        ", theme.dim()),
-        Span::styled(gate_text, gate_style),
+        Span::styled("[ ", theme.hairline()),
+        Span::styled(gate_stamp.0, gate_stamp.1),
+        Span::styled(" ]   [ ", theme.hairline()),
+        Span::styled(val_stamp.0, val_stamp.1),
+        Span::styled(" ]   [ ", theme.hairline()),
+        Span::styled(format!("{proof_glyph} {proof_label}"), proof_style),
+        Span::styled(" ]", theme.hairline()),
     ]));
 
-    let (glyph, glyph_style) = proof_glyph(rule, theme);
-    let proof_label = rule
-        .proof
-        .as_ref()
-        .map_or("not run", |p| proof_state_label(p.state));
-    if rule.validation == "soft" {
-        let count = rule.rubric.as_ref().map_or(0, |r| r.criteria.len());
-        lines.push(Line::from(vec![
-            Span::styled("VALIDATION  ", theme.dim()),
-            Span::styled(format!("SOFT RUBRIC ({count} criteria)  "), theme.bold()),
-            Span::styled(format!("{glyph} {proof_label}"), glyph_style),
-        ]));
-    } else {
-        let stages = rule
-            .stages
-            .iter()
-            .filter(|s| s.runs)
-            .map(|s| s.label)
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let stages = if stages.is_empty() {
-            "manual".to_string()
-        } else {
-            stages
-        };
-        lines.push(Line::from(vec![
-            Span::styled("VALIDATION  ", theme.dim()),
-            Span::styled(format!("HARD · {}  ", rule.check.kind), theme.bold()),
-            Span::styled(format!("[{stages}]  "), theme.dim()),
-            Span::styled(format!("{glyph} {proof_label}"), glyph_style),
-        ]));
-    }
-
-    // 3. Why
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled("WHY", theme.dim())));
-    lines.push(Line::from(Span::styled(rule.rationale.clone(), theme.fg())));
-
-    // 4. How it validates (Hard command/query OR Soft rubric criteria)
+    lines.push(plotted_divider(app, width));
     lines.push(Line::from(""));
-    if let Some(rubric) = &rule.rubric {
+
+    // Validation Body: Soft Rubric checklist OR Hard check + Gate Pass + Examples/CLI tests
+    if let Some(rubric) = &r.rubric {
         lines.push(Line::from(vec![
-            Span::styled("RUBRIC  ", theme.dim()),
-            Span::styled(format!("judges {}", rubric.scope), theme.bold()),
+            Span::styled("SOFT VALIDATION  ·  RUBRIC", theme.dim()),
+            Span::styled("    (judged by host, never blocks)", theme.hairline()),
         ]));
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::styled("Judges: ", theme.dim()),
+            Span::styled(rubric.scope.clone(), theme.bold()),
+        ]));
+        lines.push(Line::from(""));
+
         for (index, criterion) in rubric.criteria.iter().enumerate() {
-            lines.push(Line::from(""));
             lines.push(Line::from(vec![
-                Span::styled(format!("  {}. ", index + 1), theme.accent_bold()),
+                Span::styled(format!("{}. ", index + 1), theme.accent_bold()),
                 Span::styled(criterion.question.clone(), theme.bold()),
             ]));
             for example in &criterion.examples {
-                let tag = if example.expected == "flag" {
-                    Span::styled("     flag: ", theme.fail())
-                } else {
-                    Span::styled("     pass: ", theme.dim())
-                };
                 let snippet = example.input.lines().next().unwrap_or_default().trim();
+                let (tag, tag_style) = if example.expected == "flag" {
+                    ("FLAG", theme.fail())
+                } else {
+                    ("PASS", theme.proven())
+                };
                 lines.push(Line::from(vec![
-                    tag,
+                    Span::styled("   │ ", theme.hairline()),
+                    Span::styled(format!("{tag:<4}  "), tag_style),
                     Span::styled(snippet.to_string(), theme.code()),
                     Span::styled(format!("  — {}", example.reason), theme.dim()),
                 ]));
             }
             if let Some(unsure) = &criterion.unsure {
                 lines.push(Line::from(vec![
-                    Span::styled("     unsure: ", theme.dim()),
+                    Span::styled("   │ ", theme.hairline()),
+                    Span::styled("unsure: ", theme.dim()),
                     Span::styled(unsure.clone(), theme.dim()),
                 ]));
             }
+            lines.push(Line::from(""));
         }
     } else {
-        let lang = rule
+        let lang = r
             .check
             .language
             .as_deref()
             .map(|l| format!(" ({l})"))
             .unwrap_or_default();
         lines.push(Line::from(Span::styled(
-            format!("CHECKED BY  {}{lang}", rule.check.label),
+            format!("HARD VALIDATION  ·  {}{lang}", r.check.label.to_uppercase()),
             theme.dim(),
         )));
-        lines.push(Line::from(Span::styled(
-            format!("  {}", rule.check.command),
-            theme.code(),
-        )));
-
-        // Proof & examples summary
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
-            Span::styled("PROOF & EXAMPLES  ", theme.dim()),
+            Span::styled("│ ", theme.accent()),
+            Span::styled(r.check.command.clone(), theme.code()),
+        ]));
+        lines.push(Line::from(""));
+
+        // Signature animated Gate-Pass stage sweep (commit -> push -> CI)
+        let stage_pairs: Vec<(bool, &str)> = r.stages.iter().map(|s| (s.runs, s.label)).collect();
+        let (stage_line, sweep_line) = render_gate_pass_stages(&stage_pairs, &app.anim, theme);
+        lines.push(stage_line);
+        lines.push(sweep_line);
+        lines.push(Line::from(""));
+
+        // Proof & Examples / CLI tests
+        lines.push(Line::from(vec![
+            Span::styled("PROOF & EXAMPLES", theme.dim()),
             Span::styled(
-                rule.proof
-                    .as_ref()
-                    .map(|p| p.summary.clone())
-                    .unwrap_or_else(|| "Run f to check fixtures.".into()),
-                theme.fg(),
+                format!(
+                    "    {}",
+                    r.proof
+                        .as_ref()
+                        .map(|p| p.summary.as_str())
+                        .unwrap_or("press f to run fixtures")
+                ),
+                theme.hairline(),
             ),
         ]));
-        if let Some(proof) = &rule.proof {
-            for example in &proof.examples {
-                let expected = if example.expected == crate::domain::ExampleVerdict::Flag {
-                    "must flag"
+        lines.push(Line::from(""));
+
+        if let Some(proof) = &r.proof {
+            for (idx, ex) in proof.examples.iter().enumerate() {
+                let is_flag = ex.expected == crate::domain::ExampleVerdict::Flag;
+                let (tag, tag_style) = if is_flag {
+                    ("MUST FLAG", theme.fail())
                 } else {
-                    "must pass"
+                    ("MUST PASS", theme.proven())
                 };
-                let (mark, mark_style) = if example.holds {
-                    ("✓", theme.proven())
+                let (mark, mark_style) = if ex.holds {
+                    ("✓ held", theme.proven())
                 } else {
-                    ("✗", theme.fail())
+                    ("✗ did not hold", theme.fail())
                 };
-                let loc = example
+                let loc = ex
                     .path
                     .as_deref()
-                    .or(example.fixture.as_deref())
-                    .map(|p| format!(" [{p}]"))
+                    .or(ex.fixture.as_deref())
+                    .map(|p| format!("  {p}"))
                     .unwrap_or_default();
                 lines.push(Line::from(vec![
-                    Span::styled(format!("  {mark} "), mark_style),
-                    Span::styled(format!("{expected}{loc}: "), theme.dim()),
-                    Span::styled(example.reason.clone(), theme.fg()),
+                    Span::styled(
+                        "┃ ",
+                        if is_flag {
+                            theme.accent()
+                        } else {
+                            theme.hairline()
+                        },
+                    ),
+                    Span::styled(format!("{tag}  "), tag_style),
+                    Span::styled(mark, mark_style),
+                    Span::styled(loc, theme.dim()),
+                    Span::styled(format!("  — {}", ex.reason), theme.dim()),
                 ]));
-                if !example.holds && !example.detail.is_empty() {
-                    lines.push(Line::from(Span::styled(
-                        format!("    {}", example.detail),
-                        theme.fail(),
-                    )));
+                if let Some(raw) = r
+                    .examples
+                    .get(idx)
+                    .and_then(|v| v.get("input"))
+                    .and_then(|v| v.as_str())
+                {
+                    for code_line in raw.lines().take(4) {
+                        lines.push(Line::from(vec![
+                            Span::styled("│   ", theme.hairline()),
+                            Span::styled(code_line.to_string(), theme.code()),
+                        ]));
+                    }
                 }
+                if !ex.holds && !ex.detail.is_empty() {
+                    lines.push(Line::from(vec![
+                        Span::styled("│   ", theme.fail()),
+                        Span::styled(ex.detail.clone(), theme.fail()),
+                    ]));
+                }
+                lines.push(Line::from(""));
             }
         }
     }
 
-    // 5. Progressive Disclosure: Mechanical Details folded behind `d`
-    lines.push(Line::from(""));
-    let scope_summary = if rule.paths.is_empty() {
+    // Quiet folded Margin notes at bottom (paths, exclusions, sweep, history, CLI)
+    let scope_summary = if r.paths.is_empty() {
         "whole repo".to_string()
     } else {
-        rule.paths.join(", ")
+        r.paths.join(", ")
     };
+    lines.push(plotted_divider(app, width));
+    lines.push(Line::from(""));
     if !app.show_details {
         lines.push(Line::from(vec![
-            Span::styled("▸ Details (press d): ", theme.dim()),
+            Span::styled("▸ Margin notes (press d): ", theme.dim()),
             Span::styled(
                 format!(
                     "{scope_summary} · {} · {} · P{} · {} commit(s)",
-                    rule.mode,
-                    rule.sweep.class,
-                    rule.sweep.priority,
-                    rule.history.len()
+                    r.mode,
+                    r.sweep.class,
+                    r.sweep.priority,
+                    r.history.len()
                 ),
-                theme.dim(),
+                theme.hairline(),
             ),
         ]));
     } else {
         lines.push(Line::from(Span::styled(
-            "▾ DETAILS (press d to fold)",
+            "▾ MARGIN NOTES (press d to fold)",
             theme.dim(),
         )));
-        lines.push(Line::from(format!("  Applies to: {scope_summary}")));
-        if !rule.exclude.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(format!("  Applies to   {scope_summary}")));
+        if !r.exclude.is_empty() {
             lines.push(Line::from(format!(
-                "  Except:     {}",
-                rule.exclude.join(", ")
+                "  Except       {}",
+                r.exclude.join(", ")
             )));
         }
         lines.push(Line::from(format!(
-            "  Mode:       {} · Batch: {}",
-            rule.mode,
-            rule.batch.unwrap_or("one per flag")
+            "  Mode         {}  ·  Batch: {}",
+            r.mode,
+            r.batch.unwrap_or("one per flag")
         )));
         lines.push(Line::from(format!(
-            "  Sweep:      {} (P{})",
-            rule.sweep.label, rule.sweep.priority
+            "  Sweep        {} (P{})",
+            r.sweep.label, r.sweep.priority
         )));
-        if let Some(serves) = &rule.serves {
-            lines.push(Line::from(format!(
-                "  Serves:     {} — {}",
-                serves.id, serves.statement
-            )));
+        if let Some(serves) = &r.serves {
+            lines.push(Line::from(format!("  Serves       {}", serves.id)));
         }
-        if let Some(campaign) = &rule.campaign {
-            lines.push(Line::from(format!("  Campaign:   {campaign}")));
+        if let Some(campaign) = &r.campaign {
+            lines.push(Line::from(format!("  Campaign     {campaign}")));
         }
         lines.push(Line::from(format!(
-            "  Id:         {} ({})",
-            rule.id,
-            &rule.digest[..rule.digest.len().min(12)]
+            "  Digest       {}",
+            &r.digest[..r.digest.len().min(16)]
         )));
-        if !rule.history.is_empty() {
-            lines.push(Line::from(Span::styled("  History:", theme.dim())));
-            for event in rule.history.iter().take(5) {
+        if !r.history.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("  History", theme.dim())));
+            for ev in r.history.iter().take(4) {
                 lines.push(Line::from(Span::styled(
                     format!(
                         "    {}  {}  {}  {}",
-                        short_day(&event.at),
-                        event.action,
-                        event.author,
-                        event.subject
+                        short_day(&ev.at),
+                        ev.action,
+                        ev.author,
+                        ev.subject
                     ),
                     theme.dim(),
                 )));
             }
         }
-        lines.push(Line::from(Span::styled(
-            "  Terminal commands:",
-            theme.dim(),
-        )));
-        for command in rule.commands.values() {
-            lines.push(Line::from(Span::styled(
-                format!("    {command}"),
-                theme.code(),
-            )));
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled("  Terminal", theme.dim())));
+        for cmd in r.commands.values() {
+            lines.push(Line::from(Span::styled(format!("    {cmd}"), theme.code())));
         }
     }
 
     lines
 }
 
-fn retired_detail(app: &App, id: &str) -> Vec<Line<'static>> {
+fn render_changelog_page(app: &App, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let Some(entry) = app.page.retired.iter().find(|r| r.id == id) else {
-        return Vec::new();
-    };
     let mut lines = vec![
-        Line::from(Span::styled("RETIRED", theme.dim())),
         Line::from(""),
-        Line::from(Span::styled(entry.id.clone(), theme.struck())),
+        Line::from(Span::styled(
+            "DECISION LOG  ·  GIT HISTORY",
+            theme.accent_bold(),
+        )),
         Line::from(""),
-        Line::from(Span::styled("REASON", theme.dim())),
-        Line::from(Span::styled(entry.reason.clone(), theme.fg())),
+        Line::from(Span::styled("Changelog", theme.bold())),
+        Line::from(Span::styled(
+            "Every commit that touched whetstone/rulebook.json, newest first.",
+            theme.dim(),
+        )),
+        Line::from(""),
+        plotted_divider(app, width),
+        Line::from(""),
     ];
-    if let Some(when) = &entry.retired_in {
-        lines.push(Line::from(""));
+
+    if app.page.history.is_empty() {
         lines.push(Line::from(Span::styled(
-            format!(
-                "Retired on {} by {} ({})",
-                short_day(&when.at),
-                when.author,
-                &when.commit[..when.commit.len().min(7)]
-            ),
+            "No commit has touched the rulebook yet.",
             theme.dim(),
         )));
+    } else {
+        for entry in &app.page.history {
+            lines.push(Line::from(vec![
+                Span::styled(format!("{}  ", short_day(&entry.at)), theme.dim()),
+                Span::styled(entry.subject.clone(), theme.bold()),
+                Span::styled(
+                    format!("   {} · {}", entry.author, entry.short),
+                    theme.dim(),
+                ),
+            ]));
+            if let Some(note) = entry
+                .body
+                .split("\n\n")
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                lines.push(Line::from(vec![
+                    Span::styled("  │ ", theme.hairline()),
+                    Span::styled(note.to_string(), theme.fg()),
+                ]));
+            }
+            lines.push(Line::from(vec![
+                Span::styled("  │ ", theme.hairline()),
+                Span::styled(entry.summary.clone(), theme.dim()),
+            ]));
+            append_diff_lines(&mut lines, &entry.changes, theme);
+        }
     }
+
+    if !app.page.retired.is_empty() {
+        lines.push(plotted_divider(app, width));
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("RETIRED ENTRIES ({})", app.page.retired.len()),
+            theme.dim(),
+        )));
+        lines.push(Line::from(""));
+        for entry in &app.page.retired {
+            let when = entry
+                .retired_in
+                .as_ref()
+                .map(|w| format!("  ({} · {})", short_day(&w.at), w.author))
+                .unwrap_or_default();
+            lines.push(Line::from(vec![
+                Span::styled(entry.id.clone(), theme.struck()),
+                Span::styled(when, theme.dim()),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled("  ", theme.dim()),
+                Span::styled(entry.reason.clone(), theme.dim()),
+            ]));
+            lines.push(Line::from(""));
+        }
+    }
+
     lines
 }
 
-fn commit_detail(app: &App, commit: &str) -> Vec<Line<'static>> {
+fn draw_folio_footer(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let Some(entry) = app.page.history.iter().find(|h| h.commit == commit) else {
-        return Vec::new();
+    let width = area.width as usize;
+    let top_rule = Line::from(Span::styled("─".repeat(width), theme.hairline()));
+
+    let back_label = match parent_page(&app.current) {
+        None => "Start of rulebook".to_string(),
+        Some(Page::Contents) => "← Contents".to_string(),
+        Some(Page::Category { id }) => {
+            let name = chapters(&app.page)
+                .into_iter()
+                .find(|c| c.id == id)
+                .map_or(id, |c| c.title);
+            format!("← {name}")
+        }
+        Some(Page::Principle { .. }) => "← Principle".to_string(),
+        Some(_) => "← Back".to_string(),
     };
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled("COMMIT  ", theme.accent_bold()),
-            Span::styled(entry.short.clone(), theme.code()),
-            Span::styled(
-                format!("  {} · {}", short_day(&entry.at), entry.author),
-                theme.dim(),
-            ),
-        ]),
-        Line::from(""),
-        Line::from(Span::styled(entry.subject.clone(), theme.bold())),
-        Line::from(Span::styled(entry.summary.clone(), theme.dim())),
-        Line::from(""),
-    ];
-    append_diff_lines(&mut lines, &entry.changes, theme);
-    lines
+
+    let mut right_hints: Vec<(&str, &str)> = if app.in_setup() {
+        vec![
+            ("↑↓", "move"),
+            ("Enter", "act"),
+            ("a", "accept"),
+            ("Esc", "contents"),
+            ("q", "quit"),
+        ]
+    } else if matches!(app.current, Page::Rule { .. }) {
+        let mut h = Vec::new();
+        if sibling_rule(&app.page, &app.current, -1).is_some()
+            || sibling_rule(&app.page, &app.current, 1).is_some()
+        {
+            h.push(("[ ]", "prev/next"));
+        }
+        h.push(("d", if app.show_details { "less" } else { "notes" }));
+        h.push(("f", "fixtures"));
+        if app.editable() {
+            h.push(("s", "strength"));
+            h.push(("e", "edit"));
+        }
+        h.push(("?", "help"));
+        h.push(("q", "quit"));
+        h
+    } else if matches!(app.current, Page::Changelog) {
+        vec![
+            ("↑↓", "scroll"),
+            ("c", "contents"),
+            ("?", "help"),
+            ("q", "quit"),
+        ]
+    } else {
+        let mut h = vec![("↑↓", "move"), ("1-9/Enter", "turn")];
+        if app.editable() {
+            h.push(("e", "edit"));
+            h.push(("n", "new"));
+        }
+        if app.page.pending.is_some() {
+            h.push(("p", "pending"));
+        }
+        h.push(("?", "help"));
+        h.push(("q", "quit"));
+        h
+    };
+
+    let mut spans = vec![Span::styled(back_label.clone(), theme.dim())];
+    let right_text_len: usize = right_hints
+        .iter()
+        .map(|(k, v)| k.chars().count() + 1 + v.chars().count())
+        .sum::<usize>()
+        + right_hints.len().saturating_sub(1) * 3;
+    let pad = width.saturating_sub(back_label.chars().count() + right_text_len);
+    if pad > 1 {
+        spans.push(Span::raw(" ".repeat(pad)));
+    } else {
+        spans.push(Span::raw("  "));
+        right_hints.truncate(4);
+    }
+
+    for (idx, (k, v)) in right_hints.into_iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::styled(" · ", theme.hairline()));
+        }
+        spans.push(Span::styled(k, theme.key()));
+        spans.push(Span::styled(format!(" {v}"), theme.dim()));
+    }
+
+    frame.render_widget(Paragraph::new(vec![top_rule, Line::from(spans)]), area);
+}
+
+fn dotted_toc_row(
+    selected: bool,
+    index: &str,
+    title: &str,
+    right: &str,
+    max_width: usize,
+    theme: &super::theme::Theme,
+) -> Line<'static> {
+    let cursor = if selected {
+        Span::styled("› ", theme.selected_cursor())
+    } else {
+        Span::styled("  ", theme.dim())
+    };
+    let title_style = if selected {
+        theme.accent_bold()
+    } else {
+        theme.bold()
+    };
+    let right_style = if selected {
+        theme.accent_bold()
+    } else {
+        theme.dim()
+    };
+    let idx_text = format!("{index:<3} ");
+    let fixed = 2 + idx_text.chars().count() + 2 + right.chars().count();
+    let max_title = max_width.saturating_sub(fixed + 4).max(12);
+    let shown_title = truncate(title, max_title);
+    let dots = max_width.saturating_sub(fixed + shown_title.chars().count());
+    let leader = if dots >= 2 {
+        format!(" {} ", "·".repeat(dots.saturating_sub(2)))
+    } else {
+        "  ".to_string()
+    };
+
+    Line::from(vec![
+        cursor,
+        Span::styled(idx_text, theme.dim()),
+        Span::styled(shown_title, title_style),
+        Span::styled(leader, theme.hairline()),
+        Span::styled(right.to_string(), right_style),
+    ])
+}
+
+fn rule_subtitle_line(r: &RuleView, theme: &super::theme::Theme) -> Line<'static> {
+    let gate = match r.strength {
+        "must" => ("must · blocks".to_string(), theme.accent()),
+        "tolerate" => (
+            format!("tolerate ≤ {}", r.tolerated.unwrap_or(0)),
+            theme.fg(),
+        ),
+        _ => ("should · reports".to_string(), theme.dim()),
+    };
+    let val = if r.validation == "soft" {
+        let count = r.rubric.as_ref().map_or(0, |rb| rb.criteria.len());
+        format!("soft · rubric ({count})")
+    } else {
+        format!("hard · {}", r.check.kind)
+    };
+    let (glyph, plabel, pstyle) = proof_parts(r, theme);
+
+    let mut spans = vec![Span::raw("      ")];
+    if r.lifecycle != "accepted" {
+        spans.push(Span::styled("Δ  ", theme.delta()));
+    }
+    spans.push(Span::styled(gate.0, gate.1));
+    spans.push(Span::styled("  ·  ", theme.hairline()));
+    spans.push(Span::styled(val, theme.dim()));
+    spans.push(Span::styled("  ·  ", theme.hairline()));
+    spans.push(Span::styled(format!("{glyph} {plabel}"), pstyle));
+    Line::from(spans)
+}
+
+fn plotted_divider(app: &App, width: usize) -> Line<'static> {
+    let plotted = app.anim.plotted_rule_width(width);
+    Line::from(Span::styled("─".repeat(plotted), app.theme.hairline()))
 }
 
 fn append_diff_lines(
@@ -990,6 +1396,7 @@ fn append_diff_lines(
 ) {
     for change in changes {
         lines.push(Line::from(vec![
+            Span::styled("  │ ", theme.hairline()),
             Span::styled(
                 format!("{} ", change.action.to_uppercase()),
                 theme.accent_bold(),
@@ -999,25 +1406,25 @@ fn append_diff_lines(
         for field in &change.fields {
             if let Some(before) = &field.before {
                 lines.push(Line::from(vec![
-                    Span::styled(format!("  - {}: ", field.field), theme.dim()),
+                    Span::styled(format!("  │   - {}: ", field.field), theme.dim()),
                     Span::styled(before.clone(), theme.struck()),
                 ]));
             }
             if let Some(after) = &field.after {
                 lines.push(Line::from(vec![
-                    Span::styled(format!("  + {}: ", field.field), theme.accent()),
+                    Span::styled(format!("  │   + {}: ", field.field), theme.accent()),
                     Span::styled(after.clone(), theme.fg()),
                 ]));
             }
         }
         if let Some(reason) = &change.reason {
             lines.push(Line::from(Span::styled(
-                format!("    reason: {reason}"),
+                format!("  │     reason: {reason}"),
                 theme.dim(),
             )));
         }
-        lines.push(Line::from(""));
     }
+    lines.push(Line::from(""));
 }
 
 fn draw_setup(frame: &mut Frame, area: Rect, app: &App) {
@@ -1025,14 +1432,20 @@ fn draw_setup(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let theme = &app.theme;
-    let mut lines = vec![
-        Line::from(Span::styled("SETUP — FIRST RULEBOOK", theme.accent_bold())),
-        Line::from(Span::styled(
-            "Draft your purpose, adopt starter checks, wire Git hooks & CI, then commit once.",
-            theme.dim(),
-        )),
-        Line::from(""),
-    ];
+    let mut lines = vec![Line::from("")];
+    for logo_line in render_stone_logo(&app.anim, theme) {
+        lines.push(logo_line);
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "SETUP — START YOUR RULEBOOK",
+        theme.accent_bold(),
+    )));
+    lines.push(Line::from(Span::styled(
+        "Draft your purpose, adopt starter checks, wire Git hooks & CI, then commit once.",
+        theme.dim(),
+    )));
+    lines.push(Line::from(""));
 
     let row = |idx: usize, selected: usize, done: &str, title: String, sub: String| {
         let cursor = if idx == selected {
@@ -1118,9 +1531,9 @@ fn draw_setup(frame: &mut Frame, area: Rect, app: &App) {
 
     let padded = Rect {
         x: area.x.saturating_add(2),
-        y: area.y.saturating_add(1),
+        y: area.y,
         width: area.width.saturating_sub(4),
-        height: area.height.saturating_sub(1),
+        height: area.height,
     };
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
 }
@@ -1128,14 +1541,14 @@ fn draw_setup(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_search_bar(frame: &mut Frame, header_area: Rect, app: &App) {
     let bar = Rect {
         x: header_area.x,
-        y: header_area.y.saturating_add(1),
+        y: header_area.y,
         width: header_area.width,
         height: 1,
     };
     frame.render_widget(Clear, bar);
     let line = Line::from(vec![
         Span::styled("/ ", app.theme.accent_bold()),
-        Span::styled(app.filter.query.clone(), app.theme.bold()),
+        Span::styled(app.search.clone(), app.theme.bold()),
         Span::styled("▌  (Enter apply · Esc clear)", app.theme.dim()),
     ]);
     frame.render_widget(Paragraph::new(line), bar);
@@ -1205,13 +1618,11 @@ fn draw_pending_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
         format!("  {}", pending.message.subject),
         theme.code(),
     )));
-    if !pending.message.body.is_empty() {
-        for body_line in pending.message.body.lines() {
-            lines.push(Line::from(Span::styled(
-                format!("  {body_line}"),
-                theme.dim(),
-            )));
-        }
+    for body_line in pending.message.body.lines() {
+        lines.push(Line::from(Span::styled(
+            format!("  {body_line}"),
+            theme.dim(),
+        )));
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
@@ -1278,7 +1689,7 @@ fn draw_health_overlay(frame: &mut Frame, area: Rect, app: &App, selected: usize
         }
     }
     lines.push(Line::from(Span::styled(
-        "↑↓ move · Enter jump to record · Esc close",
+        "↑↓ move · Enter turn to record · Esc close",
         theme.dim(),
     )));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
@@ -1357,11 +1768,11 @@ fn draw_prompt_overlay(frame: &mut Frame, area: Rect, app: &App, prompt: &Prompt
 }
 
 fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
-    let rect = centered_rect(area, 74, 72);
+    let rect = centered_rect(area, 76, 74);
     frame.render_widget(Clear, rect);
     let theme = &app.theme;
     let block = Block::default()
-        .title(Span::styled(" Keymap ", theme.accent_bold()))
+        .title(Span::styled(" Notebook Keymap ", theme.accent_bold()))
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
         .border_style(theme.hairline());
@@ -1369,38 +1780,35 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(block, rect);
 
     let rows = [
-        ("↑↓ / j k", "Move selection (or scroll reading sheet)"),
-        ("←→ / h l", "Collapse / expand principle or group"),
-        ("Enter / Tab", "Focus reading sheet / switch pane"),
-        ("Space", "Filter tree by selected Campaign, or toggle fold"),
+        ("↑↓ / j k", "Move cursor or scroll the current page"),
+        ("Enter / → / 1–9", "Turn page forward into selected item"),
+        ("← / Backspace", "Flip back to previous page"),
+        ("[  ·  ]", "Flip to previous / next sibling rule"),
+        ("c  ·  g", "Jump to Contents (p. 1) · jump to Changelog"),
         (
             "d",
-            "Toggle mechanical details (paths, sweep, history, wh commands)",
+            "Toggle Margin notes (paths, sweep, history, wh commands)",
         ),
-        ("/  ·  c", "Live search filter · cycle Category filter"),
         (
-            "p  ·  !",
-            "Pending changes (Accept / Withdraw) · To fix diagnostics",
+            "/  ·  p  ·  !",
+            "Filter page · Pending diffs (Accept/Withdraw) · To fix",
         ),
-        ("f", "Run wh check --fixtures live on selected rule"),
+        ("f", "Run wh check --fixtures live"),
         (
             "s  ·  v",
-            "Change gate strength (must/tolerate/should) · link principle",
+            "Change rule strength (must/tolerate/should) · link principle",
         ),
         (
             "e  ·  n  ·  r",
-            "Edit in $EDITOR · draft new entry/rubric · retire",
+            "Edit page in $EDITOR · draft new entry/rubric · retire",
         ),
-        (
-            "R  ·  Esc  ·  q",
-            "Reload from disk · clear filter/overlay · quit",
-        ),
+        ("R  ·  Esc  ·  q", "Reload from disk · dismiss/back · quit"),
     ];
     let mut lines = rows
         .iter()
         .map(|(keys, desc)| {
             Line::from(vec![
-                Span::styled(format!("  {keys:<16}"), theme.key()),
+                Span::styled(format!("  {keys:<17}"), theme.key()),
                 Span::styled((*desc).to_string(), theme.fg()),
             ])
         })
@@ -1411,54 +1819,6 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
         theme.dim(),
     )));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-}
-
-fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let theme = &app.theme;
-    let hints: Vec<(&str, &str)> = if app.in_setup() {
-        vec![
-            ("↑↓", "move"),
-            ("Enter", "act"),
-            ("a", "accept"),
-            ("Esc", "rulebook"),
-            ("q", "quit"),
-        ]
-    } else if app.editable() {
-        vec![
-            ("↑↓", "move"),
-            ("d", if app.show_details { "less" } else { "details" }),
-            ("f", "fixtures"),
-            ("s", "strength"),
-            ("e", "edit"),
-            ("n", "new"),
-            ("p", "pending"),
-            ("!", "to fix"),
-            ("/", "filter"),
-            ("?", "help"),
-            ("q", "quit"),
-        ]
-    } else {
-        vec![
-            ("↑↓", "move"),
-            ("Enter", "inspect"),
-            ("d", if app.show_details { "less" } else { "details" }),
-            ("f", "fixtures"),
-            ("p", "pending"),
-            ("!", "to fix"),
-            ("/", "filter"),
-            ("?", "help"),
-            ("q", "quit"),
-        ]
-    };
-    let mut spans = Vec::new();
-    for (idx, (key, label)) in hints.into_iter().enumerate() {
-        if idx > 0 {
-            spans.push(Span::styled(" · ", theme.dim()));
-        }
-        spans.push(Span::styled(key, theme.key()));
-        spans.push(Span::styled(format!(" {label}"), theme.dim()));
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn centered_rect(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
@@ -1480,59 +1840,20 @@ fn centered_rect(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
         .split(vertical[1])[1]
 }
 
-fn format_tally(tally: &super::tree::PrincipleTally) -> String {
-    let mut parts = Vec::new();
-    if tally.mechanical_total > 0 {
-        parts.push(format!(
-            "{}/{} proven",
-            tally.mechanical_proven, tally.mechanical_total
-        ));
-    }
-    if tally.failing > 0 {
-        parts.push(format!("{} failing", tally.failing));
-    }
-    if tally.rubrics > 0 {
-        parts.push(format!(
-            "{} {}",
-            tally.rubrics,
-            if tally.rubrics == 1 {
-                "rubric"
-            } else {
-                "rubrics"
-            }
-        ));
-    }
-    if parts.is_empty() {
-        "no rule".into()
-    } else {
-        parts.join(" · ")
-    }
-}
-
-fn proof_glyph(
+fn proof_parts(
     rule: &RuleView,
     theme: &super::theme::Theme,
-) -> (&'static str, ratatui::style::Style) {
+) -> (&'static str, &'static str, ratatui::style::Style) {
     if rule.validation == "soft" {
-        return ("◆", theme.dim());
+        return ("◆", "judged by host", theme.dim());
     }
     match rule.proof.as_ref().map(|p| p.state) {
-        Some(ProofState::Proven) => ("✓", theme.proven()),
-        Some(ProofState::Failing) => ("✗", theme.fail()),
-        Some(ProofState::Unknown) => ("?", theme.fail()),
-        Some(ProofState::JudgedByHost) => ("◆", theme.dim()),
-        Some(ProofState::NoEvidence | ProofState::NotRun) | None => ("○", theme.dim()),
-    }
-}
-
-fn proof_state_label(state: ProofState) -> &'static str {
-    match state {
-        ProofState::Proven => "PROVEN",
-        ProofState::Failing => "FAILING",
-        ProofState::NoEvidence => "NO EVIDENCE",
-        ProofState::Unknown => "UNKNOWN",
-        ProofState::NotRun => "NOT RUN",
-        ProofState::JudgedByHost => "JUDGED BY HOST",
+        Some(ProofState::Proven) => ("✓", "proven", theme.proven()),
+        Some(ProofState::Failing) => ("✗", "failing", theme.fail()),
+        Some(ProofState::Unknown) => ("?", "unknown", theme.fail()),
+        Some(ProofState::JudgedByHost) => ("◆", "judged by host", theme.dim()),
+        Some(ProofState::NoEvidence) => ("○", "no evidence", theme.dim()),
+        Some(ProofState::NotRun) | None => ("○", "not run", theme.dim()),
     }
 }
 

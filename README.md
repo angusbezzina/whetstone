@@ -435,36 +435,36 @@ branches and open issues and pull requests. The CI workflow's
 
 ## The dashboard and the decision log
 
-`wh dash` opens an interactive terminal dashboard (`ratatui`) right in
-your terminal, working identically locally or over SSH and tmux. It renders
-the exact same `PageView` projection bare `wh` prints, writes only through
-`wh change`, and shows the matching `wh` commands in the details fold.
+`wh dash` opens an interactive notebook-style terminal dashboard (`ratatui`)
+right in your terminal, working identically locally or over SSH and tmux.
+It renders the exact same `PageView` projection bare `wh` prints and writes
+only through `wh change`.
 
-From top to bottom, the TUI shows:
+Flip page by page with `1`–`9`, `Enter`/`→`, `←`/`Backspace`, and `[`/`]`:
 
-- a two-line header: project, branch, revision, mode (`[EDIT]` or
-  `[READ-ONLY]`), pending draft count (`Δ`) and health count (`!`);
-- the left trickle-down tree (expanded by default): the **purpose**, the
-  **campaigns** (with live `count -> target` measures; press `Space` to
-  filter the tree to what serves a campaign), the **principles** (with
-  inline `[category · @owner]`, mechanical proof tally and quiet rubric
-  count, and `yields to` links), the 1-line **rules** under each principle
-  (gate strength `must`/`tol≤N`/`should`, hard/soft validation, and proof
-  mark), unlinked rules, and folded **Retired** and **Changelog** sections;
-- the right read-first sheet for the selected item: **Why**, **Gate &
-  Validation** (command/query + stages for hard checks, or full `scope` and
-  numbered yes/no criteria with pass/flag/unsure examples for soft
-  rubrics), and **Proof / Examples**. Press `d` to toggle mechanical
-  details (paths, exclusions, mode, sweep settings, history and `wh`
-  commands);
-- overlays and fast actions: `p` for pending diffs (`a` Accept / `w`
-  Withdraw), `!` for To fix diagnostics (with `Enter` jump to the rule),
-  `f` to run `wh check --fixtures` on the selected rule, `s` to change
-  strength, `r` to retire, `e` to edit in `$EDITOR`, `n` to draft a new
-  record (including a 3-criterion rubric starter), `/` to filter, `c` to
-  filter by category, and `?` for the keymap. Before a purpose and a rule
-  are committed, `wh init` opens a short guided terminal setup ending in
-  one commit. `--read-only` opens the TUI without edit actions.
+- **Page 1 — Cover & Table of Contents:** an animated isometric Whetstone
+  logo, the **purpose / mission** and rationale up top, active
+  **campaigns** with live `count -> target` measures, and a dotted-leader
+  **Table of Contents** of **categories** (`@owner`, principle/rule counts)
+  plus **Changelog & Retired**;
+- **Category page:** the **principles** in that category with quiet proof
+  and rubric tallies;
+- **Principle page:** the **principle** and its rationale (plus optional
+  `yields to`) at the top, and the **rules** serving it underneath;
+- **Rule page:** the **rule**, its rationale, Gate/Validation/Proof stamps,
+  and either the **hard check** (exact command/query, animated
+  `commit · push · CI` stage sweep, and `MUST FLAG`/`MUST PASS` examples)
+  or the **soft rubric** (`scope` and numbered yes/no criteria with
+  `PASS`/`FLAG`/`unsure`). Press `d` to toggle folded **Margin notes**
+  (paths, exclusions, sweep settings, history and `wh` commands);
+- **Overlays & actions:** `p` for pending diffs (`a` Accept / `w` Withdraw),
+  `!` for To fix diagnostics (`Enter` turns straight to the record), `f` to
+  run `wh check --fixtures` live, `s` to change strength, `v` to link a
+  principle, `r` to retire, `e` to edit in `$EDITOR`, `n` to draft a new
+  entry (including a 3-criterion rubric starter), `c` for Contents, `g` for
+  Changelog, `/` to filter, and `?` for the keymap. Before a purpose and a
+  rule are committed, `wh init` opens a short guided terminal setup ending
+  in one commit. `--read-only` opens the TUI without edit actions.
 
 `wh dash --trail` prints the same log as a TSV trail (ts, phase, decision,
 why, evidence, result). `wh dash --json` returns the rulebook's state, its

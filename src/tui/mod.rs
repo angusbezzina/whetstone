@@ -1,17 +1,21 @@
-//! Interactive `wh dash` terminal dashboard (`ratatui`).
+//! Interactive `wh dash` Notebook TUI (`ratatui`).
 //!
-//! Reads `PageView` directly from `crate::service::load_page` and dispatches
-//! every write through `CommandService::execute(ServiceRequest::Change(...))`
+//! Renders `PageView` directly from `crate::service::load_page` as a calm,
+//! single-page rulebook you turn pages through:
+//!   p. 1  Contents (Animated Whetstone logo + Purpose + Campaigns + Categories TOC + Changelog)
+//!   p. 2+ Category -> Principle -> Rule (Hard check + stage sweep + examples, or Soft rubric)
+//!   back  Changelog & Retired
+//!
+//! Every write goes through `CommandService::execute(ServiceRequest::Change(...))`
 //! so CLI-first parity is enforced at compile time.
 
+pub mod anim;
+pub mod book;
 pub mod editor;
 pub mod render;
 pub mod theme;
-pub mod tree;
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
@@ -23,19 +27,14 @@ use crate::service::{
     InitAction, InitRequest, RuleFields, ServiceRequest, ServiceResponse, ServiceState,
 };
 
+use self::anim::{Animator, TurnDir};
+use self::book::{
+    find_rule, page_for_record, page_targets, parent_page, sibling_rule, Page, PageTarget,
+};
 use self::editor::{
     open_in_editor, parse_draft, template_for_edit, template_for_new, NewRecordKind,
 };
 use self::theme::Theme;
-use self::tree::{
-    build_tree, default_collapsed, find_principle, find_rule, NodeKind, TreeFilter, TreeRow,
-};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pane {
-    Tree,
-    Detail,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusBanner {
@@ -106,18 +105,17 @@ pub struct App {
     pub actor: ActorKind,
     pub theme: Theme,
     pub page: PageView,
-    pub collapsed: BTreeSet<String>,
-    pub filter: TreeFilter,
-    pub rows: Vec<TreeRow>,
-    pub selected: usize,
-    pub detail_scroll: u16,
-    pub pane: Pane,
+    pub current: Page,
+    pub cursor: usize,
+    pub scroll: u16,
+    pub search: String,
     pub show_details: bool,
     pub overlay: Overlay,
     pub setup_cursor: usize,
     pub setup_dismissed: bool,
     pub status: Option<StatusBanner>,
     pub refused_draft: Option<String>,
+    pub anim: Animator,
 }
 
 impl App {
@@ -129,6 +127,7 @@ impl App {
             read_only,
             actor,
             Theme::detect(),
+            Animator::live(),
         ))
     }
 
@@ -138,28 +137,25 @@ impl App {
         read_only: bool,
         actor: ActorKind,
         theme: Theme,
+        anim: Animator,
     ) -> Self {
-        let collapsed = default_collapsed();
-        let filter = TreeFilter::default();
-        let rows = build_tree(&page, &collapsed, &filter);
         Self {
             project_dir,
             read_only,
             actor,
             theme,
             page,
-            collapsed,
-            filter,
-            rows,
-            selected: 0,
-            detail_scroll: 0,
-            pane: Pane::Tree,
+            current: Page::Contents,
+            cursor: 0,
+            scroll: 0,
+            search: String::new(),
             show_details: false,
             overlay: Overlay::None,
             setup_cursor: 0,
             setup_dismissed: false,
             status: None,
             refused_draft: None,
+            anim,
         }
     }
 
@@ -171,35 +167,34 @@ impl App {
         self.page.setup.is_some() && !self.setup_dismissed
     }
 
-    pub fn selected_node(&self) -> Option<&NodeKind> {
-        self.rows.get(self.selected).map(|row| &row.kind)
+    pub fn targets(&self) -> Vec<PageTarget> {
+        page_targets(&self.page, &self.current, &self.search)
+    }
+
+    pub fn turn_to(&mut self, next: Page, dir: TurnDir) {
+        self.current = next;
+        self.cursor = 0;
+        self.scroll = 0;
+        self.search.clear();
+        self.show_details = false;
+        self.status = None;
+        self.anim.trigger_turn(dir);
     }
 
     pub fn reload(&mut self) {
-        let anchor = self.selected_node().cloned();
         match crate::service::load_page(&self.project_dir) {
             Ok(page) => {
                 self.page = page;
-                self.rebuild_tree(anchor);
+                let total = self.targets().len();
+                if total == 0 {
+                    self.cursor = 0;
+                } else {
+                    self.cursor = self.cursor.min(total - 1);
+                }
             }
             Err(error) => {
                 self.set_status(format!("Could not reload rulebook: {error}"), true);
             }
-        }
-    }
-
-    pub fn rebuild_tree(&mut self, anchor: Option<NodeKind>) {
-        self.rows = build_tree(&self.page, &self.collapsed, &self.filter);
-        if let Some(target) = anchor {
-            if let Some(index) = self.rows.iter().position(|row| row.kind == target) {
-                self.selected = index;
-                return;
-            }
-        }
-        if self.rows.is_empty() {
-            self.selected = 0;
-        } else {
-            self.selected = self.selected.min(self.rows.len() - 1);
         }
     }
 
@@ -268,7 +263,6 @@ impl App {
             return StepAction::Quit;
         }
 
-        // Handle active overlays first.
         match self.overlay.clone() {
             Overlay::Help => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
@@ -288,26 +282,26 @@ impl App {
             return self.handle_setup_key(key);
         }
 
-        self.handle_main_key(key)
+        self.handle_page_key(key)
     }
 
     fn handle_search_key(&mut self, key: KeyEvent) -> StepAction {
         match key.code {
             KeyCode::Esc => {
-                self.filter.query.clear();
+                self.search.clear();
+                self.cursor = 0;
                 self.overlay = Overlay::None;
-                self.rebuild_tree(None);
             }
             KeyCode::Enter => {
                 self.overlay = Overlay::None;
             }
             KeyCode::Backspace => {
-                self.filter.query.pop();
-                self.rebuild_tree(None);
+                self.search.pop();
+                self.cursor = 0;
             }
             KeyCode::Char(ch) => {
-                self.filter.query.push(ch);
-                self.rebuild_tree(None);
+                self.search.push(ch);
+                self.cursor = 0;
             }
             _ => {}
         }
@@ -374,7 +368,9 @@ impl App {
                 if let Some(item) = self.page.health.items.get(selected) {
                     if let Some(record_id) = item.records.first().cloned() {
                         self.overlay = Overlay::None;
-                        self.jump_to_record(&record_id);
+                        if let Some(dest) = page_for_record(&self.page, &record_id) {
+                            self.turn_to(dest, TurnDir::Forward);
+                        }
                     }
                 }
             }
@@ -386,9 +382,7 @@ impl App {
     fn handle_picker_key(&mut self, key: KeyEvent, mut picker: PickerState) -> StepAction {
         let total = picker.options.len();
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                self.overlay = Overlay::None;
-            }
+            KeyCode::Esc | KeyCode::Char('q') => self.overlay = Overlay::None,
             KeyCode::Down | KeyCode::Char('j') if total > 0 => {
                 picker.selected = (picker.selected + 1).min(total - 1);
                 self.overlay = Overlay::Picker(picker);
@@ -413,11 +407,12 @@ impl App {
                             "category" => NewRecordKind::Category,
                             _ => NewRecordKind::Purpose,
                         };
-                        let serves = match self.selected_node() {
-                            Some(NodeKind::Principle(id)) => Some(id.as_str()),
-                            Some(NodeKind::Rule(id)) => find_rule(&self.page, id)
-                                .and_then(|rule| rule.serves.as_ref())
-                                .map(|serves| serves.id.as_str()),
+                        let serves = match &self.current {
+                            Page::Principle { id, .. } => Some(id.as_str()),
+                            Page::Rule {
+                                principle_id: Some(pid),
+                                ..
+                            } => Some(pid.as_str()),
                             _ => None,
                         };
                         return StepAction::LaunchEditor {
@@ -487,9 +482,7 @@ impl App {
 
     fn handle_prompt_key(&mut self, key: KeyEvent, mut prompt: PromptState) -> StepAction {
         match key.code {
-            KeyCode::Esc => {
-                self.overlay = Overlay::None;
-            }
+            KeyCode::Esc => self.overlay = Overlay::None,
             KeyCode::Backspace => {
                 prompt.input.pop();
                 self.overlay = Overlay::Prompt(prompt);
@@ -525,7 +518,13 @@ impl App {
                             actor: self.actor,
                             ..ChangeRequest::default()
                         };
-                        self.apply_change(request, &format!("Retired {id} in the draft."));
+                        let response =
+                            self.apply_change(request, &format!("Retired {id} in the draft."));
+                        if response.state == ServiceState::Success {
+                            if let Some(parent) = parent_page(&self.current) {
+                                self.turn_to(parent, TurnDir::Back);
+                            }
+                        }
                     }
                     PromptKind::TolerateCount { ref rule_id } => match text.parse::<u32>() {
                         Ok(count) => {
@@ -578,7 +577,6 @@ impl App {
             .setup
             .as_ref()
             .map_or(0, |setup| setup.starters.len());
-        // Items: 0 = Purpose, 1..=starters_len = detected starters, next = Wire hooks & CI, next = Accept first commit
         let total = starters_len + 3;
         match key.code {
             KeyCode::Char('q') => return StepAction::Quit,
@@ -588,6 +586,7 @@ impl App {
                     self.status = None;
                 } else {
                     self.setup_dismissed = true;
+                    self.anim.trigger_turn(TurnDir::Forward);
                 }
             }
             KeyCode::Down | KeyCode::Char('j') => {
@@ -680,114 +679,86 @@ impl App {
         StepAction::Continue
     }
 
-    fn handle_main_key(&mut self, key: KeyEvent) -> StepAction {
+    fn handle_page_key(&mut self, key: KeyEvent) -> StepAction {
+        let targets = self.targets();
+        let has_list = !targets.is_empty();
+
         match key.code {
             KeyCode::Char('q') => return StepAction::Quit,
             KeyCode::Esc => {
                 if self.status.is_some() {
                     self.status = None;
                     self.refused_draft = None;
-                } else if self.pane == Pane::Detail {
-                    self.pane = Pane::Tree;
-                } else if self.filter.is_active() {
-                    self.filter.clear();
-                    self.rebuild_tree(None);
+                } else if !self.search.is_empty() {
+                    self.search.clear();
+                    self.cursor = 0;
+                } else if let Some(parent) = parent_page(&self.current) {
+                    self.turn_to(parent, TurnDir::Back);
                 }
             }
-            KeyCode::Backspace if self.pane == Pane::Detail => {
-                self.pane = Pane::Tree;
+            KeyCode::Left | KeyCode::Backspace | KeyCode::Char('h') => {
+                if let Some(parent) = parent_page(&self.current) {
+                    self.turn_to(parent, TurnDir::Back);
+                }
             }
-            KeyCode::Tab => {
-                self.pane = match self.pane {
-                    Pane::Tree => Pane::Detail,
-                    Pane::Detail => Pane::Tree,
-                };
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') if has_list => {
+                if let Some(target) = targets.get(self.cursor).cloned() {
+                    self.open_target(target);
+                }
             }
-            KeyCode::Down | KeyCode::Char('j') => match self.pane {
-                Pane::Tree => {
-                    if !self.rows.is_empty() && self.selected + 1 < self.rows.len() {
-                        self.selected += 1;
-                        self.detail_scroll = 0;
+            KeyCode::Char(ch) if ('1'..='9').contains(&ch) && has_list => {
+                let idx = (ch as usize) - ('1' as usize);
+                if let Some(target) = targets.get(idx).cloned() {
+                    self.open_target(target);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if has_list {
+                    if self.cursor + 1 < targets.len() {
+                        self.cursor += 1;
                     }
+                } else {
+                    self.scroll = self.scroll.saturating_add(2);
                 }
-                Pane::Detail => {
-                    self.detail_scroll = self.detail_scroll.saturating_add(1);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if has_list {
+                    self.cursor = self.cursor.saturating_sub(1);
+                } else {
+                    self.scroll = self.scroll.saturating_sub(2);
                 }
-            },
-            KeyCode::Up | KeyCode::Char('k') => match self.pane {
-                Pane::Tree => {
-                    if self.selected > 0 {
-                        self.selected -= 1;
-                        self.detail_scroll = 0;
-                    }
-                }
-                Pane::Detail => {
-                    self.detail_scroll = self.detail_scroll.saturating_sub(1);
-                }
-            },
+            }
             KeyCode::PageDown => {
-                if self.pane == Pane::Detail {
-                    self.detail_scroll = self.detail_scroll.saturating_add(10);
-                } else if !self.rows.is_empty() {
-                    self.selected = (self.selected + 10).min(self.rows.len() - 1);
-                    self.detail_scroll = 0;
-                }
+                self.scroll = self.scroll.saturating_add(10);
             }
             KeyCode::PageUp => {
-                if self.pane == Pane::Detail {
-                    self.detail_scroll = self.detail_scroll.saturating_sub(10);
-                } else {
-                    self.selected = self.selected.saturating_sub(10);
-                    self.detail_scroll = 0;
+                self.scroll = self.scroll.saturating_sub(10);
+            }
+            KeyCode::Char('[') => {
+                if let Some(prev) = sibling_rule(&self.page, &self.current, -1) {
+                    self.turn_to(prev, TurnDir::Back);
                 }
             }
-            KeyCode::Left | KeyCode::Char('h') => {
-                if self.pane == Pane::Detail {
-                    self.pane = Pane::Tree;
-                } else {
-                    self.collapse_selected();
+            KeyCode::Char(']') => {
+                if let Some(next) = sibling_rule(&self.page, &self.current, 1) {
+                    self.turn_to(next, TurnDir::Forward);
                 }
             }
-            KeyCode::Right | KeyCode::Char('l') => {
-                self.expand_selected();
-            }
-            KeyCode::Enter => {
-                if self.pane == Pane::Tree {
-                    if let Some(row) = self.rows.get(self.selected) {
-                        if matches!(
-                            row.kind,
-                            NodeKind::RetiredGroup
-                                | NodeKind::ChangelogGroup
-                                | NodeKind::UnlinkedGroup
-                        ) {
-                            self.toggle_selected_collapse();
-                        } else {
-                            self.pane = Pane::Detail;
-                        }
-                    }
+            KeyCode::Char('c') => {
+                if self.current != Page::Contents {
+                    self.turn_to(Page::Contents, TurnDir::Back);
                 }
             }
-            KeyCode::Char(' ') => match self.selected_node().cloned() {
-                Some(NodeKind::Campaign(id)) => {
-                    if self.filter.campaign.as_deref() == Some(id.as_str()) {
-                        self.filter.campaign = None;
-                        self.set_status("Cleared campaign filter.", false);
-                    } else {
-                        self.filter.campaign = Some(id.clone());
-                        self.set_status(format!("Filtered tree to campaign {id}."), false);
-                    }
-                    self.rebuild_tree(Some(NodeKind::Campaign(id)));
+            KeyCode::Char('g') => {
+                if self.current != Page::Changelog {
+                    self.turn_to(Page::Changelog, TurnDir::Forward);
                 }
-                _ => self.toggle_selected_collapse(),
-            },
+            }
             KeyCode::Char('d') => {
                 self.show_details = !self.show_details;
             }
             KeyCode::Char('/') => {
                 self.overlay = Overlay::Search;
-            }
-            KeyCode::Char('c') => {
-                self.cycle_category_filter();
             }
             KeyCode::Char('p') => {
                 if self.page.pending.is_some() {
@@ -806,7 +777,7 @@ impl App {
                 self.overlay = Overlay::Help;
             }
             KeyCode::Char('f') => {
-                self.run_selected_fixtures();
+                self.run_fixtures();
             }
             KeyCode::Char('R') => {
                 self.reload();
@@ -827,19 +798,17 @@ impl App {
                 self.open_new_picker();
             }
             KeyCode::Char('e') if self.editable() => {
-                if let Some(node) = self.selected_node() {
-                    if let Some(initial) = template_for_edit(&self.page, node) {
-                        return StepAction::LaunchEditor { initial };
-                    }
+                if let Some(initial) = template_for_edit(&self.page, &self.current) {
+                    return StepAction::LaunchEditor { initial };
                 }
                 self.set_status(
-                    "Select Purpose, a Campaign, a Principle or a Rule to edit.",
+                    "Turn to Contents, a Campaign, a Category, a Principle or a Rule to edit.",
                     true,
                 );
             }
             KeyCode::Char('r') if self.editable() => {
-                let target = match self.selected_node() {
-                    Some(NodeKind::Rule(id)) | Some(NodeKind::Principle(id)) => Some(id.clone()),
+                let target = match &self.current {
+                    Page::Rule { id, .. } | Page::Principle { id, .. } => Some(id.clone()),
                     _ => None,
                 };
                 if let Some(id) = target {
@@ -857,103 +826,30 @@ impl App {
         StepAction::Continue
     }
 
-    fn collapse_selected(&mut self) {
-        let Some(row) = self.rows.get(self.selected) else {
-            return;
+    fn open_target(&mut self, target: PageTarget) {
+        let next = match target {
+            PageTarget::Campaign(id) => Page::Campaign { id },
+            PageTarget::Category(id) => Page::Category { id },
+            PageTarget::Principle { category_id, id } => Page::Principle { category_id, id },
+            PageTarget::Rule {
+                category_id,
+                principle_id,
+                id,
+            } => Page::Rule {
+                category_id,
+                principle_id,
+                id,
+            },
+            PageTarget::Changelog => Page::Changelog,
         };
-        if let Some(key) = row.kind.collapse_key() {
-            if self.collapsed.insert(key) {
-                let anchor = row.kind.clone();
-                self.rebuild_tree(Some(anchor));
-            }
-        } else if let NodeKind::Rule(rule_id) = &row.kind {
-            if let Some(parent_id) = find_rule(&self.page, rule_id)
-                .and_then(|rule| rule.serves.as_ref())
-                .map(|serves| serves.id.clone())
-            {
-                self.rebuild_tree(Some(NodeKind::Principle(parent_id)));
-            }
-        }
+        self.turn_to(next, TurnDir::Forward);
     }
 
-    fn expand_selected(&mut self) {
-        let Some(row) = self.rows.get(self.selected) else {
-            return;
+    fn run_fixtures(&mut self) {
+        let rules = match &self.current {
+            Page::Rule { id, .. } => vec![id.clone()],
+            _ => Vec::new(),
         };
-        if let Some(key) = row.kind.collapse_key() {
-            if self.collapsed.remove(&key) {
-                let anchor = row.kind.clone();
-                self.rebuild_tree(Some(anchor));
-            }
-        }
-    }
-
-    fn toggle_selected_collapse(&mut self) {
-        let Some(row) = self.rows.get(self.selected) else {
-            return;
-        };
-        if let Some(key) = row.kind.collapse_key() {
-            if !self.collapsed.remove(&key) {
-                self.collapsed.insert(key);
-            }
-            let anchor = row.kind.clone();
-            self.rebuild_tree(Some(anchor));
-        }
-    }
-
-    fn cycle_category_filter(&mut self) {
-        let categories = self
-            .page
-            .categories
-            .iter()
-            .map(|cat| cat.id.clone())
-            .collect::<Vec<_>>();
-        if categories.is_empty() {
-            self.set_status("No categories defined in this rulebook.", false);
-            return;
-        }
-        let next = match self.filter.category.as_deref() {
-            None => Some(categories[0].clone()),
-            Some(current) => categories
-                .iter()
-                .position(|id| id == current)
-                .and_then(|index| categories.get(index + 1).cloned()),
-        };
-        self.filter.category = next.clone();
-        match next {
-            Some(category) => self.set_status(format!("Filtered to category [{category}]."), false),
-            None => self.set_status("Showing all categories.", false),
-        }
-        self.rebuild_tree(None);
-    }
-
-    fn jump_to_record(&mut self, record_id: &str) {
-        // Clear filters and expand the target's parent principle if needed.
-        self.filter.clear();
-        if let Some(rule) = find_rule(&self.page, record_id) {
-            if let Some(serves) = &rule.serves {
-                self.collapsed.remove(&format!("principle:{}", serves.id));
-            } else {
-                self.collapsed.remove("group:unlinked");
-            }
-            self.rebuild_tree(Some(NodeKind::Rule(record_id.to_string())));
-            return;
-        }
-        if find_principle(&self.page, record_id).is_some() {
-            self.rebuild_tree(Some(NodeKind::Principle(record_id.to_string())));
-            return;
-        }
-        if self.page.campaigns.iter().any(|c| c.id == record_id) {
-            self.rebuild_tree(Some(NodeKind::Campaign(record_id.to_string())));
-        }
-    }
-
-    fn run_selected_fixtures(&mut self) {
-        let rule_id = match self.selected_node() {
-            Some(NodeKind::Rule(id)) => Some(id.clone()),
-            _ => None,
-        };
-        let rules = rule_id.into_iter().collect::<Vec<_>>();
         let response = CommandService.execute(ServiceRequest::Check(CheckRequest {
             project_dir: self.project_dir.clone(),
             rules,
@@ -966,10 +862,14 @@ impl App {
     }
 
     fn open_strength_picker(&mut self) {
-        let Some(NodeKind::Rule(rule_id)) = self.selected_node().cloned() else {
-            self.set_status("Select a rule first to change its gate strength.", true);
+        let Page::Rule { id: rule_id, .. } = &self.current else {
+            self.set_status(
+                "Turn to a rule page first to change its gate strength.",
+                true,
+            );
             return;
         };
+        let rule_id = rule_id.clone();
         let Some(rule) = find_rule(&self.page, &rule_id) else {
             return;
         };
@@ -1010,10 +910,11 @@ impl App {
     }
 
     fn open_serves_picker(&mut self) {
-        let Some(NodeKind::Rule(rule_id)) = self.selected_node().cloned() else {
-            self.set_status("Select a rule first to link it to a principle.", true);
+        let Page::Rule { id: rule_id, .. } = &self.current else {
+            self.set_status("Turn to a rule page first to link it to a principle.", true);
             return;
         };
+        let rule_id = rule_id.clone();
         if self.page.principles.is_empty() {
             self.set_status("No principles held yet; press n to add one.", true);
             return;
@@ -1079,7 +980,7 @@ impl App {
     }
 }
 
-/// Run the interactive `wh dash` TUI until the user quits (`q` / `Ctrl-C`).
+/// Run the interactive Notebook TUI until the user quits (`q` / `Ctrl-C`).
 pub fn run(project_dir: &Path, read_only: bool, actor: ActorKind) -> i32 {
     let mut app = match App::open(project_dir, read_only, actor) {
         Ok(app) => app,
@@ -1093,7 +994,7 @@ pub fn run(project_dir: &Path, read_only: bool, actor: ActorKind) -> i32 {
         if let Err(error) = terminal.draw(|frame| app.draw(frame)) {
             break Err(error.to_string());
         }
-        match event::poll(Duration::from_millis(250)) {
+        match event::poll(app.anim.poll_interval()) {
             Ok(true) => match event::read() {
                 Ok(Event::Key(key)) => match app.handle_key(key) {
                     StepAction::Continue => {}

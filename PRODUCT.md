@@ -66,35 +66,36 @@ console or a CI replacement.
    (plain when piped or under `NO_COLOR`): purpose, campaigns with
    measured counts, principles by category/owner with serving rules,
    health and pending drafts.
-2. **Interactive `wh dash` (Rust TUI):**
-   - **Header bar:** wordmark, project, branch @ revision, Editing or
-     Read-only badge, and live pending (`Δ`) / health (`!`) counts.
-   - **Left pane — 5-tier trickle-down tree** (expanded by default so the
-     whole cascade is visible at a glance): Purpose → Campaigns (selectable
-     to filter/highlight what serves them, with live `count -> target`
-     measures) → Principles (with inline `[category · @owner]`,
-     mechanical proof tally + quiet rubric count, `yields to` indicator) →
-     1-line Rules (gate strength + hard/soft validation + proof mark + `Δ`),
-     plus Unlinked rules, Retired, and Changelog. Supports `/` live filter
-     and `c` category filter.
-   - **Right pane — Read-first Standards Sheet:** Calm, borderless prose
-     view of the selected node. For a rule, shows only **Gate & Validation**,
-     **Why**, **How it validates** (enforcer command/query + stages, or
-     full rubric `scope` + numbered criteria + pass/flag/unsure examples),
-     and **Proof / Examples** upfront. Scope/exclusions, sweep settings,
-     source, history, ids and exact `wh` commands stay folded behind `d`
-     (`Details`) with a 1-line summary.
+2. **Interactive `wh dash` (Notebook TUI):**
+   - **Single centered notebook page** (max `94` cols, clean down to
+     `80×24`) with an animated isometric Whetstone logo on the cover and
+     smooth `outExpo` page-turn transitions (`1`–`9` / `Enter` / `→` to
+     turn forward, `←` / `Backspace` to turn back, `[` / `]` to flip
+     sibling rules, `c` for Contents, `g` for Changelog).
+   - **Page 1 — Cover & Table of Contents:** Animated Whetstone logo +
+     wordmark, **Purpose / Mission** + rationale up top, **Campaigns**
+     with live `count → target` measures, and a dotted-leader **Table of
+     Contents** of **Categories** (`@owner`, counts, page numbers) plus
+     **Changelog & Retired**.
+   - **Category → Principle → Rule pages:** Turn into a Category to see
+     its Principles (with mechanical proof tallies kept separate from
+     rubrics); turn into a Principle to see it at the top with its
+     serving Rules underneath; turn into a Rule to see its Gate &
+     Validation stamps and either its **Hard check** (command/query +
+     animated `commit · push · CI` gate-pass sweep + `MUST FLAG`/`MUST
+     PASS` examples) or its **Soft rubric** (`scope` + numbered yes/no
+     criteria with `PASS`/`FLAG`/`unsure`). Plumbing stays folded under
+     **Margin notes (`d`)**.
    - **Overlays & fast actions:**
      - `p` Pending changes: field-level before/after diffs, principle link
        changes, exact Git commit message preview, and `a` Accept / `w` Withdraw.
      - `!` To fix: health diagnostics with exact `wh` fix commands and
-       `Enter` to jump straight to the affected rule/principle.
-     - `f` Fixtures: run `wh check --fixtures --rule <id>` live on the
-       selected rule.
+       `Enter` to turn straight to the affected rule/principle.
+     - `f` Fixtures: run `wh check --fixtures` live.
      - `s` Strength picker (`must` / `tolerate` / `should`; rubrics locked
-       to `should`), `r` Retire (with required reason), `e` Edit in `$EDITOR`
-       (auto-probed on save), `n` New record (including a 3-criterion soft
-       rubric starter template).
+       to `should`), `v` Link principle, `r` Retire, `e` Edit page in
+       `$EDITOR` (auto-probed on save), `n` New record (including a
+       3-criterion soft rubric starter template).
    - **Guided Setup (`wh init`):** When no purpose and rule are committed
      yet, a short 3-step terminal screen (Purpose, Starters / Principles,
      Wire hooks & CI) ending in one commit.
