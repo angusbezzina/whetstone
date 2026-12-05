@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
 
-use crate::domain::{ActorKind, Strength};
+use crate::domain::{
+    ActorKind, Criterion, Enforcer, ExampleVerdict, RuleExample, Strength, RUBRIC_CRITERIA,
+};
 use crate::projection::page::PageView;
 use crate::service::{
     ChangeDefinition, ChangeKind, ChangeRequest, CheckRequest, CommandService, GateMode,
@@ -49,6 +51,7 @@ pub enum PickerKind {
     NewRecord,
     Strength { rule_id: String },
     Serves { rule_id: String },
+    RubricCriterion { rule_id: String, index: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,9 +72,32 @@ pub struct PickerState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptKind {
     AcceptRationale,
-    RetireReason { id: String },
-    TolerateCount { rule_id: String },
+    RetireReason {
+        id: String,
+    },
+    TolerateCount {
+        rule_id: String,
+    },
     SetupPurpose,
+    RubricScope {
+        rule_id: String,
+    },
+    RubricQuestion {
+        rule_id: String,
+        index: usize,
+    },
+    RubricUnsure {
+        rule_id: String,
+        index: usize,
+    },
+    RubricExample {
+        rule_id: String,
+        index: usize,
+        flag: bool,
+    },
+    RubricAddCriterion {
+        rule_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,8 +136,11 @@ pub struct App {
     pub current: Page,
     pub cursor: usize,
     pub scroll: u16,
+    pub scroll_x: u16,
     /// Last measured maximum vertical scroll offset for the active page viewport.
     pub max_scroll: Cell<Option<u16>>,
+    /// Last measured maximum horizontal scroll offset for the active page viewport.
+    pub max_scroll_x: Cell<Option<u16>>,
     pub search: String,
     pub show_details: bool,
     pub overlay: Overlay,
@@ -152,7 +181,9 @@ impl App {
             current: Page::Contents,
             cursor: 0,
             scroll: 0,
+            scroll_x: 0,
             max_scroll: Cell::new(None),
+            max_scroll_x: Cell::new(None),
             search: String::new(),
             show_details: false,
             overlay: Overlay::None,
@@ -175,6 +206,23 @@ impl App {
         }
     }
 
+    fn clamp_scroll_x(&self, next: u16) -> u16 {
+        match self.max_scroll_x.get() {
+            Some(max) => next.min(max),
+            None => next,
+        }
+    }
+
+    /// Number of rubric criteria when viewing a soft-rubric rule page, else 0.
+    pub fn active_rubric_len(&self) -> usize {
+        let Page::Rule { id, .. } = &self.current else {
+            return 0;
+        };
+        find_rule(&self.page, id)
+            .and_then(|rule| rule.rubric.as_ref())
+            .map_or(0, |rubric| rubric.criteria.len())
+    }
+
     pub fn in_setup(&self) -> bool {
         self.page.setup.is_some() && !self.setup_dismissed
     }
@@ -187,7 +235,9 @@ impl App {
         self.current = next;
         self.cursor = 0;
         self.scroll = 0;
+        self.scroll_x = 0;
         self.max_scroll.set(None);
+        self.max_scroll_x.set(None);
         self.search.clear();
         self.show_details = false;
         self.status = None;
@@ -198,7 +248,7 @@ impl App {
         match crate::service::load_page(&self.project_dir) {
             Ok(page) => {
                 self.page = page;
-                let total = self.targets().len();
+                let total = self.targets().len().max(self.active_rubric_len());
                 if total == 0 {
                     self.cursor = 0;
                 } else {
@@ -508,6 +558,9 @@ impl App {
                         };
                         self.apply_change(request, &note);
                     }
+                    PickerKind::RubricCriterion { rule_id, index } => {
+                        return self.handle_rubric_picker_choice(&rule_id, index, &chosen.value);
+                    }
                 }
             }
             _ => {}
@@ -598,6 +651,102 @@ impl App {
                             ..ChangeRequest::default()
                         };
                         self.apply_change(request, "Drafted the purpose.");
+                    }
+                    PromptKind::RubricScope { rule_id } => {
+                        self.mutate_rubric(&rule_id, |scope, _criteria| {
+                            *scope = text;
+                            Ok(format!("Updated rubric scope for {rule_id}."))
+                        });
+                    }
+                    PromptKind::RubricQuestion { rule_id, index } => {
+                        self.mutate_rubric(&rule_id, |_scope, criteria| {
+                            let Some(crit) = criteria.get_mut(index) else {
+                                return Err("Criterion not found.".into());
+                            };
+                            crit.question = text;
+                            Ok(format!("Updated criterion {} question.", index + 1))
+                        });
+                    }
+                    PromptKind::RubricUnsure { rule_id, index } => {
+                        self.mutate_rubric(&rule_id, |_scope, criteria| {
+                            let Some(crit) = criteria.get_mut(index) else {
+                                return Err("Criterion not found.".into());
+                            };
+                            crit.unsure = (!text.is_empty()).then_some(text);
+                            Ok(format!("Updated criterion {} unsure note.", index + 1))
+                        });
+                    }
+                    PromptKind::RubricExample {
+                        rule_id,
+                        index,
+                        flag,
+                    } => {
+                        let (input, reason) = split_example_input_reason(&text, flag);
+                        let verdict = if flag {
+                            ExampleVerdict::Flag
+                        } else {
+                            ExampleVerdict::Pass
+                        };
+                        self.mutate_rubric(&rule_id, |_scope, criteria| {
+                            let Some(crit) = criteria.get_mut(index) else {
+                                return Err("Criterion not found.".into());
+                            };
+                            if let Some(ex) =
+                                crit.examples.iter_mut().find(|e| e.expected == verdict)
+                            {
+                                ex.input = input;
+                                ex.reason = reason;
+                            } else {
+                                crit.examples.push(RuleExample {
+                                    input,
+                                    expected: verdict,
+                                    reason,
+                                    path: None,
+                                    fixture: None,
+                                });
+                            }
+                            let label = if flag { "flag" } else { "pass" };
+                            Ok(format!("Updated criterion {} {label} example.", index + 1))
+                        });
+                    }
+                    PromptKind::RubricAddCriterion { rule_id } => {
+                        let mut new_idx = None;
+                        self.mutate_rubric(&rule_id, |_scope, criteria| {
+                            if criteria.len() >= *RUBRIC_CRITERIA.end() {
+                                return Err(format!(
+                                    "A rubric can hold at most {} criteria.",
+                                    RUBRIC_CRITERIA.end()
+                                ));
+                            }
+                            criteria.push(Criterion {
+                                question: text,
+                                unsure: None,
+                                examples: vec![
+                                    RuleExample {
+                                        input: "// passing example".into(),
+                                        expected: ExampleVerdict::Pass,
+                                        reason: "Satisfies this criterion.".into(),
+                                        path: None,
+                                        fixture: None,
+                                    },
+                                    RuleExample {
+                                        input: "// failing example".into(),
+                                        expected: ExampleVerdict::Flag,
+                                        reason: "Violates this criterion.".into(),
+                                        path: None,
+                                        fixture: None,
+                                    },
+                                ],
+                            });
+                            let n = criteria.len();
+                            new_idx = Some(n - 1);
+                            Ok(format!(
+                                "Added criterion {n} — press Enter to refine its examples."
+                            ))
+                        });
+                        if let Some(idx) = new_idx {
+                            self.cursor = idx;
+                        }
                     }
                 }
             }
@@ -717,6 +866,7 @@ impl App {
     fn handle_page_key(&mut self, key: KeyEvent) -> StepAction {
         let targets = self.targets();
         let has_list = !targets.is_empty();
+        let rubric_len = self.active_rubric_len();
 
         match key.code {
             KeyCode::Char('q') => return StepAction::Quit,
@@ -731,6 +881,18 @@ impl App {
                     self.turn_to(parent, TurnDir::Back);
                 }
             }
+            KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.scroll_x = self.clamp_scroll_x(self.scroll_x).saturating_sub(6);
+            }
+            KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.scroll_x = self.clamp_scroll_x(self.scroll_x.saturating_add(6));
+            }
+            KeyCode::Char('<') => {
+                self.scroll_x = self.clamp_scroll_x(self.scroll_x).saturating_sub(6);
+            }
+            KeyCode::Char('>') => {
+                self.scroll_x = self.clamp_scroll_x(self.scroll_x.saturating_add(6));
+            }
             KeyCode::Left | KeyCode::Backspace | KeyCode::Char('h') => {
                 if let Some(parent) = parent_page(&self.page, &self.current) {
                     self.turn_to(parent, TurnDir::Back);
@@ -740,6 +902,15 @@ impl App {
                 if self.current != Page::Contents {
                     self.turn_to(Page::Contents, TurnDir::Back);
                 }
+            }
+            KeyCode::Enter if rubric_len > 0 && self.editable() => {
+                self.open_rubric_criterion_picker();
+            }
+            KeyCode::Char('a') if rubric_len > 0 && self.editable() => {
+                self.open_add_rubric_criterion_prompt();
+            }
+            KeyCode::Char('x') if rubric_len > 0 && self.editable() => {
+                self.remove_selected_rubric_criterion();
             }
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') if has_list => {
                 if let Some(target) = targets.get(self.cursor).cloned() {
@@ -757,6 +928,12 @@ impl App {
                     if self.cursor + 1 < targets.len() {
                         self.cursor += 1;
                     }
+                } else if rubric_len > 0 {
+                    if self.cursor + 1 < rubric_len {
+                        self.cursor += 1;
+                    } else {
+                        self.scroll = self.clamp_scroll(self.scroll.saturating_add(2));
+                    }
                 } else {
                     self.scroll = self.clamp_scroll(self.scroll.saturating_add(2));
                 }
@@ -764,6 +941,12 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => {
                 if has_list {
                     self.cursor = self.cursor.saturating_sub(1);
+                } else if rubric_len > 0 {
+                    if self.cursor > 0 {
+                        self.cursor -= 1;
+                    } else {
+                        self.scroll = self.clamp_scroll(self.scroll).saturating_sub(2);
+                    }
                 } else {
                     self.scroll = self.clamp_scroll(self.scroll).saturating_sub(2);
                 }
@@ -1041,6 +1224,266 @@ impl App {
             selected: 0,
         });
     }
+
+    fn open_rubric_criterion_picker(&mut self) {
+        let Page::Rule { id: rule_id, .. } = &self.current else {
+            return;
+        };
+        let rule_id = rule_id.clone();
+        let Some(rule) = find_rule(&self.page, &rule_id) else {
+            return;
+        };
+        let Some(rubric) = &rule.rubric else {
+            return;
+        };
+        if rubric.criteria.is_empty() {
+            return;
+        }
+        let index = self.cursor.min(rubric.criteria.len() - 1);
+        let crit = &rubric.criteria[index];
+        let options = vec![
+            PickerOption {
+                label: "Question".into(),
+                hint: crit.question.clone(),
+                value: "question".into(),
+            },
+            PickerOption {
+                label: "Pass example".into(),
+                hint: crit
+                    .examples
+                    .iter()
+                    .find(|e| e.expected == "pass")
+                    .map(|e| format!("{} — {}", e.input, e.reason))
+                    .unwrap_or_else(|| "Set passing example".into()),
+                value: "pass".into(),
+            },
+            PickerOption {
+                label: "Flag example".into(),
+                hint: crit
+                    .examples
+                    .iter()
+                    .find(|e| e.expected == "flag")
+                    .map(|e| format!("{} — {}", e.input, e.reason))
+                    .unwrap_or_else(|| "Set flagging example".into()),
+                value: "flag".into(),
+            },
+            PickerOption {
+                label: "Unsure note".into(),
+                hint: crit
+                    .unsure
+                    .clone()
+                    .unwrap_or_else(|| "(none — press Enter to add)".into()),
+                value: "unsure".into(),
+            },
+            PickerOption {
+                label: "Rubric scope".into(),
+                hint: rubric.scope.clone(),
+                value: "scope".into(),
+            },
+            PickerOption {
+                label: "Edit in $EDITOR".into(),
+                hint: "Open the full rule and rubric JSON in your editor".into(),
+                value: "editor".into(),
+            },
+        ];
+        self.overlay = Overlay::Picker(PickerState {
+            title: format!("Edit Criterion {}", index + 1),
+            kind: PickerKind::RubricCriterion { rule_id, index },
+            options,
+            selected: 0,
+        });
+    }
+
+    fn handle_rubric_picker_choice(
+        &mut self,
+        rule_id: &str,
+        index: usize,
+        choice: &str,
+    ) -> StepAction {
+        if choice == "editor" {
+            if let Some(initial) = template_for_edit(&self.page, &self.current) {
+                return StepAction::LaunchEditor { initial };
+            }
+            return StepAction::Continue;
+        }
+        let Some(rule) = find_rule(&self.page, rule_id) else {
+            return StepAction::Continue;
+        };
+        let Some(rubric) = &rule.rubric else {
+            return StepAction::Continue;
+        };
+        let Some(crit) = rubric.criteria.get(index) else {
+            return StepAction::Continue;
+        };
+
+        let prompt = match choice {
+            "question" => PromptState {
+                title: format!("Criterion {} Question", index + 1),
+                hint: "Yes/no question a host judges (at most 300 characters)".into(),
+                kind: PromptKind::RubricQuestion {
+                    rule_id: rule_id.to_string(),
+                    index,
+                },
+                input: crit.question.clone(),
+                required: true,
+            },
+            "pass" | "flag" => {
+                let flag = choice == "flag";
+                let expected = if flag { "flag" } else { "pass" };
+                let current = crit
+                    .examples
+                    .iter()
+                    .find(|e| e.expected == expected)
+                    .map(|e| format!("{} — {}", e.input, e.reason))
+                    .unwrap_or_default();
+                let label = if flag { "Flag" } else { "Pass" };
+                PromptState {
+                    title: format!("Criterion {} {label} Example", index + 1),
+                    hint: "Format: <code or snippet> — <why it passes/flags>".into(),
+                    kind: PromptKind::RubricExample {
+                        rule_id: rule_id.to_string(),
+                        index,
+                        flag,
+                    },
+                    input: current,
+                    required: true,
+                }
+            }
+            "unsure" => PromptState {
+                title: format!("Criterion {} Unsure Note", index + 1),
+                hint: "When the judge should answer unsure (leave empty to clear)".into(),
+                kind: PromptKind::RubricUnsure {
+                    rule_id: rule_id.to_string(),
+                    index,
+                },
+                input: crit.unsure.clone().unwrap_or_default(),
+                required: false,
+            },
+            _ => PromptState {
+                title: format!("Rubric Scope for {rule_id}"),
+                hint: "What of a change this rubric judges (e.g. 'the diff', 'new public APIs')"
+                    .into(),
+                kind: PromptKind::RubricScope {
+                    rule_id: rule_id.to_string(),
+                },
+                input: rubric.scope.clone(),
+                required: true,
+            },
+        };
+        self.overlay = Overlay::Prompt(prompt);
+        StepAction::Continue
+    }
+
+    fn open_add_rubric_criterion_prompt(&mut self) {
+        let Page::Rule { id: rule_id, .. } = &self.current else {
+            return;
+        };
+        let rule_id = rule_id.clone();
+        let current_len = self.active_rubric_len();
+        if current_len >= *RUBRIC_CRITERIA.end() {
+            self.set_status(
+                format!(
+                    "A rubric can hold at most {} criteria.",
+                    RUBRIC_CRITERIA.end()
+                ),
+                true,
+            );
+            return;
+        }
+        self.overlay = Overlay::Prompt(PromptState {
+            title: format!("Add Criterion {}", current_len + 1),
+            hint: "Yes/no question for the new criterion (starter Pass/Flag examples are created)"
+                .into(),
+            kind: PromptKind::RubricAddCriterion { rule_id },
+            input: String::new(),
+            required: true,
+        });
+    }
+
+    fn remove_selected_rubric_criterion(&mut self) {
+        let Page::Rule { id: rule_id, .. } = &self.current else {
+            return;
+        };
+        let rule_id = rule_id.clone();
+        let index = self.cursor;
+        self.mutate_rubric(&rule_id, |_scope, criteria| {
+            if criteria.len() <= *RUBRIC_CRITERIA.start() {
+                return Err(format!(
+                    "A rubric must keep at least {} criteria.",
+                    RUBRIC_CRITERIA.start()
+                ));
+            }
+            if index >= criteria.len() {
+                return Err("Criterion not found.".into());
+            }
+            criteria.remove(index);
+            Ok(format!("Removed criterion {}.", index + 1))
+        });
+    }
+
+    fn mutate_rubric(
+        &mut self,
+        rule_id: &str,
+        mutate: impl FnOnce(&mut String, &mut Vec<Criterion>) -> Result<String, String>,
+    ) {
+        let Some(rule) = find_rule(&self.page, rule_id).cloned() else {
+            self.set_status(format!("Rule {rule_id} not found."), true);
+            return;
+        };
+        let mut def: ChangeDefinition = match serde_json::from_value(rule.edit.definition.clone()) {
+            Ok(def) => def,
+            Err(error) => {
+                self.set_status(format!("Could not read rule definition: {error}"), true);
+                return;
+            }
+        };
+        let note = match &mut def {
+            ChangeDefinition::Rule {
+                enforcer: Enforcer::Rubric { scope, criteria },
+                ..
+            } => match mutate(scope, criteria) {
+                Ok(note) => note,
+                Err(error) => {
+                    self.set_status(error, true);
+                    return;
+                }
+            },
+            _ => {
+                self.set_status("This rule does not use a rubric.", true);
+                return;
+            }
+        };
+        let request = ChangeRequest {
+            project_dir: self.project_dir.clone(),
+            kind: Some(ChangeKind::Rule),
+            record_id: Some(rule.id),
+            content: Some(rule.statement),
+            rationale: Some(rule.rationale),
+            serves: rule.serves.map(|s| s.id),
+            definition: Some(Box::new(def)),
+            actor: self.actor,
+            ..ChangeRequest::default()
+        };
+        self.apply_change(request, &note);
+    }
+}
+
+fn split_example_input_reason(text: &str, flag: bool) -> (String, String) {
+    let default_reason = if flag {
+        "Violates this criterion.".to_string()
+    } else {
+        "Satisfies this criterion.".to_string()
+    };
+    for sep in [" — ", " -- ", " | "] {
+        if let Some((left, right)) = text.split_once(sep) {
+            let input = left.trim();
+            let reason = right.trim();
+            if !input.is_empty() && !reason.is_empty() {
+                return (input.to_string(), reason.to_string());
+            }
+        }
+    }
+    (text.trim().to_string(), default_reason)
 }
 
 /// Run the interactive Notebook TUI until the user quits (`q` / `Ctrl-C`).

@@ -408,8 +408,8 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
     assert!(rubric_page.contains("Judges"), "{rubric_page}");
     assert!(rubric_page.contains("Checklist"), "{rubric_page}");
     assert!(
-        rubric_page.contains("Is each function name a verb phrase?"),
-        "{rubric_page}"
+        rubric_page.contains("› 1. Is each function name a verb phrase?"),
+        "Selected criterion has cursor on rule page:\n{rubric_page}"
     );
     assert!(rubric_page.contains("fn load_rulebook()"), "{rubric_page}");
     assert!(rubric_page.contains("fn data()"), "{rubric_page}");
@@ -421,6 +421,18 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
         !rubric_page.contains("F Test") && !rubric_page.contains("S Strength"),
         "Soft rubric footer omits mechanical Test/Strength keys:\n{rubric_page}"
     );
+
+    // Small/short 60x18 screen: moving Down to criterion 3 auto-scrolls it into view.
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    let small_rubric = render_text(&app, 60, 18);
+    assert!(
+        small_rubric.contains("› 3."),
+        "Selected rubric criterion must auto-scroll into view on short screens:\n{small_rubric}"
+    );
+    // Reset cursor back to criterion 1 for sibling test below.
+    app.handle_key(key(KeyCode::Up));
+    app.handle_key(key(KeyCode::Up));
 
     // Pressing `s` on a rubric refuses changing strength (always should).
     app.handle_key(key(KeyCode::Char('s')));
@@ -480,7 +492,16 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
         "{hard_notes}"
     );
 
-    // 5. Narrow 80x24 check + `M` opens Campaigns + `C` opens Changelog + `H` returns Home
+    // 5. Phone-width 46x24 + narrow 80x24 checks + `M` Campaigns + `C` Changelog + `H` Home
+    let phone = render_text(&app, 46, 24);
+    assert!(
+        phone.contains("rule.no-dbg"),
+        "Phone-width breadcrumb keeps current rule id in full:\n{phone}"
+    );
+    assert!(
+        phone.contains("Commit") && phone.contains("Push") && phone.contains("CI"),
+        "Phone-width Enforces wraps stage indicators cleanly without clipping:\n{phone}"
+    );
     let narrow = render_text(&app, 80, 24);
     assert!(narrow.contains("rule.no-dbg"), "{narrow}");
 
@@ -680,11 +701,17 @@ fn multi_category_home_shows_categories_retired_and_white_drafts() {
     for y in 0..34 {
         let row_text: String = (0..104).map(|x| mbuf[(x, y)].symbol()).collect();
         if let Some(col) = row_text.find("Issues To Fix") {
-            let fg = mbuf[(col as u16, y)].fg;
+            let cell = &mbuf[(col as u16, y)];
             assert_eq!(
-                fg,
+                cell.fg,
                 Color::Rgb(230, 108, 58),
-                "Modal titles must use Whetstone orange (got {fg:?})"
+                "Modal titles must use Whetstone orange (got {:?})",
+                cell.fg
+            );
+            assert!(
+                !cell.modifier.contains(Modifier::DIM),
+                "Modal title must not inherit DIM from border_style (got {:?})",
+                cell.modifier
             );
             found_orange_title = true;
         }
@@ -742,6 +769,56 @@ fn tui_mutations_go_through_command_service_and_pending_accept_withdraw_works() 
     app.handle_key(key(KeyCode::Char('w')));
     assert!(app.page.pending.is_none());
     assert_eq!(app.overlay, Overlay::None);
+
+    // Interactive in-TUI rubric editing directly from the Single Rule page:
+    // open `rule.clear-names`, edit criterion 1 question via Enter -> Picker -> Prompt,
+    // add a 4th criterion with `a`, then remove it with `x` (and verify min-3 guard).
+    app.turn_to(
+        Page::Rule {
+            category_id: "clarity".into(),
+            principle_id: Some("principle.clean-code".into()),
+            id: "rule.clear-names".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    // Enter opens Edit Criterion 1 picker, Enter again opens Question prompt.
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.overlay, Overlay::Picker(_)));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.overlay, Overlay::Prompt(_)));
+    // Append " (checked)" to the question and submit.
+    for ch in " (checked)".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    let updated_screen = render_text(&app, 104, 44);
+    assert!(
+        updated_screen.contains("(checked)"),
+        "In-TUI criterion question edit persisted:\n{updated_screen}"
+    );
+
+    // Add a 4th criterion via `a`.
+    app.handle_key(key(KeyCode::Char('a')));
+    assert!(matches!(app.overlay, Overlay::Prompt(_)));
+    for ch in "Does every error name the failing file?".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.active_rubric_len(), 4);
+
+    // Remove the 4th criterion via `x` (back to 3), then try again at 3 (refused).
+    app.handle_key(key(KeyCode::Char('x')));
+    assert_eq!(app.active_rubric_len(), 3);
+    app.handle_key(key(KeyCode::Char('x')));
+    assert_eq!(app.active_rubric_len(), 3);
+    assert!(
+        app.status
+            .as_ref()
+            .is_some_and(|s| s.warn && s.text.contains("at least 3")),
+        "Expected min-3 criterion guard: {:?}",
+        app.status
+    );
 
     // Read-only mode blocks mutations cleanly.
     let mut ro = App::open(repo.path(), true, ActorKind::Person).expect("open ro");

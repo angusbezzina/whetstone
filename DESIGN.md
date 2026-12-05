@@ -53,14 +53,20 @@ plain text labels and strictly aligned columns across every section.
      followed by:
      - **Hard check:** Inline `□ Commit · ■ Push · ■ CI` stage indicators and
        compact `Examples` (`2/2 held`, `✗ Flag` / `✓ Pass` · `✓ Held`).
-     - **Soft rubric:** `Judges` scope and numbered `Checklist` criteria with
-       `✓ Pass`, `✗ Flag`, and `Unsure`.
-     - Scroll is strictly clamped to viewport content height (zero empty void
-       under short pages). Low-level metadata (`Priority`, `Digest`, recent
-       `History`, and `CLI` commands) toggles quietly via **`D Metadata`** in
-       the footer with no inline heading when collapsed.
+     - **Soft rubric:** `Judges` scope and an interactive numbered `Checklist`
+       where `↑↓` selects criteria, `Enter` edits a criterion's question,
+       Pass/Flag examples, unsure note, or scope in-TUI, `A` adds (up to 7),
+       and `X` removes (down to 3).
+     - Small screens (`< 84` cols) automatically stack table rows and wrap
+       header/modal text cleanly; vertical scroll auto-tracks the selected item
+       and clamps strictly to content height, with `< >` / `Shift+←→`
+       horizontal panning whenever any line exceeds viewport width. Low-level
+       metadata (`Priority`, `Digest`, recent `History`, and `CLI` commands)
+       toggles quietly via **`D Metadata`** in the footer with no inline
+       heading when collapsed.
    - **Modals (`Issues To Fix`, `Pending Drafts`, `Picker`, `Prompt`, `Help`):**
-     Orange modal titles, bold headlines for every issue in `Issues To Fix`,
+     Vivid Whetstone orange modal titles (explicitly stripping `DIM` from the
+     hairline border), bold headlines for every issue in `Issues To Fix`,
      auto-sized height with inner padding, hanging indents on wrapped prose,
      explicit `Fix:` remediation (including `Enter Wire Hooks & CI` for
      `gates`/`ci` issues), and a hairline-separated footer pinned to the bottom

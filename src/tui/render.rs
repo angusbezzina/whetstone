@@ -13,7 +13,7 @@
 //!   footer bar.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
@@ -196,34 +196,73 @@ fn draw_home_header(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// Compact 1-line breadcrumb bar (+ hairline) used on every screen off Home.
+/// Collapses earlier crumbs to `…` from the left on narrow screens so the
+/// current page name always stays visible in full.
 fn draw_subpage_header(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let width = area.width as usize;
 
-    let mut left_spans = vec![
-        Span::raw("  "),
-        Span::styled("◆ ", theme.accent_bold()),
-        Span::styled("Whetstone", theme.dim()),
-    ];
-    let crumbs = subpage_breadcrumbs(app);
-    let last_idx = crumbs.len().saturating_sub(1);
-    for (idx, crumb) in crumbs.into_iter().enumerate() {
-        left_spans.push(Span::styled(" › ", theme.hairline()));
+    let right_spans = status_and_date_spans(app, false);
+    let right_len: usize = right_spans.iter().map(|s| s.content.chars().count()).sum();
+    let show_right = width >= right_len + 32;
+    let max_left = if show_right {
+        width.saturating_sub(right_len + 4)
+    } else {
+        width.saturating_sub(4)
+    };
+
+    let mut trail = vec!["Whetstone".to_string()];
+    trail.extend(subpage_breadcrumbs(app));
+    let full_len = |parts: &[String]| -> usize {
+        4 + parts.iter().map(|s| s.chars().count()).sum::<usize>()
+            + parts.len().saturating_sub(1) * 3
+    };
+
+    // Collapse from the left into `…` when the full trail exceeds `max_left`.
+    let display_trail: Vec<String> = if full_len(&trail) <= max_left || trail.len() <= 1 {
+        trail
+    } else {
+        let mut chosen = vec![trail[trail.len() - 1].clone()];
+        for crumb in trail[..trail.len() - 1].iter().rev() {
+            let mut candidate = vec!["…".to_string(), crumb.clone()];
+            candidate.extend(chosen.iter().cloned());
+            if full_len(&candidate) <= max_left {
+                chosen.insert(0, crumb.clone());
+            } else {
+                break;
+            }
+        }
+        let mut out = vec!["…".to_string()];
+        out.extend(chosen);
+        out
+    };
+
+    let last_idx = display_trail.len().saturating_sub(1);
+    let mut left_spans = vec![Span::raw("  "), Span::styled("◆ ", theme.accent_bold())];
+    let mut used = 4usize;
+    for (idx, crumb) in display_trail.into_iter().enumerate() {
+        if idx > 0 {
+            left_spans.push(Span::styled(" › ", theme.hairline()));
+            used += 3;
+        }
+        let remaining = max_left.saturating_sub(used);
+        let label = if idx == last_idx {
+            truncate(&crumb, remaining.max(6))
+        } else {
+            crumb
+        };
         let style = if idx == last_idx {
             theme.bold()
         } else {
             theme.dim()
         };
-        left_spans.push(Span::styled(crumb, style));
+        used += label.chars().count();
+        left_spans.push(Span::styled(label, style));
     }
 
-    let right_spans = status_and_date_spans(app, false);
-    let left_len: usize = left_spans.iter().map(|s| s.content.chars().count()).sum();
-    let right_len: usize = right_spans.iter().map(|s| s.content.chars().count()).sum();
-
     let mut line_spans = left_spans;
-    if left_len + right_len + 4 <= width {
-        let pad = width.saturating_sub(left_len + right_len + 2);
+    if show_right && used + right_len + 4 <= width {
+        let pad = width.saturating_sub(used + right_len + 2);
         line_spans.push(Span::raw(" ".repeat(pad)));
         line_spans.extend(right_spans);
     }
@@ -329,28 +368,55 @@ fn subpage_breadcrumbs(app: &App) -> Vec<String> {
 fn draw_page_body(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width as usize;
 
-    let lines = match &app.current {
+    let (lines, selected_line) = match &app.current {
         Page::Contents => render_home_page(app, width),
         Page::Campaigns => render_campaigns_list_page(app, width),
         Page::Campaign { id } => render_campaign_page(app, id, width),
         Page::Category { id } => render_category_page(app, id, width),
         Page::Principle { id, .. } => render_principle_page(app, id, width),
         Page::Rule { id, .. } => render_rule_page(app, id, width),
-        Page::Changelog => render_changelog_page(app, width),
-        Page::Retired => render_retired_page(app, width),
+        Page::Changelog => (render_changelog_page(app, width), None),
+        Page::Retired => (render_retired_page(app, width), None),
     };
 
     // Every line is pre-wrapped with exact left-gutter indentation, so no raw
-    // Paragraph wrap is needed and left margins never collapse. Clamp scroll
-    // strictly to the content height so pages never scroll into empty void.
+    // Paragraph wrap is needed and left margins never collapse. Clamp vertical
+    // and horizontal scroll strictly to content bounds and auto-scroll so the
+    // selected item stays visible on short terminals.
     let max_scroll = (lines.len() as u16).saturating_sub(area.height);
     app.max_scroll.set(Some(max_scroll));
-    let clamped_scroll = app.scroll.min(max_scroll);
-    let widget = Paragraph::new(lines).scroll((clamped_scroll, 0));
+
+    let max_line_w = lines.iter().map(line_char_width).max().unwrap_or(0);
+    let max_scroll_x = max_line_w.saturating_sub(width) as u16;
+    app.max_scroll_x.set(Some(max_scroll_x));
+
+    let mut scroll_y = app.scroll.min(max_scroll);
+    if let Some(sel_y) = selected_line {
+        let sel = sel_y as u16;
+        let view_h = area.height.max(1);
+        let pad_below = 2u16.min(view_h.saturating_sub(1));
+        if sel < scroll_y {
+            scroll_y = sel;
+        } else if sel.saturating_add(pad_below) >= scroll_y.saturating_add(view_h) {
+            scroll_y = sel
+                .saturating_add(pad_below + 1)
+                .saturating_sub(view_h)
+                .min(max_scroll);
+        }
+    }
+    let scroll_x = app.scroll_x.min(max_scroll_x);
+    let widget = Paragraph::new(lines).scroll((scroll_y, scroll_x));
     frame.render_widget(widget, area);
 }
 
-fn render_home_page(app: &App, width: usize) -> Vec<Line<'static>> {
+fn line_char_width(line: &Line<'_>) -> usize {
+    line.spans
+        .iter()
+        .map(|span| span.content.chars().count())
+        .sum()
+}
+
+fn render_home_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let theme = &app.theme;
     let prose_w = width.saturating_sub(4).max(20);
     let mut lines = vec![Line::from("")];
@@ -520,7 +586,7 @@ fn render_home_page(app: &App, width: usize) -> Vec<Line<'static>> {
         }
     }
 
-    if table_rows.is_empty() {
+    let selected_line = if table_rows.is_empty() {
         lines.push(Line::from(""));
         push_wrapped(
             &mut lines,
@@ -530,11 +596,12 @@ fn render_home_page(app: &App, width: usize) -> Vec<Line<'static>> {
             "  ",
             theme.dim(),
         );
+        None
     } else {
-        render_table_rows(&mut lines, &table_rows, width, theme);
-    }
+        render_table_rows(&mut lines, &table_rows, width, theme)
+    };
 
-    lines
+    (lines, selected_line)
 }
 
 fn section_name_for_home(target: &PageTarget, multi_cat: bool) -> &'static str {
@@ -554,7 +621,7 @@ fn section_name_for_home(target: &PageTarget, multi_cat: bool) -> &'static str {
     }
 }
 
-fn render_campaigns_list_page(app: &App, width: usize) -> Vec<Line<'static>> {
+fn render_campaigns_list_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let theme = &app.theme;
     let prose_w = width.saturating_sub(4).max(20);
     let mut lines = Vec::new();
@@ -586,7 +653,7 @@ fn render_campaigns_list_page(app: &App, width: usize) -> Vec<Line<'static>> {
         });
     }
 
-    if rows.is_empty() {
+    let selected_line = if rows.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::raw("  "),
@@ -601,21 +668,25 @@ fn render_campaigns_list_page(app: &App, width: usize) -> Vec<Line<'static>> {
             "  ",
             theme.dim(),
         );
+        None
     } else {
-        render_table_rows(&mut lines, &rows, width, theme);
-    }
+        render_table_rows(&mut lines, &rows, width, theme)
+    };
 
-    lines
+    (lines, selected_line)
 }
 
-fn render_campaign_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
+fn render_campaign_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let theme = &app.theme;
     let prose_w = width.saturating_sub(4).max(20);
     let Some(camp) = find_campaign(&app.page, id) else {
-        return vec![
-            Line::from(""),
-            Line::from(Span::styled("  Campaign not found.", theme.dim())),
-        ];
+        return (
+            vec![
+                Line::from(""),
+                Line::from(Span::styled("  Campaign not found.", theme.dim())),
+            ],
+            None,
+        );
     };
 
     let mut lines = vec![Line::from("")];
@@ -677,7 +748,7 @@ fn render_campaign_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>>
         }
     }
 
-    if rows.is_empty() {
+    let selected_line = if rows.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::raw("  "),
@@ -687,21 +758,25 @@ fn render_campaign_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>>
             Span::raw("  "),
             Span::styled("! Nothing serves this campaign yet.", theme.warn()),
         ]));
+        None
     } else {
-        render_table_rows(&mut lines, &rows, width, theme);
-    }
+        render_table_rows(&mut lines, &rows, width, theme)
+    };
 
-    lines
+    (lines, selected_line)
 }
 
-fn render_category_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
+fn render_category_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let theme = &app.theme;
     let prose_w = width.saturating_sub(4).max(20);
     let Some(chap): Option<Chapter> = chapters(&app.page).into_iter().find(|c| c.id == id) else {
-        return vec![
-            Line::from(""),
-            Line::from(Span::styled("  Category not found.", theme.dim())),
-        ];
+        return (
+            vec![
+                Line::from(""),
+                Line::from(Span::styled("  Category not found.", theme.dim())),
+            ],
+            None,
+        );
     };
 
     let mut head = vec![
@@ -743,7 +818,7 @@ fn render_category_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>>
         }
     }
 
-    if rows.is_empty() {
+    let selected_line = if rows.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::raw("  "),
@@ -757,21 +832,25 @@ fn render_category_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>>
             "  ",
             theme.dim(),
         );
+        None
     } else {
-        render_table_rows(&mut lines, &rows, width, theme);
-    }
+        render_table_rows(&mut lines, &rows, width, theme)
+    };
 
-    lines
+    (lines, selected_line)
 }
 
-fn render_principle_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
+fn render_principle_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let theme = &app.theme;
     let prose_w = width.saturating_sub(4).max(20);
     let Some(p) = find_principle(&app.page, id) else {
-        return vec![
-            Line::from(""),
-            Line::from(Span::styled("  Principle not found.", theme.dim())),
-        ];
+        return (
+            vec![
+                Line::from(""),
+                Line::from(Span::styled("  Principle not found.", theme.dim())),
+            ],
+            None,
+        );
     };
 
     let mut lines = vec![Line::from("")];
@@ -813,7 +892,7 @@ fn render_principle_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>
         }
     }
 
-    if rules.is_empty() {
+    let selected_line = if rules.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::raw("  "),
@@ -838,9 +917,10 @@ fn render_principle_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>
                 theme.dim(),
             );
         }
+        None
     } else {
-        render_stacked_rule_list(&mut lines, &rules, width, theme);
-    }
+        render_stacked_rule_list(&mut lines, &rules, width, theme)
+    };
 
     if app.show_details {
         const LABEL_W: usize = 12;
@@ -871,20 +951,23 @@ fn render_principle_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>
         }
     }
 
-    lines
+    (lines, selected_line)
 }
 
-fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
+fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     const LABEL_W: usize = 12;
     let theme = &app.theme;
     let prose_w = width.saturating_sub(4).max(20);
     let value_w = width.saturating_sub(2 + LABEL_W + 2).max(16);
     let hang_pad = " ".repeat(2 + LABEL_W);
     let Some(r) = find_rule(&app.page, id) else {
-        return vec![
-            Line::from(""),
-            Line::from(Span::styled("  Rule not found.", theme.dim())),
-        ];
+        return (
+            vec![
+                Line::from(""),
+                Line::from(Span::styled("  Rule not found.", theme.dim())),
+            ],
+            None,
+        );
     };
 
     let mut lines = vec![Line::from("")];
@@ -930,18 +1013,32 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     // 2. Compact 12-column aligned specification grid: Enforces / Check (or Judges) / Scope.
     let (enforce_text, enforce_style) = rule_enforce_summary(r, theme);
     if let Some(rubric) = &r.rubric {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
-            Span::styled(enforce_text, enforce_style),
-            Span::styled(
-                format!(
-                    "  ·  Host Rubric ({})",
-                    plural(rubric.criteria.len(), "criterion", "criteria")
-                ),
+        let rubric_note = format!(
+            "Host Rubric ({})",
+            plural(rubric.criteria.len(), "criterion", "criteria")
+        );
+        if enforce_text.chars().count() + 5 + rubric_note.chars().count() <= value_w {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
+                Span::styled(enforce_text, enforce_style),
+                Span::styled(format!("  ·  {rubric_note}"), theme.dim()),
+            ]));
+        } else {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
+                Span::styled(enforce_text, enforce_style),
+            ]));
+            push_wrapped(
+                &mut lines,
+                &rubric_note,
+                value_w,
+                &hang_pad,
+                &hang_pad,
                 theme.dim(),
-            ),
-        ]));
+            );
+        }
         push_wrapped_styled_prefix(
             &mut lines,
             &rubric.scope,
@@ -953,15 +1050,31 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     } else {
         let stage_pairs: Vec<(bool, &str)> = r.stages.iter().map(|s| (s.runs, s.label)).collect();
         let stage_spans = render_gate_pass_stages(&stage_pairs, &app.anim, theme);
-        let mut enforce_spans = vec![
-            Span::raw("  "),
-            Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
-            Span::styled(enforce_text, enforce_style),
-            Span::styled("   (", theme.dim()),
-        ];
-        enforce_spans.extend(stage_spans);
-        enforce_spans.push(Span::styled(")", theme.dim()));
-        lines.push(Line::from(enforce_spans));
+        let stages_w: usize = stage_spans
+            .iter()
+            .map(|s| s.content.chars().count())
+            .sum::<usize>()
+            + 5; // "   (" + ")"
+        if enforce_text.chars().count() + stages_w <= value_w {
+            let mut enforce_spans = vec![
+                Span::raw("  "),
+                Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
+                Span::styled(enforce_text, enforce_style),
+                Span::styled("   (", theme.dim()),
+            ];
+            enforce_spans.extend(stage_spans);
+            enforce_spans.push(Span::styled(")", theme.dim()));
+            lines.push(Line::from(enforce_spans));
+        } else {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
+                Span::styled(enforce_text, enforce_style),
+            ]));
+            let mut stage_line = vec![Span::raw(hang_pad.clone())];
+            stage_line.extend(stage_spans);
+            lines.push(Line::from(stage_line));
+        }
 
         let check_line = format!("{}  ({})", r.check.command, r.check.kind);
         let check_wrapped = wrap_words(&check_line, value_w);
@@ -1013,30 +1126,62 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     }
     lines.push(Line::from(""));
 
-    // 3. Soft Rubric Checklist OR Mechanical Examples (aligned to the same 12-col rail).
+    // 3. Soft Rubric Checklist (interactive!) OR Mechanical Examples.
+    let mut selected_line: Option<usize> = None;
     if let Some(rubric) = &r.rubric {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(pad_right("Checklist", LABEL_W), theme.bold()),
+        let rubric_hint = if app.editable() {
+            format!(
+                "{}  ·  Enter to edit, A to add, X to remove",
+                plural(rubric.criteria.len(), "criterion", "criteria")
+            )
+        } else {
+            plural(rubric.criteria.len(), "criterion", "criteria")
+        };
+        push_wrapped_styled_prefix(
+            &mut lines,
+            &rubric_hint,
+            value_w,
             Span::styled(
-                plural(rubric.criteria.len(), "criterion", "criteria"),
-                theme.dim(),
+                format!("  {}", pad_right("Checklist", LABEL_W)),
+                theme.bold(),
             ),
-        ]));
+            Span::raw(hang_pad.clone()),
+            theme.dim(),
+        );
         lines.push(Line::from(""));
 
+        let sel_idx = app.cursor.min(rubric.criteria.len().saturating_sub(1));
         for (index, criterion) in rubric.criteria.iter().enumerate() {
-            let num = format!("  {}. ", index + 1);
+            let is_sel = index == sel_idx;
+            if is_sel {
+                selected_line = Some(lines.len());
+            }
+            let prefix = if is_sel {
+                format!("› {}. ", index + 1)
+            } else {
+                format!("  {}. ", index + 1)
+            };
             push_wrapped_styled_prefix(
                 &mut lines,
                 &criterion.question,
                 prose_w.saturating_sub(3),
-                Span::styled(num, theme.accent_bold()),
+                Span::styled(
+                    prefix,
+                    if is_sel {
+                        theme.selected_cursor()
+                    } else {
+                        theme.accent_bold()
+                    },
+                ),
                 Span::raw("     "),
-                theme.bold(),
+                if is_sel {
+                    theme.selected()
+                } else {
+                    theme.bold()
+                },
             );
             for example in &criterion.examples {
-                let snippet = example.input.lines().next().unwrap_or_default().trim();
+                let snippet = compact_snippet(&example.input);
                 let (tag, tag_style) = if example.expected == "flag" {
                     ("     ✗ Flag  ", theme.fail())
                 } else {
@@ -1106,13 +1251,12 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
                     .get(idx)
                     .and_then(|v| v.get("input"))
                     .and_then(|v| v.as_str())
-                    .and_then(|s| s.lines().next())
-                    .map(str::trim)
+                    .map(compact_snippet)
                     .filter(|s| !s.is_empty())
-                    .or(ex.fixture.as_deref())
-                    .or(ex.path.as_deref())
-                    .unwrap_or(&ex.reason);
-                let wrapped = wrap_words(snippet, snip_w);
+                    .or_else(|| ex.fixture.clone())
+                    .or_else(|| ex.path.clone())
+                    .unwrap_or_else(|| ex.reason.clone());
+                let wrapped = wrap_words(&snippet, snip_w);
                 for (li, seg) in wrapped.into_iter().enumerate() {
                     if li == 0 {
                         let pad =
@@ -1208,7 +1352,7 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
         }
     }
 
-    lines
+    (lines, selected_line)
 }
 
 fn render_changelog_page(app: &App, width: usize) -> Vec<Line<'static>> {
@@ -1351,6 +1495,14 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     } else if let Page::Rule { id, .. } = &app.current {
         let is_soft = find_rule(&app.page, id).is_some_and(|r| r.validation == "soft");
         let mut h = vec![("←", "Back")];
+        if is_soft {
+            h.push(("↑↓", "Criterion"));
+            if app.editable() {
+                h.push(("Enter", "Edit"));
+                h.push(("A", "Add"));
+                h.push(("X", "Remove"));
+            }
+        }
         if sibling_rule(&app.page, &app.current, -1).is_some()
             || sibling_rule(&app.page, &app.current, 1).is_some()
         {
@@ -1366,12 +1518,10 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         ));
         if !is_soft {
             h.push(("F", "Test"));
-        }
-        if app.editable() {
-            if !is_soft {
+            if app.editable() {
                 h.push(("S", "Strength"));
+                h.push(("E", "Edit"));
             }
-            h.push(("E", "Edit"));
         }
         h.push(("?", "Help"));
         h
@@ -1398,8 +1548,17 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         h
     };
 
-    let avail = width.saturating_sub(4);
-    while hints.len() > 4 {
+    let can_v = app.max_scroll.get().unwrap_or(0) > 0;
+    let can_h = app.max_scroll_x.get().unwrap_or(0) > 0;
+    let scroll_badge = match (can_v, can_h) {
+        (true, true) => Some("↕ ↔"),
+        (true, false) => Some("↕"),
+        (false, true) => Some("< > Pan"),
+        (false, false) => None,
+    };
+    let badge_reserve = scroll_badge.map_or(0, |b| b.chars().count() + 3);
+    let avail = width.saturating_sub(4 + badge_reserve);
+    while hints.len() > 2 {
         let total: usize = hints
             .iter()
             .map(|(k, v)| k.chars().count() + 1 + v.chars().count())
@@ -1412,12 +1571,23 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     let mut spans = vec![Span::raw("  ")];
+    let mut used = 2usize;
     for (idx, (k, v)) in hints.into_iter().enumerate() {
         if idx > 0 {
             spans.push(Span::raw("   "));
+            used += 3;
         }
+        used += k.chars().count() + 1 + v.chars().count();
         spans.push(Span::styled(k, theme.key()));
         spans.push(Span::styled(format!(" {v}"), theme.dim()));
+    }
+    if let Some(badge) = scroll_badge {
+        let b_len = badge.chars().count();
+        if used + b_len + 4 <= width {
+            let pad = width.saturating_sub(used + b_len + 2);
+            spans.push(Span::raw(" ".repeat(pad)));
+            spans.push(Span::styled(badge, theme.dim()));
+        }
     }
 
     frame.render_widget(Paragraph::new(vec![top_rule, Line::from(spans)]), area);
@@ -1484,15 +1654,19 @@ fn render_stacked_rule_list(
     rules: &[(bool, &RuleView)],
     width: usize,
     theme: &Theme,
-) {
+) -> Option<usize> {
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::raw("  "),
         Span::styled("Rules", theme.bold()),
     ]));
 
+    let mut selected_line = None;
     let inner_w = width.saturating_sub(6).max(20);
     for (idx, (selected, r)) in rules.iter().enumerate() {
+        if *selected {
+            selected_line = Some(lines.len());
+        }
         let (glyph, glyph_style) = if r.validation == "soft" {
             ("◆", theme.accent_bold())
         } else if r.proof.as_ref().map(|p| p.state) == Some(ProofState::Failing) {
@@ -1544,6 +1718,7 @@ fn render_stacked_rule_list(
             lines.push(Line::from(""));
         }
     }
+    selected_line
 }
 
 fn render_table_rows(
@@ -1551,10 +1726,69 @@ fn render_table_rows(
     rows: &[TableRow],
     width: usize,
     theme: &Theme,
-) {
-    let cols = ColumnLayout::fit(rows, width);
+) -> Option<usize> {
+    let mut selected_line = None;
     let mut current_sec: Option<&'static str> = None;
 
+    // On narrower panes (< 84 cols), stack title + meta on line 1 and wrap the
+    // subtitle underneath so text is never squeezed or cut off.
+    if width < 84 {
+        let inner_w = width.saturating_sub(6).max(16);
+        for (idx, row) in rows.iter().enumerate() {
+            if current_sec != Some(row.section) {
+                lines.push(Line::from(""));
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(row.section, theme.bold()),
+                ]));
+                current_sec = Some(row.section);
+            }
+            if row.selected {
+                selected_line = Some(lines.len());
+            }
+            let cursor = if row.selected {
+                Span::styled("› ", theme.selected_cursor())
+            } else {
+                Span::raw("  ")
+            };
+            let title_style = if row.selected {
+                theme.selected()
+            } else if row.title_struck {
+                theme.struck()
+            } else {
+                theme.fg()
+            };
+            let meta_w = row.meta.chars().count();
+            let line1_max = inner_w.saturating_sub(meta_w + 2).max(14);
+            let wrapped = wrap_words(&row.title, line1_max);
+            for (li, seg) in wrapped.into_iter().enumerate() {
+                if li == 0 {
+                    let pad = inner_w.saturating_sub(seg.chars().count() + meta_w);
+                    lines.push(Line::from(vec![
+                        cursor.clone(),
+                        Span::styled(format!("{} ", row.glyph), row.glyph_style),
+                        Span::styled(seg, title_style),
+                        Span::raw(" ".repeat(pad.max(2))),
+                        Span::styled(row.meta.clone(), row.meta_style),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::raw("    "),
+                        Span::styled(seg, title_style),
+                    ]));
+                }
+            }
+            if !row.sub.trim().is_empty() {
+                push_wrapped(lines, &row.sub, inner_w, "    ", "    ", theme.dim());
+            }
+            if idx + 1 < rows.len() && rows[idx + 1].section == row.section {
+                lines.push(Line::from(""));
+            }
+        }
+        return selected_line;
+    }
+
+    let cols = ColumnLayout::fit(rows, width);
     for row in rows {
         if current_sec != Some(row.section) {
             lines.push(Line::from(""));
@@ -1563,6 +1797,9 @@ fn render_table_rows(
                 Span::styled(row.section, theme.bold()),
             ]));
             current_sec = Some(row.section);
+        }
+        if row.selected {
+            selected_line = Some(lines.len());
         }
 
         let cursor = if row.selected {
@@ -1591,6 +1828,7 @@ fn render_table_rows(
             Span::styled(meta_cell, row.meta_style),
         ]));
     }
+    selected_line
 }
 
 fn rule_enforce_summary(r: &RuleView, theme: &Theme) -> (String, Style) {
@@ -1938,8 +2176,12 @@ fn draw_modal_frame(
     };
 
     frame.render_widget(Clear, rect);
+    // Explicitly strip DIM inherited from `border_style(theme.hairline())` so
+    // modal titles always render vivid Whetstone orange.
+    let title_style = theme.accent_bold().remove_modifier(Modifier::DIM);
     let block = Block::default()
-        .title(Span::styled(format!(" {title} "), theme.accent_bold()))
+        .title(Span::styled(format!(" {title} "), title_style))
+        .title_style(title_style)
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
         .border_style(theme.hairline());
@@ -1975,12 +2217,25 @@ fn draw_modal_frame(
     ]);
     frame.render_widget(Paragraph::new(div_line), sections[2]);
 
+    let foot_avail = sections[3].width.saturating_sub(4) as usize;
+    let mut shown_hints = footer_hints.to_vec();
+    while shown_hints.len() > 2 {
+        let total: usize = shown_hints
+            .iter()
+            .map(|(k, v)| k.chars().count() + 1 + v.chars().count())
+            .sum::<usize>()
+            + shown_hints.len().saturating_sub(1) * 3;
+        if total <= foot_avail {
+            break;
+        }
+        shown_hints.pop();
+    }
     let mut foot_spans = vec![Span::raw("  ")];
-    for (idx, (k, v)) in footer_hints.iter().enumerate() {
+    for (idx, (k, v)) in shown_hints.into_iter().enumerate() {
         if idx > 0 {
             foot_spans.push(Span::raw("   "));
         }
-        foot_spans.push(Span::styled((*k).to_string(), theme.key()));
+        foot_spans.push(Span::styled(k.to_string(), theme.key()));
         foot_spans.push(Span::styled(format!(" {v}"), theme.dim()));
     }
     frame.render_widget(Paragraph::new(Line::from(foot_spans)), sections[3]);
@@ -2200,24 +2455,48 @@ fn draw_picker_overlay(frame: &mut Frame, area: Rect, app: &App, picker: &Picker
 
     for (index, option) in picker.options.iter().enumerate() {
         let selected = index == picker.selected;
-        let label_part = format!("{:<14} ", option.label);
-        let hint_w = inner_w.saturating_sub(17).max(12);
-        lines.push(Line::from(vec![
-            if selected {
-                Span::styled("› ", theme.selected_cursor())
-            } else {
-                Span::raw("  ")
-            },
-            Span::styled(
-                label_part,
-                if selected {
-                    theme.selected()
+        let label_style = if selected {
+            theme.selected()
+        } else {
+            theme.fg()
+        };
+        let cursor = if selected {
+            Span::styled("› ", theme.selected_cursor())
+        } else {
+            Span::raw("  ")
+        };
+        if inner_w >= 46 {
+            let label_part = format!("{:<15} ", option.label);
+            let hint_w = inner_w.saturating_sub(18).max(12);
+            let wrapped = wrap_words(&option.hint, hint_w);
+            for (li, seg) in wrapped.into_iter().enumerate() {
+                if li == 0 {
+                    lines.push(Line::from(vec![
+                        cursor.clone(),
+                        Span::styled(label_part.clone(), label_style),
+                        Span::styled(seg, theme.dim()),
+                    ]));
                 } else {
-                    theme.fg()
-                },
-            ),
-            Span::styled(truncate(&option.hint, hint_w), theme.dim()),
-        ]));
+                    lines.push(Line::from(vec![
+                        Span::raw("                  "),
+                        Span::styled(seg, theme.dim()),
+                    ]));
+                }
+            }
+        } else {
+            lines.push(Line::from(vec![
+                cursor,
+                Span::styled(option.label.clone(), label_style),
+            ]));
+            push_wrapped(
+                &mut lines,
+                &option.hint,
+                inner_w.saturating_sub(2),
+                "  ",
+                "  ",
+                theme.dim(),
+            );
+        }
     }
 
     let footer = [("↑↓", "Choose"), ("Enter", "Confirm"), ("Esc", "Cancel")];
@@ -2226,16 +2505,31 @@ fn draw_picker_overlay(frame: &mut Frame, area: Rect, app: &App, picker: &Picker
 
 fn draw_prompt_overlay(frame: &mut Frame, area: Rect, app: &App, prompt: &PromptState) {
     let theme = &app.theme;
-    let max_w = 76;
+    let max_w = 78;
     let inner_w = modal_inner_width(area, max_w);
     let mut lines = Vec::new();
     push_wrapped(&mut lines, &prompt.hint, inner_w, "", "", theme.dim());
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled("› ", theme.accent_bold()),
-        Span::styled(prompt.input.clone(), theme.bold()),
-        Span::styled("▌", theme.accent()),
-    ]));
+
+    let input_w = inner_w.saturating_sub(3).max(12);
+    let with_caret = format!("{}▌", prompt.input);
+    let wrapped = wrap_words(&with_caret, input_w);
+    for (idx, seg) in wrapped.into_iter().enumerate() {
+        let prefix = if idx == 0 {
+            Span::styled("› ", theme.accent_bold())
+        } else {
+            Span::raw("  ")
+        };
+        if let Some(body) = seg.strip_suffix('▌') {
+            lines.push(Line::from(vec![
+                prefix,
+                Span::styled(body.to_string(), theme.bold()),
+                Span::styled("▌", theme.accent()),
+            ]));
+        } else {
+            lines.push(Line::from(vec![prefix, Span::styled(seg, theme.bold())]));
+        }
+    }
 
     let footer = [("Enter", "Submit"), ("Esc", "Cancel")];
     draw_modal_frame(frame, area, &prompt.title, lines, &footer, 0, max_w, theme);
@@ -2244,9 +2538,15 @@ fn draw_prompt_overlay(frame: &mut Frame, area: Rect, app: &App, prompt: &Prompt
 fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let max_w = 80;
+    let inner_w = modal_inner_width(area, max_w);
     let rows = [
-        ("↑↓ / J K", "Move selection or scroll"),
-        ("Enter / → / 1–9", "Open selected item"),
+        ("↑↓ / J K", "Move selection or scroll vertically"),
+        ("< > / Shift+←→", "Pan horizontally when content is wider"),
+        (
+            "Enter / → / 1–9",
+            "Open item or edit selected rubric criterion",
+        ),
+        ("A  ·  X", "Add / remove criterion on a rubric rule"),
         ("← / Backspace", "Go back one level"),
         ("H", "Jump straight to Home"),
         ("M  ·  C", "Open Campaigns · Open Changelog"),
@@ -2273,15 +2573,25 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
             "Reload from disk · Back/Dismiss · Quit",
         ),
     ];
-    let lines = rows
-        .iter()
-        .map(|(keys, desc)| {
-            Line::from(vec![
-                Span::styled(format!("{keys:<18}"), theme.key()),
-                Span::styled((*desc).to_string(), theme.fg()),
-            ])
-        })
-        .collect();
+    let key_w = 18usize;
+    let desc_w = inner_w.saturating_sub(key_w).max(16);
+    let mut lines = Vec::new();
+    for (keys, desc) in &rows {
+        let wrapped = wrap_words(desc, desc_w);
+        for (li, seg) in wrapped.into_iter().enumerate() {
+            if li == 0 {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{keys:<18}"), theme.key()),
+                    Span::styled(seg, theme.fg()),
+                ]));
+            } else {
+                lines.push(Line::from(vec![
+                    Span::raw(" ".repeat(key_w)),
+                    Span::styled(seg, theme.fg()),
+                ]));
+            }
+        }
+    }
 
     let footer = [("Esc", "Close"), ("?", "Close")];
     draw_modal_frame(frame, area, "Keymap", lines, &footer, 0, max_w, theme);
@@ -2435,6 +2745,16 @@ fn push_wrapped_styled_prefix(
         };
         lines.push(Line::from(vec![prefix, Span::styled(seg, style)]));
     }
+}
+
+/// Collapse a multi-line code example into one scannable line (`fn f() { dbg!(1) }`)
+/// so the body of multi-line examples is never hidden behind line 1.
+fn compact_snippet(raw: &str) -> String {
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
