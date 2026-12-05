@@ -16,6 +16,7 @@ pub mod editor;
 pub mod render;
 pub mod theme;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -109,6 +110,8 @@ pub struct App {
     pub current: Page,
     pub cursor: usize,
     pub scroll: u16,
+    /// Last measured maximum vertical scroll offset for the active page viewport.
+    pub max_scroll: Cell<Option<u16>>,
     pub search: String,
     pub show_details: bool,
     pub overlay: Overlay,
@@ -149,6 +152,7 @@ impl App {
             current: Page::Contents,
             cursor: 0,
             scroll: 0,
+            max_scroll: Cell::new(None),
             search: String::new(),
             show_details: false,
             overlay: Overlay::None,
@@ -164,6 +168,13 @@ impl App {
         !self.read_only
     }
 
+    fn clamp_scroll(&self, next: u16) -> u16 {
+        match self.max_scroll.get() {
+            Some(max) => next.min(max),
+            None => next,
+        }
+    }
+
     pub fn in_setup(&self) -> bool {
         self.page.setup.is_some() && !self.setup_dismissed
     }
@@ -176,6 +187,7 @@ impl App {
         self.current = next;
         self.cursor = 0;
         self.scroll = 0;
+        self.max_scroll.set(None);
         self.search.clear();
         self.show_details = false;
         self.status = None;
@@ -746,21 +758,21 @@ impl App {
                         self.cursor += 1;
                     }
                 } else {
-                    self.scroll = self.scroll.saturating_add(2);
+                    self.scroll = self.clamp_scroll(self.scroll.saturating_add(2));
                 }
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 if has_list {
                     self.cursor = self.cursor.saturating_sub(1);
                 } else {
-                    self.scroll = self.scroll.saturating_sub(2);
+                    self.scroll = self.clamp_scroll(self.scroll).saturating_sub(2);
                 }
             }
             KeyCode::PageDown => {
-                self.scroll = self.scroll.saturating_add(10);
+                self.scroll = self.clamp_scroll(self.scroll.saturating_add(10));
             }
             KeyCode::PageUp => {
-                self.scroll = self.scroll.saturating_sub(10);
+                self.scroll = self.clamp_scroll(self.scroll).saturating_sub(10);
             }
             KeyCode::Char('[') => {
                 if let Some(prev) = sibling_rule(&self.page, &self.current, -1) {
@@ -786,6 +798,7 @@ impl App {
             }
             KeyCode::Char('d') => {
                 self.show_details = !self.show_details;
+                self.max_scroll.set(None);
             }
             KeyCode::Char('/') => {
                 self.overlay = Overlay::Search;

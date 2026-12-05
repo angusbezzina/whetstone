@@ -256,21 +256,19 @@ pub fn ticker_slice(text: &str, anim: &Animator, width: usize) -> String {
     out
 }
 
-/// Render the `Commit · Push · CI` stage sweep line for hard rules.
+/// Render the inline `Commit · Push · CI` stage indicators for hard rules.
 pub fn render_gate_pass_stages(
     stages: &[(bool, &str)],
     anim: &Animator,
     theme: &Theme,
-) -> (Line<'static>, Line<'static>) {
+) -> Vec<Span<'static>> {
     let p = ease_out_expo(anim.gate_pass_progress());
     let mut stage_spans = Vec::new();
     let thresholds = [0.22_f32, 0.52_f32, 0.82_f32];
-    let mut total_width = 0usize;
 
     for (idx, (runs, label)) in stages.iter().enumerate() {
         if idx > 0 {
-            stage_spans.push(Span::styled("   ", theme.dim()));
-            total_width += 3;
+            stage_spans.push(Span::styled(" · ", theme.dim()));
         }
         let lit = *runs && p >= *thresholds.get(idx).unwrap_or(&0.0);
         let box_glyph = if lit { "■ " } else { "□ " };
@@ -281,23 +279,11 @@ pub fn render_gate_pass_stages(
         };
         let text_style = if lit { theme.bold() } else { theme.dim() };
         let cap = capitalize_stage(label);
-        total_width += 2 + cap.chars().count();
         stage_spans.push(Span::styled(box_glyph, box_style));
         stage_spans.push(Span::styled(cap, text_style));
     }
 
-    let sweep_line = if p < 0.99 {
-        let lit_cols = ((total_width as f32) * p).round() as usize;
-        let rem_cols = total_width.saturating_sub(lit_cols);
-        Line::from(vec![
-            Span::styled("─".repeat(lit_cols), theme.accent()),
-            Span::styled("─".repeat(rem_cols), theme.hairline()),
-        ])
-    } else {
-        Line::from(Span::styled("─".repeat(total_width), theme.hairline()))
-    };
-
-    (Line::from(stage_spans), sweep_line)
+    stage_spans
 }
 
 fn capitalize_stage(label: &str) -> String {

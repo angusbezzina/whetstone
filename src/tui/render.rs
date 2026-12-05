@@ -341,8 +341,12 @@ fn draw_page_body(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     // Every line is pre-wrapped with exact left-gutter indentation, so no raw
-    // Paragraph wrap is needed and left margins never collapse.
-    let widget = Paragraph::new(lines).scroll((app.scroll, 0));
+    // Paragraph wrap is needed and left margins never collapse. Clamp scroll
+    // strictly to the content height so pages never scroll into empty void.
+    let max_scroll = (lines.len() as u16).saturating_sub(area.height);
+    app.max_scroll.set(Some(max_scroll));
+    let clamped_scroll = app.scroll.min(max_scroll);
+    let widget = Paragraph::new(lines).scroll((clamped_scroll, 0));
     frame.render_widget(widget, area);
 }
 
@@ -799,17 +803,17 @@ fn render_principle_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>
     }
 
     let targets = app.targets();
-    let mut rows = Vec::new();
+    let mut rules: Vec<(bool, &RuleView)> = Vec::new();
     for (idx, target) in targets.iter().enumerate() {
         let PageTarget::Rule { id: rid, .. } = target else {
             continue;
         };
         if let Some(r) = find_rule(&app.page, rid) {
-            rows.push(build_rule_row("Rules", idx == app.cursor, r, theme));
+            rules.push((idx == app.cursor, r));
         }
     }
 
-    if rows.is_empty() {
+    if rules.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::raw("  "),
@@ -835,28 +839,33 @@ fn render_principle_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>
             );
         }
     } else {
-        render_table_rows(&mut lines, &rows, width, theme);
+        render_stacked_rule_list(&mut lines, &rules, width, theme);
     }
 
     if app.show_details {
+        const LABEL_W: usize = 12;
+        let value_w = width.saturating_sub(2 + LABEL_W + 2).max(16);
+        let hang_pad = " ".repeat(2 + LABEL_W);
         lines.push(Line::from(""));
         lines.push(indented_divider(app, width));
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("▾ Details (D)", theme.dim()),
+            Span::styled(pad_right("ID", LABEL_W), theme.dim()),
+            Span::styled(format!("{}  ({})", p.id, p.source), theme.dim()),
         ]));
-        lines.push(Line::from(vec![
-            Span::raw("    "),
-            Span::styled(format!("ID: {} · Source: {}", p.id, p.source), theme.dim()),
-        ]));
-        for cmd in p.commands.values() {
-            push_wrapped(
+        for (idx, cmd) in p.commands.values().enumerate() {
+            let label = if idx == 0 {
+                Span::styled(format!("  {}", pad_right("CLI", LABEL_W)), theme.dim())
+            } else {
+                Span::raw(hang_pad.clone())
+            };
+            push_wrapped_styled_prefix(
                 &mut lines,
                 cmd,
-                prose_w.saturating_sub(2),
-                "    ",
-                "    ",
+                value_w,
+                label,
+                Span::raw(hang_pad.clone()),
                 theme.code(),
             );
         }
@@ -866,8 +875,11 @@ fn render_principle_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>
 }
 
 fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
+    const LABEL_W: usize = 12;
     let theme = &app.theme;
     let prose_w = width.saturating_sub(4).max(20);
+    let value_w = width.saturating_sub(2 + LABEL_W + 2).max(16);
+    let hang_pad = " ".repeat(2 + LABEL_W);
     let Some(r) = find_rule(&app.page, id) else {
         return vec![
             Line::from(""),
@@ -876,37 +888,140 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     };
 
     let mut lines = vec![Line::from("")];
+
+    // 1. Statement + right-aligned proof/status badge on line 1, rationale underneath.
     let title = if r.lifecycle != "accepted" {
         format!("{}  (draft)", r.statement)
     } else {
         r.statement.clone()
     };
-    push_wrapped(&mut lines, &title, prose_w, "  ", "  ", theme.bold());
-    lines.push(Line::from(""));
+    let (proof_glyph, proof_label, proof_style) = proof_parts(r, theme);
+    let badge = format!("{proof_glyph} {proof_label}");
+    let badge_w = badge.chars().count();
+    let title_line1_w = prose_w.saturating_sub(badge_w + 3);
+    if title_line1_w >= 24 {
+        let wrapped = wrap_words(&title, title_line1_w);
+        for (idx, seg) in wrapped.into_iter().enumerate() {
+            if idx == 0 {
+                let pad = prose_w.saturating_sub(seg.chars().count() + badge_w);
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(seg, theme.bold()),
+                    Span::raw(" ".repeat(pad.max(2))),
+                    Span::styled(badge.clone(), proof_style),
+                ]));
+            } else {
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(seg, theme.bold()),
+                ]));
+            }
+        }
+    } else {
+        push_wrapped(&mut lines, &title, prose_w, "  ", "  ", theme.bold());
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(badge, proof_style),
+        ]));
+    }
     push_wrapped(&mut lines, &r.rationale, prose_w, "  ", "  ", theme.dim());
     lines.push(Line::from(""));
 
-    // Plain-English 3-part summary strip: Enforcement · Check · Status
+    // 2. Compact 12-column aligned specification grid: Enforces / Check (or Judges) / Scope.
     let (enforce_text, enforce_style) = rule_enforce_summary(r, theme);
-    let check_text = rule_check_summary(r);
-    let (proof_glyph, proof_label, proof_style) = proof_parts(r, theme);
-    lines.push(Line::from(vec![
-        Span::raw("  "),
-        Span::styled(enforce_text, enforce_style),
-        Span::styled("  ·  ", theme.dim()),
-        Span::styled(check_text, theme.fg()),
-        Span::styled("  ·  ", theme.dim()),
-        Span::styled(format!("{proof_glyph} {proof_label}"), proof_style),
-    ]));
-    lines.push(Line::from(""));
-    lines.push(indented_divider(app, width));
-    lines.push(Line::from(""));
-
     if let Some(rubric) = &r.rubric {
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("Checklist", theme.bold()),
-            Span::styled(format!("  ·  Judges: {}", rubric.scope), theme.dim()),
+            Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
+            Span::styled(enforce_text, enforce_style),
+            Span::styled(
+                format!(
+                    "  ·  Host Rubric ({})",
+                    plural(rubric.criteria.len(), "criterion", "criteria")
+                ),
+                theme.dim(),
+            ),
+        ]));
+        push_wrapped_styled_prefix(
+            &mut lines,
+            &rubric.scope,
+            value_w,
+            Span::styled(format!("  {}", pad_right("Judges", LABEL_W)), theme.dim()),
+            Span::raw(hang_pad.clone()),
+            theme.fg(),
+        );
+    } else {
+        let stage_pairs: Vec<(bool, &str)> = r.stages.iter().map(|s| (s.runs, s.label)).collect();
+        let stage_spans = render_gate_pass_stages(&stage_pairs, &app.anim, theme);
+        let mut enforce_spans = vec![
+            Span::raw("  "),
+            Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
+            Span::styled(enforce_text, enforce_style),
+            Span::styled("   (", theme.dim()),
+        ];
+        enforce_spans.extend(stage_spans);
+        enforce_spans.push(Span::styled(")", theme.dim()));
+        lines.push(Line::from(enforce_spans));
+
+        let check_line = format!("{}  ({})", r.check.command, r.check.kind);
+        let check_wrapped = wrap_words(&check_line, value_w);
+        if check_wrapped.len() == 1 {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(pad_right("Check", LABEL_W), theme.dim()),
+                Span::styled(r.check.command.clone(), theme.code()),
+                Span::styled(format!("  ({})", r.check.kind), theme.dim()),
+            ]));
+        } else {
+            push_wrapped_styled_prefix(
+                &mut lines,
+                &r.check.command,
+                value_w,
+                Span::styled(format!("  {}", pad_right("Check", LABEL_W)), theme.dim()),
+                Span::raw(hang_pad.clone()),
+                theme.code(),
+            );
+            lines.push(Line::from(vec![
+                Span::raw(hang_pad.clone()),
+                Span::styled(format!("Automatic ({})", r.check.kind), theme.dim()),
+            ]));
+        }
+    }
+
+    let scope_summary = if r.paths.is_empty() {
+        "Whole repo".to_string()
+    } else {
+        r.paths.join(", ")
+    };
+    push_wrapped_styled_prefix(
+        &mut lines,
+        &scope_summary,
+        value_w,
+        Span::styled(format!("  {}", pad_right("Scope", LABEL_W)), theme.dim()),
+        Span::raw(hang_pad.clone()),
+        theme.fg(),
+    );
+    if !r.exclude.is_empty() {
+        push_wrapped_styled_prefix(
+            &mut lines,
+            &r.exclude.join(", "),
+            value_w,
+            Span::styled(format!("  {}", pad_right("Except", LABEL_W)), theme.dim()),
+            Span::raw(hang_pad.clone()),
+            theme.dim(),
+        );
+    }
+    lines.push(Line::from(""));
+
+    // 3. Soft Rubric Checklist OR Mechanical Examples (aligned to the same 12-col rail).
+    if let Some(rubric) = &r.rubric {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(pad_right("Checklist", LABEL_W), theme.bold()),
+            Span::styled(
+                plural(rubric.criteria.len(), "criterion", "criteria"),
+                theme.dim(),
+            ),
         ]));
         lines.push(Line::from(""));
 
@@ -942,54 +1057,38 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
                     &mut lines,
                     unsure,
                     prose_w.saturating_sub(11),
-                    Span::styled("     Unsure: ", theme.dim()),
+                    Span::styled("     Unsure  ", theme.dim()),
                     Span::raw("             "),
                     theme.dim(),
                 );
             }
-            lines.push(Line::from(""));
+            if index + 1 < rubric.criteria.len() {
+                lines.push(Line::from(""));
+            }
         }
     } else {
+        let (ex_summary, ex_style) = match &r.proof {
+            Some(proof) if !proof.examples.is_empty() => {
+                let total = proof.examples.len();
+                let held = proof.examples.iter().filter(|e| e.holds).count();
+                let style = if held == total {
+                    theme.proven()
+                } else {
+                    theme.fail()
+                };
+                (format!("{held}/{total} held"), style)
+            }
+            _ => ("Not run · Press F to test".into(), theme.dim()),
+        };
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("How It Checks", theme.bold()),
-        ]));
-        push_wrapped_styled_prefix(
-            &mut lines,
-            &r.check.command,
-            prose_w.saturating_sub(2),
-            Span::styled("  │ ", theme.accent()),
-            Span::styled("  │ ", theme.accent()),
-            theme.code(),
-        );
-        lines.push(Line::from(""));
-
-        let stage_pairs: Vec<(bool, &str)> = r.stages.iter().map(|s| (s.runs, s.label)).collect();
-        let (stage_line, sweep_line) = render_gate_pass_stages(&stage_pairs, &app.anim, theme);
-        let mut indented_stage = vec![Span::raw("  ")];
-        indented_stage.extend(stage_line.spans);
-        let mut indented_sweep = vec![Span::raw("  ")];
-        indented_sweep.extend(sweep_line.spans);
-        lines.push(Line::from(indented_stage));
-        lines.push(Line::from(indented_sweep));
-        lines.push(Line::from(""));
-
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled("Examples", theme.bold()),
-            Span::styled(
-                format!(
-                    "  ·  {}",
-                    r.proof
-                        .as_ref()
-                        .map(|p| p.summary.as_str())
-                        .unwrap_or("Press F to run tests")
-                ),
-                theme.dim(),
-            ),
+            Span::styled(pad_right("Examples", LABEL_W), theme.bold()),
+            Span::styled(ex_summary, ex_style),
         ]));
 
         if let Some(proof) = &r.proof {
+            let status_col = 8usize;
+            let snip_w = value_w.saturating_sub(status_col + 2).max(16);
             for (idx, ex) in proof.examples.iter().enumerate() {
                 let is_flag = ex.expected == crate::domain::ExampleVerdict::Flag;
                 let (tag, tag_style) = if is_flag {
@@ -1013,104 +1112,97 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
                     .or(ex.fixture.as_deref())
                     .or(ex.path.as_deref())
                     .unwrap_or(&ex.reason);
-                let max_snip = prose_w.saturating_sub(20).max(16);
-                lines.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(format!("{tag:<7} "), tag_style),
-                    Span::styled(
-                        pad_right(&truncate(snippet, max_snip), max_snip),
-                        theme.code(),
-                    ),
-                    Span::raw("  "),
-                    Span::styled(mark, mark_style),
-                ]));
+                let wrapped = wrap_words(snippet, snip_w);
+                for (li, seg) in wrapped.into_iter().enumerate() {
+                    if li == 0 {
+                        let pad =
+                            value_w.saturating_sub(seg.chars().count() + mark.chars().count());
+                        lines.push(Line::from(vec![
+                            Span::raw("  "),
+                            Span::styled(pad_right(tag, LABEL_W), tag_style),
+                            Span::styled(seg, theme.code()),
+                            Span::raw(" ".repeat(pad.max(2))),
+                            Span::styled(mark, mark_style),
+                        ]));
+                    } else {
+                        lines.push(Line::from(vec![
+                            Span::raw(hang_pad.clone()),
+                            Span::styled(seg, theme.code()),
+                        ]));
+                    }
+                }
                 if !ex.holds && !ex.detail.is_empty() {
                     push_wrapped(
                         &mut lines,
                         &ex.detail,
-                        prose_w.saturating_sub(8),
-                        "          ",
-                        "          ",
+                        value_w,
+                        &hang_pad,
+                        &hang_pad,
                         theme.fail(),
                     );
                 }
             }
         }
-        lines.push(Line::from(""));
     }
 
-    // Folded Details (D)
-    let scope_summary = if r.paths.is_empty() {
-        "Whole repo".to_string()
-    } else {
-        r.paths.join(", ")
-    };
-    if !app.show_details {
+    // 4. Optional Metadata & CLI block — toggled quietly via `D` in the footer.
+    if app.show_details {
+        lines.push(Line::from(""));
+        lines.push(indented_divider(app, width));
+        lines.push(Line::from(""));
+
+        let priority_text = if r.mode == "active" {
+            format!("{} · P{}", r.sweep.label, r.sweep.priority)
+        } else {
+            format!("{} · P{} · {}", r.sweep.label, r.sweep.priority, r.mode)
+        };
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("▸ Details (D)   ", theme.dim()),
-            Span::styled(
-                truncate(
-                    &format!(
-                        "{scope_summary} · {} · P{} · {}",
-                        r.sweep.class,
-                        r.sweep.priority,
-                        plural(r.history.len(), "commit", "commits")
-                    ),
-                    prose_w.saturating_sub(16),
-                ),
-                theme.hairline(),
-            ),
+            Span::styled(pad_right("Priority", LABEL_W), theme.dim()),
+            Span::styled(priority_text, theme.fg()),
         ]));
-    } else {
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("▾ Details (D)", theme.dim()),
+            Span::styled(pad_right("Digest", LABEL_W), theme.dim()),
+            Span::styled(r.digest[..r.digest.len().min(16)].to_string(), theme.dim()),
         ]));
-        lines.push(Line::from(vec![
-            Span::raw("    "),
-            Span::styled(format!("Applies to: {scope_summary}"), theme.dim()),
-        ]));
-        if !r.exclude.is_empty() {
-            push_wrapped(
-                &mut lines,
-                &format!("Except: {}", r.exclude.join(", ")),
-                prose_w.saturating_sub(2),
-                "    ",
-                "            ",
-                theme.dim(),
-            );
+
+        if !r.history.is_empty() {
+            for (idx, event) in r.history.iter().take(3).enumerate() {
+                let label = if idx == 0 {
+                    Span::styled(format!("  {}", pad_right("History", LABEL_W)), theme.dim())
+                } else {
+                    Span::raw(hang_pad.clone())
+                };
+                let text = format!(
+                    "{} · {} · {}",
+                    short_month_day(&event.at),
+                    event.author,
+                    event.subject
+                );
+                push_wrapped_styled_prefix(
+                    &mut lines,
+                    &text,
+                    value_w,
+                    label,
+                    Span::raw(hang_pad.clone()),
+                    theme.dim(),
+                );
+            }
         }
-        lines.push(Line::from(vec![
-            Span::raw("    "),
-            Span::styled(
-                format!(
-                    "Sweep: {} (P{}) · Mode: {}",
-                    r.sweep.label, r.sweep.priority, r.mode
-                ),
-                theme.dim(),
-            ),
-        ]));
-        if let Some(serves) = &r.serves {
-            lines.push(Line::from(vec![
-                Span::raw("    "),
-                Span::styled(format!("Serves: {}", serves.id), theme.dim()),
-            ]));
-        }
-        lines.push(Line::from(vec![
-            Span::raw("    "),
-            Span::styled(
-                format!("Digest: {}", &r.digest[..r.digest.len().min(16)]),
-                theme.dim(),
-            ),
-        ]));
-        for cmd in r.commands.values() {
-            push_wrapped(
+
+        for (idx, cmd) in r.commands.values().enumerate() {
+            let label = if idx == 0 {
+                Span::styled(format!("  {}", pad_right("CLI", LABEL_W)), theme.dim())
+            } else {
+                Span::raw(hang_pad.clone())
+            };
+            push_wrapped_styled_prefix(
                 &mut lines,
                 cmd,
-                prose_w.saturating_sub(2),
-                "    ",
-                "    ",
+                value_w,
+                label,
+                Span::raw(hang_pad.clone()),
                 theme.code(),
             );
         }
@@ -1256,7 +1348,8 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         h.push(("?", "Help"));
         h.push(("Q", "Quit"));
         h
-    } else if matches!(app.current, Page::Rule { .. }) {
+    } else if let Page::Rule { id, .. } = &app.current {
+        let is_soft = find_rule(&app.page, id).is_some_and(|r| r.validation == "soft");
         let mut h = vec![("←", "Back")];
         if sibling_rule(&app.page, &app.current, -1).is_some()
             || sibling_rule(&app.page, &app.current, 1).is_some()
@@ -1266,14 +1359,18 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         h.push((
             "D",
             if app.show_details {
-                "Hide Details"
+                "Hide Metadata"
             } else {
-                "Details"
+                "Metadata"
             },
         ));
-        h.push(("F", "Test"));
+        if !is_soft {
+            h.push(("F", "Test"));
+        }
         if app.editable() {
-            h.push(("S", "Strength"));
+            if !is_soft {
+                h.push(("S", "Strength"));
+            }
             h.push(("E", "Edit"));
         }
         h.push(("?", "Help"));
@@ -1377,6 +1474,75 @@ fn build_rule_row(section: &'static str, selected: bool, r: &RuleView, theme: &T
         sub: format!("{enforce} · {check}"),
         meta: format!("{p_glyph} {p_label}"),
         meta_style: p_style,
+    }
+}
+
+/// Stacked 2-line rule list used on the Principle page so the full rule
+/// statement is never truncated behind its enforcement/check metadata.
+fn render_stacked_rule_list(
+    lines: &mut Vec<Line<'static>>,
+    rules: &[(bool, &RuleView)],
+    width: usize,
+    theme: &Theme,
+) {
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled("Rules", theme.bold()),
+    ]));
+
+    let inner_w = width.saturating_sub(6).max(20);
+    for (idx, (selected, r)) in rules.iter().enumerate() {
+        let (glyph, glyph_style) = if r.validation == "soft" {
+            ("◆", theme.accent_bold())
+        } else if r.proof.as_ref().map(|p| p.state) == Some(ProofState::Failing) {
+            ("✗", theme.fail())
+        } else {
+            ("●", theme.ok())
+        };
+        let (enforce, _) = rule_enforce_summary(r, theme);
+        let check = rule_check_summary(r);
+        let (p_glyph, p_label, p_style) = proof_parts(r, theme);
+        let badge = format!("{p_glyph} {p_label}");
+        let badge_w = badge.chars().count();
+
+        let cursor = if *selected {
+            Span::styled("› ", theme.selected_cursor())
+        } else {
+            Span::raw("  ")
+        };
+        let title_style = if *selected {
+            theme.selected()
+        } else {
+            theme.fg()
+        };
+
+        let line1_max = inner_w.saturating_sub(badge_w + 2).max(16);
+        let wrapped = wrap_words(&r.statement, line1_max);
+        for (li, seg) in wrapped.into_iter().enumerate() {
+            if li == 0 {
+                let pad = inner_w.saturating_sub(seg.chars().count() + badge_w);
+                lines.push(Line::from(vec![
+                    cursor.clone(),
+                    Span::styled(format!("{glyph} "), glyph_style),
+                    Span::styled(seg, title_style),
+                    Span::raw(" ".repeat(pad.max(2))),
+                    Span::styled(badge.clone(), p_style),
+                ]));
+            } else {
+                lines.push(Line::from(vec![
+                    Span::raw("    "),
+                    Span::styled(seg, title_style),
+                ]));
+            }
+        }
+
+        let subtitle = format!("{enforce} · {check}");
+        push_wrapped(lines, &subtitle, inner_w, "    ", "    ", theme.dim());
+
+        if idx + 1 < rules.len() {
+            lines.push(Line::from(""));
+        }
     }
 }
 
@@ -1741,14 +1907,13 @@ fn draw_search_bar(frame: &mut Frame, header_area: Rect, app: &App, full_header:
     frame.render_widget(Paragraph::new(line), bar);
 }
 
-/// Shared modal shell: clean border, inner padding, auto-sized height, and a
-/// pinned bottom footer row separated by a hairline.
+/// Shared modal shell: orange title, clean border, inner padding, auto-sized
+/// height, clamped scroll, and a pinned bottom footer row separated by a hairline.
 #[allow(clippy::too_many_arguments)]
 fn draw_modal_frame(
     frame: &mut Frame,
     area: Rect,
     title: &str,
-    title_style: Style,
     lines: Vec<Line<'static>>,
     footer_hints: &[(&str, &str)],
     scroll: u16,
@@ -1774,7 +1939,7 @@ fn draw_modal_frame(
 
     frame.render_widget(Clear, rect);
     let block = Block::default()
-        .title(Span::styled(format!(" {title} "), title_style))
+        .title(Span::styled(format!(" {title} "), theme.accent_bold()))
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
         .border_style(theme.hairline());
@@ -1797,7 +1962,11 @@ fn draw_modal_frame(
         width: sections[1].width.saturating_sub(4),
         height: sections[1].height,
     };
-    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), body_rect);
+    let max_scroll = (lines.len() as u16).saturating_sub(body_rect.height);
+    frame.render_widget(
+        Paragraph::new(lines).scroll((scroll.min(max_scroll), 0)),
+        body_rect,
+    );
 
     let div_w = sections[2].width.saturating_sub(2) as usize;
     let div_line = Line::from(vec![
@@ -1915,7 +2084,6 @@ fn draw_pending_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
         frame,
         area,
         "Pending Drafts",
-        theme.draft_bold(),
         lines,
         &footer,
         scroll,
@@ -1942,7 +2110,11 @@ fn draw_health_overlay(frame: &mut Frame, area: Rect, app: &App, selected: usize
         for (index, item) in app.page.health.items.iter().enumerate() {
             let is_sel = index == selected;
             let cursor = if is_sel { "› " } else { "  " };
-            let text_style = if is_sel { theme.selected() } else { theme.fg() };
+            let bang_style = if is_sel {
+                theme.accent_bold()
+            } else {
+                theme.warn()
+            };
             let wrapped_text = wrap_words(&item.text, inner_w.saturating_sub(4).max(16));
             for (li, seg) in wrapped_text.into_iter().enumerate() {
                 if li == 0 {
@@ -1955,13 +2127,13 @@ fn draw_health_overlay(frame: &mut Frame, area: Rect, app: &App, selected: usize
                                 theme.dim()
                             },
                         ),
-                        Span::styled("! ", theme.warn()),
-                        Span::styled(seg, text_style),
+                        Span::styled("! ", bang_style),
+                        Span::styled(seg, theme.bold()),
                     ]));
                 } else {
                     lines.push(Line::from(vec![
                         Span::raw("    "),
-                        Span::styled(seg, text_style),
+                        Span::styled(seg, theme.bold()),
                     ]));
                 }
             }
@@ -2012,7 +2184,6 @@ fn draw_health_overlay(frame: &mut Frame, area: Rect, app: &App, selected: usize
         frame,
         area,
         "Issues To Fix",
-        theme.warn(),
         lines,
         &footer,
         0,
@@ -2050,17 +2221,7 @@ fn draw_picker_overlay(frame: &mut Frame, area: Rect, app: &App, picker: &Picker
     }
 
     let footer = [("↑↓", "Choose"), ("Enter", "Confirm"), ("Esc", "Cancel")];
-    draw_modal_frame(
-        frame,
-        area,
-        &picker.title,
-        theme.bold(),
-        lines,
-        &footer,
-        0,
-        max_w,
-        theme,
-    );
+    draw_modal_frame(frame, area, &picker.title, lines, &footer, 0, max_w, theme);
 }
 
 fn draw_prompt_overlay(frame: &mut Frame, area: Rect, app: &App, prompt: &PromptState) {
@@ -2077,17 +2238,7 @@ fn draw_prompt_overlay(frame: &mut Frame, area: Rect, app: &App, prompt: &Prompt
     ]));
 
     let footer = [("Enter", "Submit"), ("Esc", "Cancel")];
-    draw_modal_frame(
-        frame,
-        area,
-        &prompt.title,
-        theme.bold(),
-        lines,
-        &footer,
-        0,
-        max_w,
-        theme,
-    );
+    draw_modal_frame(frame, area, &prompt.title, lines, &footer, 0, max_w, theme);
 }
 
 fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
@@ -2100,7 +2251,10 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
         ("H", "Jump straight to Home"),
         ("M  ·  C", "Open Campaigns · Open Changelog"),
         ("[  ·  ]", "Previous / Next sibling rule"),
-        ("D", "Toggle Details (paths, sweep, CLI commands)"),
+        (
+            "D",
+            "Toggle Metadata & CLI (priority, digest, history, commands)",
+        ),
         (
             "/  ·  P  ·  !",
             "Filter list · Pending drafts · Issues modal",
@@ -2130,17 +2284,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
         .collect();
 
     let footer = [("Esc", "Close"), ("?", "Close")];
-    draw_modal_frame(
-        frame,
-        area,
-        "Keymap",
-        theme.bold(),
-        lines,
-        &footer,
-        0,
-        max_w,
-        theme,
-    );
+    draw_modal_frame(frame, area, "Keymap", lines, &footer, 0, max_w, theme);
 }
 
 fn proof_parts(rule: &RuleView, theme: &Theme) -> (&'static str, &'static str, Style) {

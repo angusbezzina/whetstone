@@ -43,23 +43,28 @@ plain text labels and strictly aligned columns across every section.
      aligned `Principles` table.
    - **Principle (`Page::Principle`):** Principle statement, rationale (with
      clean vertical breathing room and hanging-indent wrapping), optional
-     `Yields to`, and aligned `Rules` table (`✓ Verified`, `◆ Judged by host`,
-     `✗ Failing`).
-   - **Rule (`Page::Rule`):** Statement, rationale, plain-English 3-part
-     summary (`Blocks Push & CI` / `Blocks if > N breaks` / `Advisory only` ·
-     `Automatic (<tool>)` / `Host Rubric (<N> criteria)` · `✓ Verified` /
-     `◆ Judged by host`), followed by:
-     - **Hard check:** `How It Checks` command, animated `□ Commit ■ Push ■ CI`
-       gate-pass sweep, and compact `Examples` (`✗ Flag` / `✓ Pass` · `✓ Held`).
-     - **Soft rubric:** `Checklist · Judges: <scope>` and numbered yes/no
-       criteria with `✓ Pass`, `✗ Flag`, and `Unsure:`.
-     - Plumbing (`paths`, `exclude`, `sweep`, `digest`, `wh` CLI commands)
-       stays folded under **`▸ Details (D)`**.
+     `Yields to`, and stacked 2-line `Rules` rows so the full rule statement
+     sits on line 1 (with `✓ Verified` / `◆ Judged by host` right-aligned) and
+     enforcement + check metadata (`Blocks Push & CI · Automatic (formatter)`)
+     sits dimmed underneath on line 2.
+   - **Rule (`Page::Rule`):** Statement + right-aligned proof/status badge on
+     line 1, rationale below, then a compact 12-column aligned specification
+     grid (`Enforces`, `Check` / `Judges`, `Scope`, optional `Except`),
+     followed by:
+     - **Hard check:** Inline `□ Commit · ■ Push · ■ CI` stage indicators and
+       compact `Examples` (`2/2 held`, `✗ Flag` / `✓ Pass` · `✓ Held`).
+     - **Soft rubric:** `Judges` scope and numbered `Checklist` criteria with
+       `✓ Pass`, `✗ Flag`, and `Unsure`.
+     - Scroll is strictly clamped to viewport content height (zero empty void
+       under short pages). Low-level metadata (`Priority`, `Digest`, recent
+       `History`, and `CLI` commands) toggles quietly via **`D Metadata`** in
+       the footer with no inline heading when collapsed.
    - **Modals (`Issues To Fix`, `Pending Drafts`, `Picker`, `Prompt`, `Help`):**
-     Auto-sized to fit content with inner horizontal/vertical padding, hanging
-     indents on wrapped prose, explicit `Fix:` remediation (including `Enter
-     Wire Hooks & CI` for `gates`/`ci` issues), and a hairline-separated footer
-     pinned to the bottom of the modal.
+     Orange modal titles, bold headlines for every issue in `Issues To Fix`,
+     auto-sized height with inner padding, hanging indents on wrapped prose,
+     explicit `Fix:` remediation (including `Enter Wire Hooks & CI` for
+     `gates`/`ci` issues), and a hairline-separated footer pinned to the bottom
+     of the modal.
    - **Campaigns (`M`), Changelog (`C`), and Retired:** Dedicated views
      reachable by keyboard shortcut or selection, with `H` returning Home.
 4. **Capitalized Footer:** Clear, properly capitalized key hints (`↑↓ Select`,
@@ -74,8 +79,8 @@ plain text labels and strictly aligned columns across every section.
   dark on light backgrounds automatically.
 - **White drafts:** Uncommitted draft counts and labels render in white/ink
   (`Color::Reset`), never orange.
-- **Orange budget (`#e66c3a`):** Spent only on the diamond logo, active
-  selection cursor (`›`), `CAMPAIGNS ▸`, blocking (`MUST`) emphasis, and
+- **Orange budget (`#e66c3a`):** Spent only on the diamond logo, modal titles,
+  active selection cursor (`›`), `CAMPAIGNS ▸`, blocking (`MUST`) emphasis, and
   hard failures.
 - **`NO_COLOR`:** Collapses color to bold/dim styling; every state remains
   distinguishable by plain text and glyph.

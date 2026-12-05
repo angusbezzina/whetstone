@@ -12,7 +12,7 @@ use std::process::Command;
 
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 use whetstone::domain::ActorKind;
 use whetstone::service::{ChangeKind, ChangeRequest, CommandService, ServiceRequest, ServiceState};
@@ -405,6 +405,7 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
         "{rubric_page}"
     );
     assert!(rubric_page.contains("Judged by host"), "{rubric_page}");
+    assert!(rubric_page.contains("Judges"), "{rubric_page}");
     assert!(rubric_page.contains("Checklist"), "{rubric_page}");
     assert!(
         rubric_page.contains("Is each function name a verb phrase?"),
@@ -413,8 +414,12 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
     assert!(rubric_page.contains("fn load_rulebook()"), "{rubric_page}");
     assert!(rubric_page.contains("fn data()"), "{rubric_page}");
     assert!(
-        rubric_page.contains("Unsure: Unsure when matching a wire trait."),
+        rubric_page.contains("Unsure  Unsure when matching a wire trait."),
         "{rubric_page}"
+    );
+    assert!(
+        !rubric_page.contains("F Test") && !rubric_page.contains("S Strength"),
+        "Soft rubric footer omits mechanical Test/Strength keys:\n{rubric_page}"
     );
 
     // Pressing `s` on a rubric refuses changing strength (always should).
@@ -434,23 +439,42 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
         Page::Rule { id, .. } if id == "rule.no-dbg"
     ));
     let hard_page = render_text(&app, 104, 44);
+    assert!(hard_page.contains("Enforces"), "{hard_page}");
     assert!(hard_page.contains("Blocks if > 3 breaks"), "{hard_page}");
-    assert!(hard_page.contains("Automatic (ast)"), "{hard_page}");
+    assert!(hard_page.contains("Check"), "{hard_page}");
+    assert!(hard_page.contains("Scope"), "{hard_page}");
     assert!(hard_page.contains("✓ Verified"), "{hard_page}");
-    assert!(hard_page.contains("How It Checks"), "{hard_page}");
-    assert!(hard_page.contains("Push"), "Stage sweep:\n{hard_page}");
+    assert!(hard_page.contains("Push"), "Inline stages:\n{hard_page}");
     assert!(hard_page.contains("Examples"), "{hard_page}");
+    assert!(hard_page.contains("2/2 held"), "{hard_page}");
     assert!(hard_page.contains("✗ Flag"), "{hard_page}");
     assert!(hard_page.contains("✓ Held"), "{hard_page}");
-    assert!(hard_page.contains("▸ Details (D)"), "{hard_page}");
+    assert!(
+        !hard_page.contains("▸ Details (D)"),
+        "No inline Details heading on rule page:\n{hard_page}"
+    );
+    assert!(
+        hard_page.contains("D Metadata"),
+        "Metadata toggle lives quietly in the footer:\n{hard_page}"
+    );
     assert!(
         !hard_page.contains("wh explain rule.no-dbg"),
-        "CLI hidden in Details until D:\n{hard_page}"
+        "CLI hidden until D:\n{hard_page}"
     );
 
-    // Expand details (`d`)
+    // Pressing Down / PageDown when the rule already fits must not scroll into empty void.
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!(
+        app.scroll, 0,
+        "Rule page that fits in viewport must stay clamped at scroll 0"
+    );
+
+    // Expand metadata (`d`)
     app.handle_key(key(KeyCode::Char('d')));
     let hard_notes = render_text(&app, 104, 52);
+    assert!(hard_notes.contains("Priority"), "{hard_notes}");
+    assert!(hard_notes.contains("Digest"), "{hard_notes}");
     assert!(
         hard_notes.contains("wh explain rule.no-dbg"),
         "{hard_notes}"
@@ -643,8 +667,42 @@ fn multi_category_home_shows_categories_retired_and_white_drafts() {
     );
 
     // Pressing Enter on the `gates` issue inside the Issues modal wires hooks & CI.
+    // Also verify the modal title is Whetstone orange and EVERY issue headline is bold.
     app.handle_key(key(KeyCode::Char('!')));
+    assert!(app.page.health.items.len() >= 2);
     assert!(app.page.health.items.iter().any(|i| i.kind == "gates"));
+    let modal_backend = TestBackend::new(104, 34);
+    let mut modal_term = Terminal::new(modal_backend).expect("terminal");
+    modal_term.draw(|frame| app.draw(frame)).expect("draw");
+    let mbuf = modal_term.backend().buffer();
+    let mut found_orange_title = false;
+    let mut bold_bang_rows = 0usize;
+    for y in 0..34 {
+        let row_text: String = (0..104).map(|x| mbuf[(x, y)].symbol()).collect();
+        if let Some(col) = row_text.find("Issues To Fix") {
+            let fg = mbuf[(col as u16, y)].fg;
+            assert_eq!(
+                fg,
+                Color::Rgb(230, 108, 58),
+                "Modal titles must use Whetstone orange (got {fg:?})"
+            );
+            found_orange_title = true;
+        }
+        if let Some(col) = row_text.find("! ") {
+            let text_col = col + 2;
+            if text_col < 104 && mbuf[(text_col as u16, y)].modifier.contains(Modifier::BOLD) {
+                bold_bang_rows += 1;
+            }
+        }
+    }
+    assert!(
+        found_orange_title,
+        "Expected orange Issues To Fix modal title"
+    );
+    assert!(
+        bold_bang_rows >= 2,
+        "Every issue headline in Issues To Fix must be bold (found {bold_bang_rows})"
+    );
     app.handle_key(key(KeyCode::Enter));
     assert!(
         !app.page.health.items.iter().any(|i| i.kind == "gates"),

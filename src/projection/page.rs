@@ -694,8 +694,8 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
                 kind: "coverage",
                 tone: "warn",
                 text: format!(
-                    "{} no file in this repository.",
-                    plural(dead.len(), "rule reads", "rules read")
+                    "{} no files in this repository.",
+                    plural(dead.len(), "rule matches", "rules match")
                 ),
                 fix: dead
                     .first()
@@ -735,9 +735,9 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
                 kind: "coverage",
                 tone: "warn",
                 text: format!(
-                    "{} in {} no rule reads.",
+                    "{} across {} are not covered by any rule.",
                     plural(files, "source file", "source files"),
-                    plural(uncovered.len(), "place", "places")
+                    plural(uncovered.len(), "directory", "directories")
                 ),
                 fix: uncovered.first().map(|group| {
                     format!(
