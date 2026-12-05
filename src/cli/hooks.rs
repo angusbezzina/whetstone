@@ -1,5 +1,7 @@
 //! The Git pre-commit and pre-push gates.
 
+use std::time::Instant;
+
 use serde_json::Value;
 
 use super::*;

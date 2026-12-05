@@ -241,9 +241,8 @@ wh change --export-pack team.json --principles  # your own principles as a princ
 wh change --import-pack rust            # a pack (a file, an https URL, rust, typescript or python) as drafts
 ```
 
-To pick rules by hand, open `wh dash` and choose Share / Import: on Share, tick rules
-in one repository and export the pack; on Import in another, upload it, read what it brings,
-and import what you want.
+To share or import packs from another repository, use `wh change --export-pack`
+and `wh change --import-pack` (preview first with `--preview`).
 
 A template is data (`assets/templates/templates.json`): `import-boundary`
 (files under a glob do not import a module, optionally allowing one path),
@@ -436,43 +435,36 @@ branches and open issues and pull requests. The CI workflow's
 
 ## The dashboard and the decision log
 
-`wh dash` opens the rulebook as one page on localhost. `wh` serves it from
-files built into the binary, and the page makes no third-party request.
-The page is a view of the same envelope bare `wh` prints: it computes
-nothing, writes only through `wh change`, and shows the `wh` command beside
-each action. From the top, the page shows:
+`wh dash` opens an interactive terminal dashboard (`ratatui`) right in
+your terminal, working identically locally or over SSH and tmux. It renders
+the exact same `PageView` projection bare `wh` prints, writes only through
+`wh change`, and shows the matching `wh` commands in the details fold.
 
-- a one-line header: the project, the branch, the rulebook's revision, the
-  last change, and whether this tab can edit;
-- the pending changes, when the rulebook in the working tree differs from
-  its last commit: a before and after per entry, the principle links the
-  drafts add, remove or re-aim, with Accept and Withdraw;
-- what to fix, one line per problem: gates or the CI check not
-  installed (with the command that fixes it), an unreadable rulebook, rules
-  that read nothing, source files no rule reads, principles no rule serves
-  or rules that serve none, and must rules their examples do not prove,
-  each with the command that fixes it and links to its records;
-- the mission, then the principles, each one line with how many of its
-  rules are proven (1/1 proven) and how many fail. Opening a principle
-  shows the rules that serve it; rules that serve no principle are one more
-  line at the end, and strict mode is a switch under them. A principle no
-  rule serves says what kind of rule could serve it and offers to write
-  one: Add rule opens with Serves and the enforcer already set;
-- each rule as one line with its proof, how it is checked and its
-  strength. Opened, it shows each example with what the enforcer said, and
-  lets you edit every field where it stands: examples, exclusions, mode
-  and batching included;
-- the retired entries and the changelog, which lists every commit that
-  touched the rulebook.
+From top to bottom, the TUI shows:
 
-Add a rule lets you pick a starter detected in the repository, write a rule
-yourself with a flag and a pass example (Run the examples shows each one's
-outcome and the command that writes the rule), draft one from a template,
-or paste your guidelines (From your guidelines) to compile them into
-drafts. Until the rulebook holds a principle, a button adopts the
-starting set. Before a mission and a rule are committed, the page is a short
-guided setup that ends in one commit. Every write is a `wh change` and stays
-a draft until it is accepted. `--read-only` serves a page that cannot edit.
+- a two-line header: project, branch, revision, mode (`[EDIT]` or
+  `[READ-ONLY]`), pending draft count (`Δ`) and health count (`!`);
+- the left trickle-down tree (expanded by default): the **purpose**, the
+  **campaigns** (with live `count -> target` measures; press `Space` to
+  filter the tree to what serves a campaign), the **principles** (with
+  inline `[category · @owner]`, mechanical proof tally and quiet rubric
+  count, and `yields to` links), the 1-line **rules** under each principle
+  (gate strength `must`/`tol≤N`/`should`, hard/soft validation, and proof
+  mark), unlinked rules, and folded **Retired** and **Changelog** sections;
+- the right read-first sheet for the selected item: **Why**, **Gate &
+  Validation** (command/query + stages for hard checks, or full `scope` and
+  numbered yes/no criteria with pass/flag/unsure examples for soft
+  rubrics), and **Proof / Examples**. Press `d` to toggle mechanical
+  details (paths, exclusions, mode, sweep settings, history and `wh`
+  commands);
+- overlays and fast actions: `p` for pending diffs (`a` Accept / `w`
+  Withdraw), `!` for To fix diagnostics (with `Enter` jump to the rule),
+  `f` to run `wh check --fixtures` on the selected rule, `s` to change
+  strength, `r` to retire, `e` to edit in `$EDITOR`, `n` to draft a new
+  record (including a 3-criterion rubric starter), `/` to filter, `c` to
+  filter by category, and `?` for the keymap. Before a purpose and a rule
+  are committed, `wh init` opens a short guided terminal setup ending in
+  one commit. `--read-only` opens the TUI without edit actions.
 
 `wh dash --trail` prints the same log as a TSV trail (ts, phase, decision,
 why, evidence, result). `wh dash --json` returns the rulebook's state, its
@@ -480,9 +472,11 @@ revision and the changelog for agents. Three flags narrow that changelog:
 `--search <text>` (subject, body, author or hash), `--as-of
 <YYYY-MM-DDTHH:MM:SSZ>` and `--page-size <1-200>`, default 100. When more
 commits matched than were returned, `data.changelog_truncated` is true.
-`wh dash --export <dir>` writes the accepted rulebook and its changelog as
-one static page with no script. When `WHETSTONE_PAGES` is `on`, the CI
-workflow publishes that page to GitHub Pages.
+`wh dash --export <dir>` writes the accepted rulebook (purpose, campaigns,
+categories/owners, principles, hard and soft rubric rules, retired entries
+and changelog) as one standalone static HTML page with no script, for
+anyone without `wh` installed or for GitHub Pages when `WHETSTONE_PAGES` is
+`on`.
 
 ## Contributing
 

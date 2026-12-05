@@ -1,11 +1,7 @@
 //! Five public workflows backed by one typed service boundary.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
-use std::process::{Command as ProcessCommand, Stdio};
-use std::sync::{mpsc, Arc};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
@@ -14,7 +10,7 @@ use crate::service::{
     ChangeDefinition, ChangeKind, ChangeRequest, CheckRequest, CommandService, DashRequest,
     GateMode, InitAction, InitRequest, ServiceRequest, ServiceResponse, ServiceState,
 };
-use crate::{dashboard, dashboard_service, output};
+use crate::{output, tui};
 
 mod hooks;
 mod render;
@@ -81,7 +77,7 @@ enum Command {
         ci: bool,
     },
 
-    /// Open the inspectable local dashboard.
+    /// Open the interactive terminal dashboard.
     Dash {
         #[arg(long, default_value = ".")]
         project_dir: PathBuf,
@@ -99,25 +95,17 @@ enum Command {
         /// 200); data.changelog_truncated says when more matched.
         #[arg(long, default_value_t = 100, value_parser = parse_page_size)]
         page_size: usize,
-        /// Keep the dashboard read-only, including for the launched session.
+        /// Open the terminal dashboard read-only (no draft edits).
         #[arg(long)]
         read_only: bool,
-        /// Serve in the foreground without trying to open a browser.
-        #[arg(long)]
-        no_open: bool,
-        /// For automation: write the one-time edit URL to this new file
-        /// (mode 0600) instead of opening a browser. The capability never
-        /// appears on stdout or in logs.
-        #[arg(long, conflicts_with = "read_only")]
-        bootstrap_file: Option<PathBuf>,
         /// Print the decision trail as show-me-your-work TSV (ts, phase,
-        /// decision, why, evidence, result) instead of serving the dashboard.
+        /// decision, why, evidence, result) instead of opening the dashboard.
         #[arg(long)]
         trail: bool,
-        /// Write the accepted mission, principles and rules, and the
-        /// changelog, as one static page (<dir>/index.html) that opens from
-        /// disk or GitHub Pages, instead of serving the dashboard.
-        #[arg(long, conflicts_with_all = ["trail", "bootstrap_file"])]
+        /// Write the accepted purpose, campaigns, principles, rules and
+        /// changelog as one static HTML page (<dir>/index.html) that opens
+        /// from disk or GitHub Pages without installing Whetstone.
+        #[arg(long, conflicts_with = "trail")]
         export: Option<PathBuf>,
     },
 
@@ -484,7 +472,6 @@ pub fn run() -> i32 {
             let guided =
                 !machine && !no_open && !dry_run && matches!(action, InitActionArg::Inspect);
             let dashboard_dir = project_dir.clone();
-            let dashboard_request_id = request_id.clone();
             let response = service.execute(ServiceRequest::Init(InitRequest {
                 project_dir,
                 request_id,
@@ -498,14 +485,7 @@ pub fn run() -> i32 {
                 ci,
             }));
             if guided && needs_onboarding(&response) {
-                return run_dashboard(
-                    dashboard_dir,
-                    dashboard_request_id,
-                    false,
-                    false,
-                    None,
-                    Some(&response),
-                );
+                return tui::run(&dashboard_dir, false, crate::service::detect_actor());
             }
             response
         }
@@ -516,8 +496,6 @@ pub fn run() -> i32 {
             as_of,
             page_size,
             read_only,
-            no_open,
-            bootstrap_file,
             trail,
             export,
         }) => {
@@ -526,7 +504,7 @@ pub fn run() -> i32 {
                 emit_response(&response, machine);
                 return response.state.exit_code();
             }
-            if explicit_json || trail {
+            if machine || trail {
                 let response = service.execute(ServiceRequest::Dash(DashRequest {
                     project_dir,
                     request_id,
@@ -548,14 +526,7 @@ pub fn run() -> i32 {
                 }
                 response
             } else {
-                return run_dashboard(
-                    project_dir,
-                    request_id,
-                    read_only,
-                    no_open,
-                    bootstrap_file,
-                    None,
-                );
+                return tui::run(&project_dir, read_only, crate::service::detect_actor());
             }
         }
         Some(Command::Change {
@@ -788,124 +759,6 @@ pub fn run() -> i32 {
     response.state.exit_code()
 }
 
-/// Serve the dashboard in the foreground and narrate what it records.
-///
-/// With `onboarding`, the process was started by a person's `wh init` before
-/// any agreement existed: the intro explains the guided route and the
-/// terminal alternative, and the browser opens on the onboarding page.
-fn run_dashboard(
-    project_dir: PathBuf,
-    request_id: Option<String>,
-    read_only: bool,
-    no_open: bool,
-    bootstrap_file: Option<PathBuf>,
-    onboarding: Option<&ServiceResponse>,
-) -> i32 {
-    let (progress, recorded) = mpsc::channel::<String>();
-    // A dashboard started for automation never acts for a person.
-    let actor = if bootstrap_file.is_some() {
-        crate::domain::ActorKind::Agent
-    } else {
-        crate::service::detect_actor()
-    };
-    let backend = Arc::new(
-        dashboard_service::CommandDashboardBackend::new(project_dir, request_id)
-            .acting_as(actor)
-            .observed(Arc::new(move |response: &ServiceResponse| {
-                if let Some(line) = progress_line(response) {
-                    let _ = progress.send(line);
-                }
-            })),
-    );
-    let handle = match dashboard::DashboardHandle::start(
-        dashboard::DashboardMode::Local {
-            allow_mutations: !read_only,
-        },
-        backend,
-    ) {
-        Ok(handle) => handle,
-        Err(error) => {
-            eprintln!("Whetstone dashboard could not start: {error}");
-            return 4;
-        }
-    };
-
-    // This is the only URL printed or suitable for logs. It contains no
-    // bootstrap/session capability and remains useful for headless inspection.
-    if let Some(path) = bootstrap_file {
-        match handle.take_bootstrap_fragment() {
-            Some(bootstrap) => {
-                if let Err(error) = write_private_new_file(
-                    &path,
-                    format!("{}#bootstrap={bootstrap}", handle.public_url()).as_bytes(),
-                ) {
-                    eprintln!("The bootstrap file could not be written safely: {error}");
-                    return 4;
-                }
-            }
-            None => {
-                eprintln!("No edit capability is available for this dashboard.");
-                return 4;
-            }
-        }
-    }
-    match onboarding {
-        Some(response) => print!("{}", format_onboarding_intro(response, handle.public_url())),
-        None => println!("Whetstone dashboard: {}", handle.public_url()),
-    }
-    if !no_open {
-        let launch_url = if read_only {
-            handle.public_url().to_string()
-        } else if let Some(bootstrap) = handle.take_bootstrap_fragment() {
-            format!("{}#bootstrap={bootstrap}", handle.public_url())
-        } else {
-            handle.public_url().to_string()
-        };
-        if let Err(error) = launch_browser(&launch_url) {
-            eprintln!(
-                "A browser could not be opened ({error}); use the credential-free URL above for inspection."
-            );
-        }
-    }
-    if onboarding.is_none() {
-        println!("Serving in the foreground. Press Ctrl-C to stop.");
-    }
-
-    // The foreground process owns the listener. Normal return and unwinding
-    // drop the handle; process termination closes only this process's socket.
-    // Meanwhile every step the dashboard records is written here, so an
-    // owner who comes back to the terminal sees where they are.
-    let started = Instant::now();
-    loop {
-        match recorded.recv_timeout(Duration::from_secs(60)) {
-            Ok(line) => {
-                let stamp = elapsed_stamp(started.elapsed());
-                let mut lines = line.lines();
-                if let Some(first) = lines.next() {
-                    println!("{stamp}  {first}");
-                }
-                for rest in lines {
-                    println!("{:width$}  {rest}", "", width = stamp.len());
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                thread::park_timeout(Duration::from_secs(60));
-            }
-        }
-    }
-}
-
-/// `+1m40s`: time since the dashboard started, for the progress lines.
-fn elapsed_stamp(elapsed: Duration) -> String {
-    let seconds = elapsed.as_secs();
-    if seconds >= 3600 {
-        format!("+{}h{:02}m", seconds / 3600, (seconds % 3600) / 60)
-    } else {
-        format!("+{}m{:02}s", seconds / 60, seconds % 60)
-    }
-}
-
 /// A person ran `wh init` and there is no rulebook yet.
 fn needs_onboarding(response: &ServiceResponse) -> bool {
     response.workflow == "init"
@@ -915,24 +768,6 @@ fn needs_onboarding(response: &ServiceResponse) -> bool {
             .pointer("/progress/missing_decisions")
             .and_then(serde_json::Value::as_array)
             .is_some_and(|missing| !missing.is_empty())
-}
-
-/// What `wh init` prints before serving the guided onboarding.
-fn format_onboarding_intro(response: &ServiceResponse, url: &str) -> String {
-    let missing = missing_steps(response).join(" and ");
-    format!(
-        "Whetstone · init · no rulebook here yet\n\n\
-         Still needed: {missing}. An agreement is a one-line mission and the rules your\n\
-         agent works under; principles from the catalogue are optional.\n\
-         Nothing is shared, published or committed: recording it drafts\n\
-         whetstone/rulebook.json in the working tree, and accepting it is one commit.\n\n\
-         The dashboard walks you through it, then stays open as your project view:\n\
-         \x20 {url}\n\n\
-         Prefer the terminal? Press Ctrl-C, then:\n\
-         \x20 wh init --no-open            lists each step and the exact command\n\
-         \x20 wh init --action agree ...   drafts them without the dashboard (--dry-run previews)\n\n\
-         This terminal logs each step the dashboard records. Press Ctrl-C when you are done.\n"
-    )
 }
 
 fn missing_steps(response: &ServiceResponse) -> Vec<&str> {
@@ -947,108 +782,6 @@ fn missing_steps(response: &ServiceResponse) -> Vec<&str> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// One terminal line (plus an optional `Next:` line) for a dashboard mutation
-/// that changed something. Previews and inspections print nothing.
-fn progress_line(response: &ServiceResponse) -> Option<String> {
-    let flag = |key: &str| response.data.get(key) == Some(&serde_json::Value::Bool(true));
-    if flag("preview_only") || flag("read_only") {
-        return None;
-    }
-    let first_sentence = |text: &str| {
-        let line = text.lines().next().unwrap_or_default().trim();
-        line.split_once(". ")
-            .map_or(line, |(sentence, _)| sentence)
-            .trim_end_matches('.')
-            .to_string()
-    };
-    match response.workflow.as_str() {
-        "change" => {
-            if response.state != ServiceState::Success {
-                return None;
-            }
-            let record_id = response
-                .data
-                .pointer("/record/id")
-                .or_else(|| response.data.get("record_id"))
-                .and_then(serde_json::Value::as_str);
-            Some(match record_id {
-                Some(id) => format!("{id}: {}", first_sentence(&response.summary)),
-                None => first_sentence(&response.summary),
-            })
-        }
-        "check" => {
-            let summary = response.summary.lines().next().unwrap_or_default();
-            let summary = summary
-                .split_once(":check: ")
-                .map_or(summary, |(_, rest)| rest);
-            let state = response.state.label();
-            let summary = summary
-                .strip_suffix(&format!(" ({state})"))
-                .unwrap_or(summary);
-            let mut line = format!("Check · {state}: {summary}");
-            if let Some(next) = response.permitted_actions.first() {
-                let _ = write!(line, "\nNext: {next}");
-            }
-            Some(line)
-        }
-        _ => (response.state == ServiceState::Success).then(|| first_sentence(&response.summary)),
-    }
-}
-
-/// Create a new file readable only by the current user; never follow or
-/// replace an existing path.
-fn write_private_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
-fn launch_browser(url: &str) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = ProcessCommand::new("open");
-        command.arg(url);
-        command
-    };
-    #[cfg(target_os = "linux")]
-    let mut command = {
-        let mut command = ProcessCommand::new("xdg-open");
-        command.arg(url);
-        command
-    };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = ProcessCommand::new("cmd");
-        command.args(["/C", "start", "", url]);
-        command
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    return Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "no platform browser launcher is configured",
-    ));
-
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    thread::Builder::new()
-        .name("whetstone-browser-launch".into())
-        .spawn(move || {
-            let _ = child.wait();
-        })
-        .map(|_| ())
 }
 
 fn emit_response(response: &ServiceResponse, machine: bool) {
@@ -1227,14 +960,6 @@ mod tests {
             json!({"read_only": true, "progress": {"missing_decisions": ["mission"]}}),
         );
         assert!(needs_onboarding(&fresh));
-        let intro = format_onboarding_intro(&fresh, "http://127.0.0.1:4242");
-        assert!(intro.contains("http://127.0.0.1:4242"), "{intro}");
-        assert!(
-            intro.contains("wh init --no-open") && intro.contains("--action agree"),
-            "the terminal route stays available: {intro}"
-        );
-        assert!(intro.contains("Nothing is shared, published or"), "{intro}");
-        assert!(intro.contains("Ctrl-C"), "{intro}");
 
         let established = envelope(
             "init",
@@ -1246,48 +971,6 @@ mod tests {
         let mut other = fresh.clone();
         other.workflow = "dash".into();
         assert!(!needs_onboarding(&other));
-    }
-
-    #[test]
-    fn progress_lines_report_what_the_dashboard_recorded_and_nothing_else() {
-        let draft = envelope(
-            "change",
-            ServiceState::Success,
-            "whetstone/rulebook.json now holds the change to rule.review. It is a draft until you accept it, which commits the file.",
-            json!({"record_id": "rule.review", "written": true}),
-        );
-        assert_eq!(
-            progress_line(&draft).as_deref(),
-            Some("rule.review: whetstone/rulebook.json now holds the change to rule.review")
-        );
-        let preview = envelope(
-            "change",
-            ServiceState::NeedsDecision,
-            "Review the exact change to rule.review before it is written.",
-            json!({"preview_only": true}),
-        );
-        assert_eq!(progress_line(&preview), None, "previews print nothing");
-        let probe = envelope(
-            "change",
-            ServiceState::NeedsInput,
-            "More owner input is required; no rulebook change was recorded.",
-            json!({"effects": {}}),
-        );
-        assert_eq!(progress_line(&probe), None, "probes print nothing");
-
-        let check = envelope(
-            "check",
-            ServiceState::Unknown,
-            "project:abc:check: Required evidence is missing. (unknown)\nUNKNOWN gate:rule.tests: …",
-            json!({}),
-        );
-        assert_eq!(
-            progress_line(&check).as_deref(),
-            Some("Check · unknown: Required evidence is missing.\nNext: wh check")
-        );
-
-        assert_eq!(elapsed_stamp(Duration::from_secs(100)), "+1m40s");
-        assert_eq!(elapsed_stamp(Duration::from_secs(3_725)), "+1h02m");
     }
 
     #[test]

@@ -42,6 +42,11 @@ impl Strength {
 
 /// The most criteria a rubric holds, and the fewest.
 pub const RUBRIC_CRITERIA: std::ops::RangeInclusive<usize> = 3..=7;
+const MAX_RUBRIC_SCOPE: usize = 200;
+const MAX_RUBRIC_QUESTION: usize = 300;
+const MAX_RUBRIC_UNSURE: usize = 300;
+const MAX_RUBRIC_EXAMPLE_INPUT: usize = 1500;
+const MAX_RUBRIC_EXAMPLE_REASON: usize = 300;
 
 /// One question of a rubric, answered yes, no or unsure, with examples of
 /// a change that passes it and one that it flags.
@@ -149,6 +154,11 @@ impl Enforcer {
             Self::Test { command } | Self::Validator { command } => require_text(command),
             Self::Rubric { scope, criteria } => {
                 require_text(scope)?;
+                if scope.chars().count() > MAX_RUBRIC_SCOPE {
+                    return Err(DomainError::InvalidField(
+                        "a rubric scope is at most 200 characters",
+                    ));
+                }
                 if !RUBRIC_CRITERIA.contains(&criteria.len()) {
                     return Err(DomainError::InvalidField(
                         "a rubric has three to seven criteria",
@@ -156,8 +166,18 @@ impl Enforcer {
                 }
                 for criterion in criteria {
                     require_text(&criterion.question)?;
+                    if criterion.question.chars().count() > MAX_RUBRIC_QUESTION {
+                        return Err(DomainError::InvalidField(
+                            "a rubric criterion question is at most 300 characters",
+                        ));
+                    }
                     if let Some(unsure) = &criterion.unsure {
                         require_text(unsure)?;
+                        if unsure.chars().count() > MAX_RUBRIC_UNSURE {
+                            return Err(DomainError::InvalidField(
+                                "a rubric unsure note is at most 300 characters",
+                            ));
+                        }
                     }
                     let has = |verdict| {
                         criterion
@@ -173,6 +193,16 @@ impl Enforcer {
                     for example in &criterion.examples {
                         require_text(&example.input)?;
                         require_text(&example.reason)?;
+                        if example.input.chars().count() > MAX_RUBRIC_EXAMPLE_INPUT {
+                            return Err(DomainError::InvalidField(
+                                "a rubric example input is at most 1500 characters",
+                            ));
+                        }
+                        if example.reason.chars().count() > MAX_RUBRIC_EXAMPLE_REASON {
+                            return Err(DomainError::InvalidField(
+                                "a rubric example reason is at most 300 characters",
+                            ));
+                        }
                         if example.fixture.is_some() {
                             return Err(DomainError::InvalidField(
                                 "a rubric example is its input; a fixture directory is for a command enforcer",

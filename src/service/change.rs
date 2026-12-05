@@ -337,7 +337,15 @@ fn from_diff(
             })
     {
         let mut fields = request.rule.as_deref().cloned().unwrap_or_default();
-        if fields.examples.is_none() {
+        let is_rubric = fields
+            .enforcer
+            .as_ref()
+            .is_some_and(crate::domain::Enforcer::is_rubric)
+            || matches!(
+                request.definition.as_deref(),
+                Some(ChangeDefinition::Rule { enforcer, .. }) if enforcer.is_rubric()
+            );
+        if fields.examples.is_none() && !is_rubric {
             fields.examples = Some(examples.clone());
         }
         let drafted = ChangeRequest {
@@ -372,6 +380,7 @@ fn from_diff(
         response.permitted_actions = vec![
             format!("wh change --from-diff {spec} --kind rule --record-id {id} --content <what must hold> --rationale <why> --strength should --ast <query> --language <language> --preview"),
             format!("wh change --from-diff {spec} --template <name> --param ... --record-id {id} --preview (wh change --template list)"),
+            format!("only if no mechanical enforcer fits: use the before/after hunks to seed 3-7 --criterion pass/flag examples with --rubric-scope 'the diff' --strength should --preview"),
         ];
         response.data = json!({
             "needs_enforcer": [{
@@ -748,6 +757,7 @@ pub(super) fn loop_json(probes: &[Probed], fixtures: &[FixtureReport]) -> Value 
                 .map(|probed| &probed.report);
             let next = match report.state {
                 ProofState::Proven => "Both kinds of example hold. Check that the repository's matches are the ones intended, write it (repeat without --preview), and stop for a person to accept.",
+                ProofState::JudgedByHost => "This is a soft rubric (judged by a host, never proven mechanically). Confirm no criterion can be split into a mechanical check, calibrate each flag example against recent commits with the owner, write it (repeat without --preview), and stop for a person to accept.",
                 ProofState::NoEvidence => "Add a flag and a pass example (--flag-example, --pass-example), then preview again.",
                 ProofState::Failing => "An example does not do what it expects: correct the enforcer (or the example), then preview again.",
                 _ => "The enforcer reached no verdict on an example: make the example parse, or the command runnable here, then preview again.",

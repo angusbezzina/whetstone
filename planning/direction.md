@@ -53,8 +53,9 @@ commands. Bare `wh` is read-only: the rulebook map where there is one
 ### CLI first
 Decided by the owner on 2026-11-30. Every capability is a field of the
 envelope or a `wh change`, `wh check`, `wh explain` or `wh init` request,
-and is usable in a terminal alone. The dashboard renders the envelope and
-writes only through `wh change`; nothing is reachable only from the page.
+and is usable in a terminal alone. The dashboard renders the typed
+projection directly and writes only through `wh change`; nothing is
+reachable only from the dashboard.
 In a repository with a rulebook, bare `wh` prints the rulebook map (the
 purpose, the campaigns, the principles by category and the rules that serve them, each rule's proof,
 health and pending drafts), still read-only. Share and import, the
@@ -66,6 +67,14 @@ new features.
   plain `wh change` flag, carried in the envelope's `data.current` and
   printed in the map. The brief an agent asks for before it changes files
   is `wh explain --for <paths>`, not a new command.
+- Decided by the owner on 2026-12-04, for the dashboard surface:
+  interactive `wh dash` (and `wh init` guided setup) is a Rust TUI
+  (`ratatui`) reading `src/projection/page.rs` directly and writing only
+  through `CommandService` (`wh change`), so schema parity is checked at
+  compile time and `wh` needs no Node toolchain or local HTTP server. The
+  React SPA, custom HTTP/CSRF server and `impeccable` web workflow are
+  removed; `wh dash --export <dir>` stays as a pure-Rust, zero-JS static
+  HTML page for readers without `wh` installed.
 
 ### The rulebook is the store
 `whetstone/rulebook.json` (`whetstone.rulebook.v1`) holds the purpose, the
@@ -219,7 +228,11 @@ These are out of the product and must not come back:
   through);
 - the rule-file scanner and its hidden developer commands;
 - the eight-decision onboarding, values and metrics, exceptions, scopes,
-  pull-request manifest activation and mandates.
+  pull-request manifest activation and mandates;
+- the React/Vite/Tailwind web dashboard (`web/`, `assets/dashboard/`) and
+  local HTTP/CSRF dashboard server (`src/dashboard.rs`,
+  `src/dashboard_service.rs`) — interactive `wh dash` is a Rust TUI, and
+  `wh dash --export` writes standalone pure-Rust static HTML.
 
 ## Evidence that it works
 

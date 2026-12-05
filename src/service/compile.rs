@@ -132,7 +132,7 @@ pub(super) fn compile(
                     .collect::<Vec<_>>(),
                 "preview": preview,
                 "next": format!(
-                    "Give it an enforcer and a flag and a pass example, then preview until both hold and the repository's matches are the ones intended: {preview}. A template may fit (templates[].preview). A sentence that holds several checks becomes several narrow should rules, each with --serves <principle id>. When no lint code or AST query fits, write a script under whetstone/checks (see whetstone/checks/README.md)."
+                    "Give it an enforcer and a flag and a pass example, then preview until both hold and the repository's matches are the ones intended: {preview}. A template may fit (templates[].preview). A sentence that holds several checks becomes several narrow should rules, each with --serves <principle id>. When no lint code or AST query fits, write a script under whetstone/checks (see whetstone/checks/README.md); only for judgement left after splitting out mechanical checks, draft a should rubric (--rubric-scope and 3-7 --criterion questions with pass/flag examples)."
                 ),
             }));
             continue;

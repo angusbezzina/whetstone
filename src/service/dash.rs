@@ -252,13 +252,25 @@ pub(super) fn proofs(
     .unwrap_or_default()
 }
 
-/// The rulebook as the page and the terminal map show it (`data.current`):
-/// one projection, read without running a rule's command.
-pub(crate) fn current(
+/// The typed page projection shared by `wh dash` (TUI), `wh dash --json`,
+/// and bare `wh`: one projection, read without running a rule's command.
+pub fn load_page(project_dir: &std::path::Path) -> Result<page::PageView, String> {
+    let layout = ProjectLayout::resolve(project_dir).map_err(|error| error.to_string())?;
+    let root = layout.project_root();
+    let log = rulebook_log(root);
+    let book = match rulebook::load(root) {
+        Ok(book) => Some(book),
+        Err(RulebookError::Missing) => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    Ok(build_view(&layout, book.as_ref(), &log).0)
+}
+
+fn build_view(
     layout: &ProjectLayout,
     book: Option<&rulebook::Rulebook>,
     log: &Result<Vec<RulebookCommit>, String>,
-) -> Value {
+) -> (page::PageView, Option<Value>) {
     let root = layout.project_root();
     let history = match log {
         Ok(log) => history(root, log),
@@ -301,6 +313,17 @@ pub(crate) fn current(
             proofs: proofs(layout, book),
         },
     );
+    (view, coverage)
+}
+
+/// The rulebook as the page and the terminal map show it (`data.current`):
+/// one projection, read without running a rule's command.
+pub(crate) fn current(
+    layout: &ProjectLayout,
+    book: Option<&rulebook::Rulebook>,
+    log: &Result<Vec<RulebookCommit>, String>,
+) -> Value {
+    let (view, coverage) = build_view(layout, book, log);
     let mut value = serde_json::to_value(&view).unwrap_or(Value::Null);
     // The full coverage stays in the envelope for agents; the page shows
     // only its problems, in the health strip.

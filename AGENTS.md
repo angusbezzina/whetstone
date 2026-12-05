@@ -100,16 +100,16 @@ owner's decision. Record it here when it changes.
 The fixed decisions in [planning/direction.md](planning/direction.md) hold
 in every change. Three more that the code keeps:
 
-- The JSON envelope and the dashboard describe the same file: both read the
-  typed projections in `src/projection/`, and the page invents no state.
+- The JSON envelope and the TUI describe the same file: both read the
+  typed projections in `src/projection/` directly, and the TUI invents no
+  state.
 - A rule changes only by an edit to the file that a person commits.
 - A check's evidence goes under `.git/whetstone/` and is never a record.
 - CLI first: every capability is a `wh` request or an envelope field, and
-  the dashboard holds no logic of its own. The parity tests (in
-  `src/dashboard_service.rs` for the fields of a change, and
-  `every_page_route_is_a_cli_request_with_the_same_answer` in
-  `tests/dashboard_http.rs` for the routes) fail when either has no command
-  behind it.
+  the TUI holds no policy logic of its own — it borrows `PageView` directly
+  and writes only through `CommandService` (`wh change`). The TUI parity
+  and snapshot tests in `tests/tui_dash.rs` fail when `wh dash` drifts from
+  `PageView` or bypasses `wh change`.
 
 ## High confidence or silence
 
@@ -150,19 +150,13 @@ commit messages or pull request text.
 
 ## Design work
 
-The dashboard follows [DESIGN.md](DESIGN.md) and [PRODUCT.md](PRODUCT.md).
-Its source is `web/` (React, shadcn, Tailwind, Anime.js, Oswald, Vollkorn
-and JetBrains Mono); `cd web && npm ci && npm run build` writes
-`assets/dashboard/`, which `src/dashboard.rs` embeds. Commit the build with
-the source change: no gate runs Node. The page makes no third-party
-request, and its HTML, CSS and JavaScript stay under 600 KiB.
-
-Design changes go through the impeccable skill, which reads PRODUCT.md and
-DESIGN.md. The skill is not part of the repository. Where the owner has
-installed it, it sits under `.claude/skills/` and `.agents/skills/` in the
-main checkout, and its working files go in `.impeccable/`. A fresh clone or
-worktree has none of these, and none of them is committed. A checkout may also hold `whetstone/.personal/`, left behind
-by the earlier product. `wh` never reads it; leave it uncommitted.
+Interactive `wh dash` (and `wh init` guided setup) is a Rust TUI in
+`src/tui/` (`ratatui`) following [DESIGN.md](DESIGN.md) and
+[PRODUCT.md](PRODUCT.md). Static browser sharing is generated directly from
+Rust in `src/service/export.rs` (`wh dash --export <dir>`): zero JavaScript,
+zero Node, and zero third-party requests. A checkout may still hold untracked
+`whetstone/.personal/` or `.impeccable/` directories left behind by earlier
+work; `wh` never reads them, so leave them uncommitted.
 
 ## Research
 

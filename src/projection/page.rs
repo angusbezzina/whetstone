@@ -347,6 +347,29 @@ pub struct RuleEvent {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct RubricExampleView {
+    pub input: String,
+    pub expected: &'static str,
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RubricCriterionView {
+    pub question: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsure: Option<String>,
+    pub examples: Vec<RubricExampleView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RubricView {
+    pub scope: String,
+    pub criteria: Vec<RubricCriterionView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct RuleView {
     pub id: String,
     pub statement: String,
@@ -356,6 +379,9 @@ pub struct RuleView {
     pub tolerated: Option<u32>,
     /// `hard` (a mechanical enforcer) or `soft` (a rubric a host judges).
     pub validation: &'static str,
+    /// The rubric's scope and criteria, when `validation == "soft"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rubric: Option<RubricView>,
     /// The campaign the rule (or the principle it serves) serves.
     pub campaign: Option<String>,
     pub check: Check,
@@ -554,6 +580,35 @@ fn check(rule: &Rule) -> Check {
             _ => None,
         },
     }
+}
+
+fn rubric_view(enforcer: &Enforcer) -> Option<RubricView> {
+    let Enforcer::Rubric { scope, criteria } = enforcer else {
+        return None;
+    };
+    Some(RubricView {
+        scope: scope.clone(),
+        criteria: criteria
+            .iter()
+            .map(|criterion| RubricCriterionView {
+                question: criterion.question.clone(),
+                unsure: criterion.unsure.clone(),
+                examples: criterion
+                    .examples
+                    .iter()
+                    .map(|example| RubricExampleView {
+                        input: example.input.clone(),
+                        expected: match example.expected {
+                            crate::domain::ExampleVerdict::Pass => "pass",
+                            crate::domain::ExampleVerdict::Flag => "flag",
+                        },
+                        reason: example.reason.clone(),
+                        path: example.path.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    })
 }
 
 fn source(rule: &Rule) -> SourceView {
@@ -1152,6 +1207,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 } else {
                     "hard"
                 },
+                rubric: rubric_view(&rule.enforcer),
                 campaign: book
                     .and_then(|book| book.campaign_for(rule))
                     .map(|entry| entry.id.as_str().to_string()),

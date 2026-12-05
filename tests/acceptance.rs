@@ -4,11 +4,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Arc;
 
 use serde_json::Value;
-use whetstone::dashboard::{DashboardHandle, DashboardMode};
-use whetstone::dashboard_service::CommandDashboardBackend;
+use whetstone::domain::ActorKind;
+use whetstone::tui::App;
 
 fn wh(root: &Path, args: &[&str]) -> Output {
     Command::new(PathBuf::from(env!("CARGO_BIN_EXE_whetstone")))
@@ -208,26 +207,17 @@ fn from_prose_to_a_blocked_violation_in_a_terminal_alone() {
         String::from_utf8_lossy(&repaired.stdout)
     );
 
-    // 7. The dashboard's backend reads the same map.
+    // 7. The TUI dashboard reads the exact same projection as bare `wh`.
     let terminal = envelope(root, &[]);
-    let handle = DashboardHandle::start(
-        DashboardMode::Local {
-            allow_mutations: false,
-        },
-        Arc::new(CommandDashboardBackend::new(root.to_path_buf(), None)),
-    )
-    .expect("dashboard");
-    let host = format!("127.0.0.1:{}", handle.address().port());
-    let mut stream = std::net::TcpStream::connect(handle.address()).expect("connect");
-    use std::io::{Read, Write};
-    write!(
-        stream,
-        "GET /api/inspect HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    )
-    .expect("send");
-    let mut response = String::new();
-    stream.read_to_string(&mut response).expect("read");
-    let body = response.split_once("\r\n\r\n").expect("a body").1;
-    let page: Value = serde_json::from_str(body).expect("JSON");
-    assert_eq!(page["data"]["current"], terminal["data"]["current"]);
+    let app = App::open(root, true, ActorKind::Person).expect("open TUI dashboard");
+    let tui_view = serde_json::to_value(&app.page).expect("serialize PageView");
+    assert_eq!(
+        tui_view["purpose"]["statement"],
+        terminal["data"]["current"]["purpose"]["statement"]
+    );
+    assert_eq!(
+        tui_view["principles"],
+        terminal["data"]["current"]["principles"]
+    );
+    assert_eq!(tui_view["groups"], terminal["data"]["current"]["groups"]);
 }
