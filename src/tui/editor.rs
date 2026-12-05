@@ -275,7 +275,7 @@ pub fn template_for_edit(page: &PageView, current: &Page) -> Option<String> {
                 }
             })
         }
-        Page::Changelog => return None,
+        Page::Campaigns | Page::Changelog | Page::Retired => return None,
     };
     serde_json::to_string_pretty(&value).ok()
 }

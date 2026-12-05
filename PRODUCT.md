@@ -66,26 +66,28 @@ console or a CI replacement.
    (plain when piped or under `NO_COLOR`): purpose, campaigns with
    measured counts, principles by category/owner with serving rules,
    health and pending drafts.
-2. **Interactive `wh dash` (Notebook TUI):**
-   - **Single centered notebook page** (max `94` cols, clean down to
-     `80×24`) with an animated isometric Whetstone logo on the cover and
-     smooth `outExpo` page-turn transitions (`1`–`9` / `Enter` / `→` to
-     turn forward, `←` / `Backspace` to turn back, `[` / `]` to flip
-     sibling rules, `c` for Contents, `g` for Changelog).
-   - **Page 1 — Cover & Table of Contents:** Animated Whetstone logo +
-     wordmark, **Purpose / Mission** + rationale up top, **Campaigns**
-     with live `count → target` measures, and a dotted-leader **Table of
-     Contents** of **Categories** (`@owner`, counts, page numbers) plus
-     **Changelog & Retired**.
-   - **Category → Principle → Rule pages:** Turn into a Category to see
-     its Principles (with mechanical proof tallies kept separate from
-     rubrics); turn into a Principle to see it at the top with its
-     serving Rules underneath; turn into a Rule to see its Gate &
-     Validation stamps and either its **Hard check** (command/query +
-     animated `commit · push · CI` gate-pass sweep + `MUST FLAG`/`MUST
-     PASS` examples) or its **Soft rubric** (`scope` + numbered yes/no
-     criteria with `PASS`/`FLAG`/`unsure`). Plumbing stays folded under
-     **Margin notes (`d`)**.
+2. **Interactive `wh dash` (Minimalist TUI):**
+   - **Single calm sheet** (max `108` cols, clean down to `80×24`) with an
+     animated 4-row × 7-column square diamond Whetstone logo, dynamic 3-line
+     header (`Whetstone vX.Y.Z`, repo/branch/path or live breadcrumbs, plain
+     text status with white draft counts + shorthand `Updated Mon D`), and
+     capitalized footer shortcuts (`↑↓ Select`, `Enter Open`, `M Campaigns`,
+     `C Changelog`, `H Home`, `[` / `]` sibling rules).
+   - **Home:** **Project Name & Mission** at the top, narrow top/bottom-bordered
+     revolving **`CAMPAIGNS ▸`** ticker directly below, and strictly aligned
+     sections with no borders between them: **Issues** (health items & white
+     drafts) → **Categories** (when `>= 2` categories) or **Principles**
+     directly (when `0–1` categories) → **Retired** at the bottom. Changelog
+     is opened via **`C`** rather than crowding Home.
+   - **Category → Principle → Rule drill-down:** Open a Category to see its
+     Principles (mechanical proof tallies kept separate from rubrics); open a
+     Principle to see it at the top with its serving Rules underneath; open a
+     Rule to see a plain-English 3-part summary (`Blocks Push & CI` /
+     `Blocks if > N breaks` / `Advisory only` · `Automatic` / `Host Rubric` ·
+     `✓ Verified` / `◆ Judged by host`) and either its **Hard check** (`How It
+     Checks` + animated `Commit · Push · CI` sweep + compact `Examples`) or
+     its **Soft rubric** (`Checklist` + numbered criteria with `✓ Pass`,
+     `✗ Flag`, `Unsure`). Technical plumbing stays folded under **`Details (D)`**.
    - **Overlays & fast actions:**
      - `p` Pending changes: field-level before/after diffs, principle link
        changes, exact Git commit message preview, and `a` Accept / `w` Withdraw.

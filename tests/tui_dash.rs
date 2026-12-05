@@ -1,16 +1,18 @@
-//! Headless `ratatui::backend::TestBackend` tests for the `wh dash` Notebook
-//! TUI, covering the animated isometric Whetstone logo + Purpose + Campaigns +
-//! Categories/Changelog TOC on p. 1, page-turning through Category ->
-//! Principle -> Hard Rule (stage sweep + examples + margin notes) -> Soft
-//! Rubric Rule (numbered criteria + pass/flag/unsure), sibling flipping,
-//! `$EDITOR` draft round-trip, read-only guards, rubric bounds, and static
-//! HTML export.
+//! Headless `ratatui::backend::TestBackend` tests for the `wh dash` TUI:
+//! - Animated 4r×7c square diamond logo + minimalist dynamic header
+//! - Project Name + Mission, narrow bordered revolving `CAMPAIGNS ▸` ticker
+//! - Aligned Home sections: Issues (drafts in white, never orange) ->
+//!   Categories (multi-category) or Principles (0-1 category) -> Retired
+//! - Changelog via `C`, Campaigns via `M`, Home via `H`
+//! - Drill-down into Category -> Principle -> Hard Rule & Soft Rubric Rule
+//! - `$EDITOR` draft round-trip, read-only guards, rubric bounds & static export.
 
 use std::path::Path;
 use std::process::Command;
 
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::Color;
 use ratatui::Terminal;
 use whetstone::domain::ActorKind;
 use whetstone::service::{ChangeKind, ChangeRequest, CommandService, ServiceRequest, ServiceState};
@@ -261,7 +263,7 @@ fn rich_repo() -> tempfile::TempDir {
 }
 
 #[test]
-fn notebook_tui_turns_from_contents_through_category_principle_and_hard_soft_rules() {
+fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
     let repo = rich_repo();
     let page = whetstone::service::load_page(repo.path()).expect("load page");
     let mut app = App::from_page(
@@ -273,88 +275,81 @@ fn notebook_tui_turns_from_contents_through_category_principle_and_hard_soft_rul
         Animator::settled(),
     );
 
-    // 1. Cover / Table of Contents (p. 1): Logo + Purpose + Campaigns + Categories TOC + Changelog
-    let cover = render_text(&app, 100, 44);
+    // 1. Home (single-category repo): diamond logo + dynamic header + Project Name & Mission
+    //    + bordered revolving CAMPAIGNS ticker + Issues -> Principles (no Changelog on Home).
+    let home = render_text(&app, 104, 44);
+    assert!(home.contains("Whetstone v"), "Header app name:\n{home}");
     assert!(
-        cover.contains("W H E T S T O N E"),
-        "Wordmark visible:\n{cover}"
+        home.contains('▀') && home.contains('▄'),
+        "4r×7c diamond logo:\n{home}"
+    );
+    assert!(!home.contains("PURPOSE"), "No PURPOSE eyebrow:\n{home}");
+    assert!(!home.contains("p. 1"), "No synthetic page numbers:\n{home}");
+    assert!(home.contains("Ship clear, dependable code."), "{home}");
+    assert!(home.contains("CAMPAIGNS ▸"), "Campaigns ticker:\n{home}");
+    assert!(
+        home.contains("Burn down debug macros to zero (3→0)"),
+        "Measured campaign in ticker:\n{home}"
+    );
+    assert!(home.contains("Issues"), "Issues on top:\n{home}");
+    assert!(
+        home.contains("Principles"),
+        "Single-category repo lists Principles directly:\n{home}"
     );
     assert!(
-        cover.contains("▄▄██▄▄"),
-        "Isometric stone logo visible:\n{cover}"
-    );
-    assert!(cover.contains("PURPOSE"), "Purpose section:\n{cover}");
-    assert!(cover.contains("Ship clear, dependable code."), "{cover}");
-    assert!(cover.contains("CAMPAIGNS"), "Campaigns section:\n{cover}");
-    assert!(
-        cover.contains("3→0"),
-        "Measured campaign progress:\n{cover}"
-    );
-    assert!(cover.contains("TABLE OF CONTENTS"), "{cover}");
-    assert!(cover.contains("Clarity"), "Category in TOC:\n{cover}");
-    assert!(
-        cover.contains("@platform-team"),
-        "Category owner in TOC:\n{cover}"
+        home.contains("1/1 verified · 1 rubric"),
+        "Mechanical tally stays separate from rubrics:\n{home}"
     );
     assert!(
-        cover.contains("Changelog & Retired"),
-        "Changelog in TOC:\n{cover}"
+        !home.contains("Changelog & Retired"),
+        "Changelog removed from Home list:\n{home}"
+    );
+    assert!(
+        home.contains("Select") && home.contains("Campaigns") && home.contains("Changelog"),
+        "Capitalized footer:\n{home}"
     );
 
-    // 2. Press `2` to turn straight to the `Clarity` Category page (1 = Campaign, 2 = Clarity)
-    app.handle_key(key(KeyCode::Char('2')));
-    assert_eq!(
-        app.current,
-        Page::Category {
-            id: "clarity".into()
-        }
-    );
-    let cat_page = render_text(&app, 100, 36);
-    assert!(
-        cat_page.contains("CATEGORY  ·  @platform-team"),
-        "{cat_page}"
-    );
-    assert!(
-        cat_page.contains("Leave no debug macros or vague names."),
-        "{cat_page}"
-    );
-    assert!(
-        cat_page.contains("1/1 hard proven · 1 rubric"),
-        "Mechanical tally stays separate from rubrics:\n{cat_page}"
-    );
-
-    // 3. Turn to `principle.clean-code` (item 1 on Clarity page)
-    app.handle_key(key(KeyCode::Char('1')));
+    // 2. Open `principle.clean-code` directly from Home (cursor moves down to it)
+    let targets = app.targets();
+    let clean_idx = targets
+        .iter()
+        .position(|t| matches!(t, whetstone::tui::book::PageTarget::Principle { id, .. } if id == "principle.clean-code"))
+        .expect("principle.clean-code on Home");
+    for _ in 0..clean_idx {
+        app.handle_key(key(KeyCode::Down));
+    }
+    app.handle_key(key(KeyCode::Enter));
     assert!(matches!(
         &app.current,
         Page::Principle { id, .. } if id == "principle.clean-code"
     ));
-    let prin_page = render_text(&app, 100, 36);
-    assert!(prin_page.contains("PRINCIPLE"), "{prin_page}");
-    assert!(prin_page.contains("YIELDS TO"), "{prin_page}");
+    let prin_page = render_text(&app, 104, 36);
+    assert!(prin_page.contains("Yields to"), "{prin_page}");
     assert!(
         prin_page.contains("An incident fix outranks polish."),
         "{prin_page}"
     );
+    assert!(prin_page.contains("Rules"), "{prin_page}");
+    assert!(prin_page.contains("Blocks if > 3 breaks"), "{prin_page}");
     assert!(
-        prin_page.contains("RULES SERVING THIS PRINCIPLE (2)"),
+        prin_page.contains("Host Rubric (3 criteria)"),
         "{prin_page}"
     );
-    assert!(prin_page.contains("tolerate ≤ 3"), "{prin_page}");
-    assert!(prin_page.contains("soft · rubric (3)"), "{prin_page}");
 
-    // 4. Turn to Rule 1 (`rule.clear-names` — soft rubric sorts first alphabetically)
+    // 3. Open Rule 1 (`rule.clear-names` — soft rubric sorts first alphabetically)
     app.handle_key(key(KeyCode::Char('1')));
     assert!(matches!(
         &app.current,
         Page::Rule { id, .. } if id == "rule.clear-names"
     ));
-    let rubric_page = render_text(&app, 100, 44);
+    let rubric_page = render_text(&app, 104, 44);
+    assert!(rubric_page.contains("Advisory only"), "{rubric_page}");
     assert!(
-        rubric_page.contains("SOFT RUBRIC (3 criteria)"),
+        rubric_page.contains("Host Rubric (3 criteria)"),
         "{rubric_page}"
     );
-    assert!(rubric_page.contains("judged by host"), "{rubric_page}");
+    assert!(rubric_page.contains("Judged by host"), "{rubric_page}");
+    assert!(rubric_page.contains("Checklist"), "{rubric_page}");
     assert!(
         rubric_page.contains("Is each function name a verb phrase?"),
         "{rubric_page}"
@@ -362,7 +357,7 @@ fn notebook_tui_turns_from_contents_through_category_principle_and_hard_soft_rul
     assert!(rubric_page.contains("fn load_rulebook()"), "{rubric_page}");
     assert!(rubric_page.contains("fn data()"), "{rubric_page}");
     assert!(
-        rubric_page.contains("Unsure when matching a wire trait."),
+        rubric_page.contains("Unsure: Unsure when matching a wire trait."),
         "{rubric_page}"
     );
 
@@ -376,47 +371,220 @@ fn notebook_tui_turns_from_contents_through_category_principle_and_hard_soft_rul
         app.status
     );
 
-    // 5. Flip `]` to sibling Rule 2 (`rule.no-dbg` — hard AST tolerate rule)
+    // 4. Flip `]` to sibling Rule 2 (`rule.no-dbg` — hard AST tolerate rule)
     app.handle_key(key(KeyCode::Char(']')));
     assert!(matches!(
         &app.current,
         Page::Rule { id, .. } if id == "rule.no-dbg"
     ));
-    let hard_page = render_text(&app, 100, 44);
-    assert!(hard_page.contains("TOLERATE ≤ 3"), "{hard_page}");
-    assert!(hard_page.contains("HARD · ast"), "{hard_page}");
-    assert!(hard_page.contains("✓ proven"), "{hard_page}");
-    assert!(
-        hard_page.contains("PUSH"),
-        "Stage sweep rendered:\n{hard_page}"
-    );
-    assert!(hard_page.contains("MUST FLAG"), "{hard_page}");
-    assert!(
-        hard_page.contains("▸ Margin notes (press d):"),
-        "{hard_page}"
-    );
+    let hard_page = render_text(&app, 104, 44);
+    assert!(hard_page.contains("Blocks if > 3 breaks"), "{hard_page}");
+    assert!(hard_page.contains("Automatic (ast)"), "{hard_page}");
+    assert!(hard_page.contains("✓ Verified"), "{hard_page}");
+    assert!(hard_page.contains("How It Checks"), "{hard_page}");
+    assert!(hard_page.contains("Push"), "Stage sweep:\n{hard_page}");
+    assert!(hard_page.contains("Examples"), "{hard_page}");
+    assert!(hard_page.contains("✗ Flag"), "{hard_page}");
+    assert!(hard_page.contains("✓ Held"), "{hard_page}");
+    assert!(hard_page.contains("▸ Details (D)"), "{hard_page}");
     assert!(
         !hard_page.contains("wh explain rule.no-dbg"),
-        "CLI hidden in margin notes until d:\n{hard_page}"
+        "CLI hidden in Details until D:\n{hard_page}"
     );
 
-    // Expand margin notes (`d`)
+    // Expand details (`d`)
     app.handle_key(key(KeyCode::Char('d')));
-    let hard_notes = render_text(&app, 100, 52);
+    let hard_notes = render_text(&app, 104, 52);
     assert!(
         hard_notes.contains("wh explain rule.no-dbg"),
         "{hard_notes}"
     );
 
-    // 6. Narrow 80x24 check + jump to Changelog (`g`) + back to Contents (`c`)
+    // 5. Narrow 80x24 check + `M` opens Campaigns + `C` opens Changelog + `H` returns Home
     let narrow = render_text(&app, 80, 24);
     assert!(narrow.contains("rule.no-dbg"), "{narrow}");
-    app.handle_key(key(KeyCode::Char('g')));
-    assert_eq!(app.current, Page::Changelog);
-    let log_page = render_text(&app, 100, 36);
-    assert!(log_page.contains("Adopt full hierarchy."), "{log_page}");
+
+    app.handle_key(key(KeyCode::Char('m')));
+    assert_eq!(app.current, Page::Campaigns);
+    let camp_page = render_text(&app, 104, 32);
+    assert!(camp_page.contains("Active Campaigns"), "{camp_page}");
+    assert!(camp_page.contains("Burn down debug macros"), "{camp_page}");
+
     app.handle_key(key(KeyCode::Char('c')));
+    assert_eq!(app.current, Page::Changelog);
+    let log_page = render_text(&app, 104, 36);
+    assert!(log_page.contains("Adopt full hierarchy."), "{log_page}");
+
+    app.handle_key(key(KeyCode::Char('H')));
     assert_eq!(app.current, Page::Contents);
+}
+
+#[test]
+fn multi_category_home_shows_categories_retired_and_white_drafts() {
+    let repo = rich_repo();
+    let root = repo.path();
+
+    // Add a second category + principle + retire one entry + leave one pending draft.
+    wh_ok(
+        root,
+        &[
+            "change",
+            "--kind",
+            "category",
+            "--record-id",
+            "verification",
+            "--owner",
+            "@core-eng",
+        ],
+    );
+    wh_ok(
+        root,
+        &[
+            "change",
+            "--kind",
+            "principle",
+            "--record-id",
+            "principle.prove-it",
+            "--content",
+            "Prove rules against real examples.",
+            "--category",
+            "verification",
+        ],
+    );
+    wh_ok(
+        root,
+        &[
+            "change",
+            "--kind",
+            "principle",
+            "--record-id",
+            "principle.old-style",
+            "--content",
+            "Legacy formatting rule.",
+            "--category",
+            "verification",
+        ],
+    );
+    wh_ok(
+        root,
+        &[
+            "change",
+            "--accept",
+            "--rationale",
+            "Add verification category.",
+        ],
+    );
+    wh_ok(
+        root,
+        &[
+            "change",
+            "--retire",
+            "principle.old-style",
+            "--rationale",
+            "Replaced by rustfmt.",
+        ],
+    );
+    wh_ok(
+        root,
+        &["change", "--accept", "--rationale", "Retire old principle."],
+    );
+
+    // Create one uncommitted draft so header + Issues show drafts in white (not orange).
+    wh_ok(
+        root,
+        &[
+            "change",
+            "--kind",
+            "principle",
+            "--record-id",
+            "principle.prove-it",
+            "--content",
+            "Prove every hard rule against real examples.",
+        ],
+    );
+
+    let page = whetstone::service::load_page(root).expect("load page");
+    let mut app = App::from_page(
+        root.to_path_buf(),
+        page,
+        false,
+        ActorKind::Person,
+        Theme { color: true },
+        Animator::settled(),
+    );
+
+    let backend = TestBackend::new(104, 42);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal.draw(|frame| app.draw(frame)).expect("draw");
+    let buf = terminal.backend().buffer();
+    let mut screen = String::new();
+    for y in 0..42 {
+        for x in 0..104 {
+            screen.push_str(buf[(x, y)].symbol());
+        }
+        screen.push('\n');
+    }
+
+    assert!(
+        screen.contains("1 draft"),
+        "Header shows draft count:\n{screen}"
+    );
+    assert!(screen.contains("Issues"), "Issues section:\n{screen}");
+    assert!(
+        screen.contains("Categories"),
+        "Multi-cat shows Categories:\n{screen}"
+    );
+    assert!(
+        screen.contains("2 principles · 2 rules"),
+        "Proper singular/plural:\n{screen}"
+    );
+    assert!(
+        screen.contains("1 principle · 0 rules"),
+        "Proper singular/plural:\n{screen}"
+    );
+    assert!(
+        screen.contains("Retired"),
+        "Retired section at bottom:\n{screen}"
+    );
+    assert!(screen.contains("principle.old-style"), "{screen}");
+
+    // Verify "1 draft" in header row 2 is white/reset (NEVER orange RGB(230, 108, 58)).
+    let row2: String = (0..104).map(|x| buf[(x, 2)].symbol()).collect();
+    let draft_col = row2.find("1 draft").expect("1 draft on header row 2");
+    let draft_fg = buf[(draft_col as u16, 2)].fg;
+    assert_eq!(
+        draft_fg,
+        Color::Reset,
+        "Draft text in header must be white/reset, not orange (got {draft_fg:?})"
+    );
+
+    // Open `Clarity` category and verify it drills down to Principles -> back to Home.
+    let targets = app.targets();
+    let clarity_idx = targets
+        .iter()
+        .position(
+            |t| matches!(t, whetstone::tui::book::PageTarget::Category(id) if id == "clarity"),
+        )
+        .expect("clarity category on Home");
+    for _ in 0..clarity_idx {
+        app.handle_key(key(KeyCode::Down));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(
+        app.current,
+        Page::Category {
+            id: "clarity".into()
+        }
+    );
+    let cat_screen = render_text(&app, 104, 32);
+    assert!(
+        cat_screen.contains("Clarity · @platform-team"),
+        "{cat_screen}"
+    );
+    assert!(
+        cat_screen.contains("1/1 verified · 1 rubric"),
+        "{cat_screen}"
+    );
 }
 
 #[test]
@@ -442,7 +610,7 @@ fn tui_mutations_go_through_command_service_and_pending_accept_withdraw_works() 
         "{pending_screen}"
     );
     assert!(
-        pending_screen.contains("COMMIT MESSAGE"),
+        pending_screen.contains("Commit Message"),
         "{pending_screen}"
     );
 

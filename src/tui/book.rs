@@ -1,12 +1,12 @@
-//! Notebook page model built directly from `PageView`.
+//! Page model for `wh dash`, built directly from `PageView`.
 //!
-//! Turning pages follows the rulebook's exact trickle-down hierarchy:
-//!   p. 1  Contents (Logo + Purpose/Mission + Active Campaigns + Categories TOC + Changelog)
-//!   p. 2+ Category page (Principles in that category)
-//!         Campaign page (Campaign goal, live measures & serving principles/rules)
-//!         Principle page (Principle + Why + Yields-to + Rules serving it)
-//!         Rule page (Hard check + stage sweep + examples, OR Soft rubric checklist)
-//!   back  Changelog & Retired
+//! Home (`Contents`) shows:
+//!   1. Issues (health items + pending drafts, when present)
+//!   2. Categories (when `>= 2` categories) or Principles (when `0-1` categories)
+//!   3. Retired (when present)
+//!
+//! Campaigns (`M`) and Changelog (`C`) are opened by keyboard shortcut rather
+//! than crowding the Home table.
 
 use crate::projection::page::{CampaignView, PageView, PrincipleView, RuleView};
 use crate::proof::ProofState;
@@ -16,10 +16,11 @@ pub const UNCATEGORIZED_ID: &str = "_general";
 /// Synthetic category key for rules that serve no principle yet.
 pub const UNLINKED_ID: &str = "_unlinked";
 
-/// Every page a user can turn to in the Notebook TUI.
+/// Every screen a user can open in `wh dash`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
     Contents,
+    Campaigns,
     Campaign {
         id: String,
     },
@@ -36,9 +37,10 @@ pub enum Page {
         id: String,
     },
     Changelog,
+    Retired,
 }
 
-/// One category chapter in the Table of Contents.
+/// One category chapter grouping principles (or unlinked rules).
 #[derive(Debug, Clone)]
 pub struct Chapter {
     pub id: String,
@@ -47,7 +49,6 @@ pub struct Chapter {
     pub statement: Option<String>,
     pub principle_ids: Vec<String>,
     pub unlinked_rule_ids: Vec<String>,
-    pub page_num: usize,
 }
 
 /// Mechanical proof tally for a principle's rules, keeping soft rubrics
@@ -65,7 +66,7 @@ impl PrincipleTally {
         let mut parts = Vec::new();
         if self.mechanical_total > 0 {
             parts.push(format!(
-                "{}/{} hard proven",
+                "{}/{} verified",
                 self.mechanical_proven, self.mechanical_total
             ));
         }
@@ -73,27 +74,21 @@ impl PrincipleTally {
             parts.push(format!("{} failing", self.failing));
         }
         if self.rubrics > 0 {
-            parts.push(format!(
-                "{} {}",
-                self.rubrics,
-                if self.rubrics == 1 {
-                    "rubric"
-                } else {
-                    "rubrics"
-                }
-            ));
+            parts.push(plural(self.rubrics, "rubric", "rubrics"));
         }
         if parts.is_empty() {
-            "no rule yet".into()
+            "no rules".into()
         } else {
             parts.join(" · ")
         }
     }
 }
 
-/// Selectable item on the current notebook page.
+/// Selectable row on the current screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageTarget {
+    HealthItem(usize),
+    PendingDraft(String),
     Campaign(String),
     Category(String),
     Principle {
@@ -105,7 +100,21 @@ pub enum PageTarget {
         principle_id: Option<String>,
         id: String,
     },
-    Changelog,
+    Retired(String),
+}
+
+pub fn plural(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("{count} {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
+
+/// Home lists Categories when a repository defines multiple categories, and
+/// jumps straight to Principles otherwise.
+pub fn has_multiple_categories(page: &PageView) -> bool {
+    page.categories.len() >= 2
 }
 
 pub fn all_rules(page: &PageView) -> Vec<&RuleView> {
@@ -147,13 +156,10 @@ pub fn principle_tally(page: &PageView, principle: &PrincipleView) -> PrincipleT
     tally
 }
 
-/// Build the ordered Chapters (Categories) for the Table of Contents,
-/// assigning stable sequential page numbers just like a printed notebook.
+/// Build the ordered Chapters (Categories) from `PageView`.
 pub fn chapters(page: &PageView) -> Vec<Chapter> {
     let mut out = Vec::new();
-    let mut next_page = 2usize + page.campaigns.len();
 
-    // 1. Named categories from the rulebook
     for cat in &page.categories {
         let principle_ids = page
             .principles
@@ -161,24 +167,16 @@ pub fn chapters(page: &PageView) -> Vec<Chapter> {
             .filter(|p| p.category.as_deref() == Some(cat.id.as_str()))
             .map(|p| p.id.clone())
             .collect::<Vec<_>>();
-        let rule_count: usize = principle_ids
-            .iter()
-            .filter_map(|id| find_principle(page, id))
-            .map(|p| p.served_by.len())
-            .sum();
         out.push(Chapter {
             id: cat.id.clone(),
             title: title_case(&cat.id),
             owner: cat.owner.clone(),
             statement: cat.statement.clone(),
-            page_num: next_page,
             principle_ids,
             unlinked_rule_ids: Vec::new(),
         });
-        next_page += 1 + out.last().map_or(0, |c| c.principle_ids.len()) + rule_count;
     }
 
-    // 2. Uncategorized principles (e.g. rulebooks without explicit categories yet)
     let uncategorized = page
         .principles
         .iter()
@@ -189,11 +187,6 @@ pub fn chapters(page: &PageView) -> Vec<Chapter> {
         .map(|p| p.id.clone())
         .collect::<Vec<_>>();
     if !uncategorized.is_empty() {
-        let rule_count: usize = uncategorized
-            .iter()
-            .filter_map(|id| find_principle(page, id))
-            .map(|p| p.served_by.len())
-            .sum();
         let title = if page.categories.is_empty() {
             "Principles".to_string()
         } else {
@@ -204,21 +197,17 @@ pub fn chapters(page: &PageView) -> Vec<Chapter> {
             title,
             owner: None,
             statement: None,
-            page_num: next_page,
             principle_ids: uncategorized,
             unlinked_rule_ids: Vec::new(),
         });
-        next_page += 1 + out.last().map_or(0, |c| c.principle_ids.len()) + rule_count;
     }
 
-    // 3. Unlinked rules (rules serving no principle)
     let unlinked = all_rules(page)
         .into_iter()
         .filter(|rule| rule.serves.is_none())
         .map(|rule| rule.id.clone())
         .collect::<Vec<_>>();
     if !unlinked.is_empty() {
-        let count = unlinked.len();
         out.push(Chapter {
             id: UNLINKED_ID.into(),
             title: if page.principles.is_empty() {
@@ -228,88 +217,12 @@ pub fn chapters(page: &PageView) -> Vec<Chapter> {
             },
             owner: None,
             statement: Some("Rules that do not serve a named principle yet.".into()),
-            page_num: next_page,
             principle_ids: Vec::new(),
             unlinked_rule_ids: unlinked,
         });
-        let _ = next_page + 1 + count;
     }
 
     out
-}
-
-pub fn changelog_page_num(page: &PageView) -> usize {
-    let chaps = chapters(page);
-    if let Some(last) = chaps.last() {
-        let rules: usize = last
-            .principle_ids
-            .iter()
-            .filter_map(|id| find_principle(page, id))
-            .map(|p| p.served_by.len())
-            .sum::<usize>()
-            + last.unlinked_rule_ids.len();
-        last.page_num + 1 + last.principle_ids.len() + rules
-    } else {
-        2 + page.campaigns.len()
-    }
-}
-
-pub fn page_number(view: &PageView, current: &Page) -> usize {
-    match current {
-        Page::Contents => 1,
-        Page::Campaign { id } => 2 + view.campaigns.iter().position(|c| c.id == *id).unwrap_or(0),
-        Page::Category { id } => chapters(view)
-            .into_iter()
-            .find(|c| c.id == *id)
-            .map_or(2, |c| c.page_num),
-        Page::Principle { category_id, id } => {
-            let Some(chapter) = chapters(view).into_iter().find(|c| c.id == *category_id) else {
-                return 3;
-            };
-            let mut num = chapter.page_num + 1;
-            for pid in &chapter.principle_ids {
-                if pid == id {
-                    return num;
-                }
-                let rc = find_principle(view, pid).map_or(0, |p| p.served_by.len());
-                num += 1 + rc;
-            }
-            num
-        }
-        Page::Rule {
-            category_id,
-            principle_id,
-            id,
-        } => {
-            if let Some(pid) = principle_id {
-                let p_num = page_number(
-                    view,
-                    &Page::Principle {
-                        category_id: category_id.clone(),
-                        id: pid.clone(),
-                    },
-                );
-                let offset = find_principle(view, pid)
-                    .and_then(|p| p.served_by.iter().position(|rid| rid == id))
-                    .unwrap_or(0);
-                p_num + 1 + offset
-            } else {
-                let c_num = page_number(
-                    view,
-                    &Page::Category {
-                        id: category_id.clone(),
-                    },
-                );
-                let offset = chapters(view)
-                    .into_iter()
-                    .find(|c| c.id == *category_id)
-                    .and_then(|c| c.unlinked_rule_ids.iter().position(|rid| rid == id))
-                    .unwrap_or(0);
-                c_num + 1 + offset
-            }
-        }
-        Page::Changelog => changelog_page_num(view),
-    }
 }
 
 /// Resolve which Chapter a principle belongs to.
@@ -355,7 +268,7 @@ pub fn page_for_record(view: &PageView, record_id: &str) -> Option<Page> {
     None
 }
 
-/// Ordered selectable targets on the current page (used for ↑↓ and 1–9 turn).
+/// Ordered selectable targets on the current screen (used for `↑↓` and `1–9`).
 pub fn page_targets(view: &PageView, current: &Page, search: &str) -> Vec<PageTarget> {
     let q = search.trim().to_ascii_lowercase();
     let matches = |haystacks: &[&str]| {
@@ -368,23 +281,65 @@ pub fn page_targets(view: &PageView, current: &Page, search: &str) -> Vec<PageTa
     match current {
         Page::Contents => {
             let mut items = Vec::new();
-            for camp in &view.campaigns {
-                if matches(&[&camp.id, &camp.statement, &camp.why]) {
-                    items.push(PageTarget::Campaign(camp.id.clone()));
+
+            // 1. Issues on top: health items + pending drafts
+            for (idx, item) in view.health.items.iter().enumerate() {
+                if matches(&[item.kind, &item.text]) {
+                    items.push(PageTarget::HealthItem(idx));
                 }
             }
-            for chap in chapters(view) {
-                let owner = chap.owner.as_deref().unwrap_or("");
-                let stmt = chap.statement.as_deref().unwrap_or("");
-                if matches(&[&chap.id, &chap.title, owner, stmt]) {
-                    items.push(PageTarget::Category(chap.id));
+            if let Some(pending) = &view.pending {
+                for change in &pending.changes {
+                    if matches(&[&change.id, change.action, "draft", "pending"]) {
+                        items.push(PageTarget::PendingDraft(change.id.clone()));
+                    }
                 }
             }
-            if matches(&["changelog", "retired", "history", "commits"]) {
-                items.push(PageTarget::Changelog);
+
+            // 2. Categories (multi-category repos) OR Principles (0-1 category repos)
+            if has_multiple_categories(view) {
+                for chap in chapters(view) {
+                    let owner = chap.owner.as_deref().unwrap_or("");
+                    let stmt = chap.statement.as_deref().unwrap_or("");
+                    if matches(&[&chap.id, &chap.title, owner, stmt]) {
+                        items.push(PageTarget::Category(chap.id));
+                    }
+                }
+            } else {
+                for p in &view.principles {
+                    if matches(&[&p.id, &p.statement, p.rationale.as_deref().unwrap_or("")]) {
+                        items.push(PageTarget::Principle {
+                            category_id: category_for_principle(view, &p.id),
+                            id: p.id.clone(),
+                        });
+                    }
+                }
+                for r in all_rules(view).into_iter().filter(|r| r.serves.is_none()) {
+                    if matches(&[&r.id, &r.statement, &r.rationale]) {
+                        items.push(PageTarget::Rule {
+                            category_id: UNLINKED_ID.into(),
+                            principle_id: None,
+                            id: r.id.clone(),
+                        });
+                    }
+                }
             }
+
+            // 3. Retired at the bottom
+            for entry in &view.retired {
+                if matches(&[&entry.id, &entry.reason, "retired"]) {
+                    items.push(PageTarget::Retired(entry.id.clone()));
+                }
+            }
+
             items
         }
+        Page::Campaigns => view
+            .campaigns
+            .iter()
+            .filter(|c| matches(&[&c.id, &c.statement, &c.why, c.status]))
+            .map(|c| PageTarget::Campaign(c.id.clone()))
+            .collect(),
         Page::Campaign { id } => {
             let Some(camp) = find_campaign(view, id) else {
                 return Vec::new();
@@ -460,18 +415,27 @@ pub fn page_targets(view: &PageView, current: &Page, search: &str) -> Vec<PageTa
                 })
                 .collect()
         }
-        Page::Rule { .. } | Page::Changelog => Vec::new(),
+        Page::Rule { .. } | Page::Changelog | Page::Retired => Vec::new(),
     }
 }
 
-/// Parent page when flipping backwards (`←` / `Backspace` / `Esc`).
-pub fn parent_page(current: &Page) -> Option<Page> {
+/// Parent screen when navigating back (`←` / `Backspace` / `Esc`).
+pub fn parent_page(view: &PageView, current: &Page) -> Option<Page> {
     match current {
         Page::Contents => None,
-        Page::Campaign { .. } | Page::Category { .. } | Page::Changelog => Some(Page::Contents),
-        Page::Principle { category_id, .. } => Some(Page::Category {
-            id: category_id.clone(),
-        }),
+        Page::Campaigns | Page::Category { .. } | Page::Changelog | Page::Retired => {
+            Some(Page::Contents)
+        }
+        Page::Campaign { .. } => Some(Page::Campaigns),
+        Page::Principle { category_id, .. } => {
+            if has_multiple_categories(view) {
+                Some(Page::Category {
+                    id: category_id.clone(),
+                })
+            } else {
+                Some(Page::Contents)
+            }
+        }
         Page::Rule {
             category_id,
             principle_id,
@@ -481,14 +445,15 @@ pub fn parent_page(current: &Page) -> Option<Page> {
                 category_id: category_id.clone(),
                 id: pid.clone(),
             }),
-            None => Some(Page::Category {
+            None if has_multiple_categories(view) => Some(Page::Category {
                 id: category_id.clone(),
             }),
+            None => Some(Page::Contents),
         },
     }
 }
 
-/// Adjacent sibling rule (`-1` prev, `+1` next) for smooth `[` / `]` flipping.
+/// Adjacent sibling rule (`-1` prev, `+1` next) for `[` / `]` flipping.
 pub fn sibling_rule(view: &PageView, current: &Page, delta: isize) -> Option<Page> {
     let Page::Rule {
         category_id,
@@ -520,8 +485,14 @@ pub fn sibling_rule(view: &PageView, current: &Page, delta: isize) -> Option<Pag
     })
 }
 
-fn title_case(slug: &str) -> String {
-    slug.split(['-', '_', '.'])
+pub fn title_case(slug: &str) -> String {
+    let trimmed = slug
+        .strip_prefix("principle.")
+        .or_else(|| slug.strip_prefix("campaign."))
+        .or_else(|| slug.strip_prefix("rule."))
+        .unwrap_or(slug);
+    trimmed
+        .split(['-', '_', '.'])
         .filter(|word| !word.is_empty())
         .map(|word| {
             let mut chars = word.chars();

@@ -1,10 +1,11 @@
-//! Interactive `wh dash` Notebook TUI (`ratatui`).
+//! Interactive `wh dash` TUI (`ratatui`).
 //!
-//! Renders `PageView` directly from `crate::service::load_page` as a calm,
-//! single-page rulebook you turn pages through:
-//!   p. 1  Contents (Animated Whetstone logo + Purpose + Campaigns + Categories TOC + Changelog)
-//!   p. 2+ Category -> Principle -> Rule (Hard check + stage sweep + examples, or Soft rubric)
-//!   back  Changelog & Retired
+//! Renders `PageView` directly from `crate::service::load_page`:
+//!   Home       Logo + dynamic header + Project Name & Mission + revolving
+//!              Campaigns ticker + aligned sections (Issues, Categories or
+//!              Principles, Retired).
+//!   Drill-down Category -> Principle -> Rule (Hard check or Soft rubric).
+//!   Shortcuts  `M` Campaigns, `C` Changelog, `P` Pending drafts, `H` Home.
 //!
 //! Every write goes through `CommandService::execute(ServiceRequest::Change(...))`
 //! so CLI-first parity is enforced at compile time.
@@ -521,7 +522,7 @@ impl App {
                         let response =
                             self.apply_change(request, &format!("Retired {id} in the draft."));
                         if response.state == ServiceState::Success {
-                            if let Some(parent) = parent_page(&self.current) {
+                            if let Some(parent) = parent_page(&self.page, &self.current) {
                                 self.turn_to(parent, TurnDir::Back);
                             }
                         }
@@ -692,13 +693,18 @@ impl App {
                 } else if !self.search.is_empty() {
                     self.search.clear();
                     self.cursor = 0;
-                } else if let Some(parent) = parent_page(&self.current) {
+                } else if let Some(parent) = parent_page(&self.page, &self.current) {
                     self.turn_to(parent, TurnDir::Back);
                 }
             }
             KeyCode::Left | KeyCode::Backspace | KeyCode::Char('h') => {
-                if let Some(parent) = parent_page(&self.current) {
+                if let Some(parent) = parent_page(&self.page, &self.current) {
                     self.turn_to(parent, TurnDir::Back);
+                }
+            }
+            KeyCode::Char('H') => {
+                if self.current != Page::Contents {
+                    self.turn_to(Page::Contents, TurnDir::Back);
                 }
             }
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') if has_list => {
@@ -744,14 +750,16 @@ impl App {
                     self.turn_to(next, TurnDir::Forward);
                 }
             }
-            KeyCode::Char('c') => {
-                if self.current != Page::Contents {
-                    self.turn_to(Page::Contents, TurnDir::Back);
-                }
-            }
-            KeyCode::Char('g') => {
+            KeyCode::Char('c' | 'C' | 'g') => {
                 if self.current != Page::Changelog {
                     self.turn_to(Page::Changelog, TurnDir::Forward);
+                }
+            }
+            KeyCode::Char('m' | 'M') => {
+                if self.page.campaigns.is_empty() {
+                    self.set_status("No active campaigns yet. Press N to draft one.", false);
+                } else if self.current != Page::Campaigns {
+                    self.turn_to(Page::Campaigns, TurnDir::Forward);
                 }
             }
             KeyCode::Char('d') => {
@@ -827,22 +835,42 @@ impl App {
     }
 
     fn open_target(&mut self, target: PageTarget) {
-        let next = match target {
-            PageTarget::Campaign(id) => Page::Campaign { id },
-            PageTarget::Category(id) => Page::Category { id },
-            PageTarget::Principle { category_id, id } => Page::Principle { category_id, id },
+        match target {
+            PageTarget::HealthItem(index) => {
+                if let Some(item) = self.page.health.items.get(index) {
+                    if let Some(record_id) = item.records.first() {
+                        if let Some(dest) = page_for_record(&self.page, record_id) {
+                            self.turn_to(dest, TurnDir::Forward);
+                            return;
+                        }
+                    }
+                }
+                self.overlay = Overlay::Health { selected: index };
+            }
+            PageTarget::PendingDraft(_) => {
+                if self.page.pending.is_some() {
+                    self.overlay = Overlay::Pending { scroll: 0 };
+                }
+            }
+            PageTarget::Campaign(id) => self.turn_to(Page::Campaign { id }, TurnDir::Forward),
+            PageTarget::Category(id) => self.turn_to(Page::Category { id }, TurnDir::Forward),
+            PageTarget::Principle { category_id, id } => {
+                self.turn_to(Page::Principle { category_id, id }, TurnDir::Forward)
+            }
             PageTarget::Rule {
                 category_id,
                 principle_id,
                 id,
-            } => Page::Rule {
-                category_id,
-                principle_id,
-                id,
-            },
-            PageTarget::Changelog => Page::Changelog,
-        };
-        self.turn_to(next, TurnDir::Forward);
+            } => self.turn_to(
+                Page::Rule {
+                    category_id,
+                    principle_id,
+                    id,
+                },
+                TurnDir::Forward,
+            ),
+            PageTarget::Retired(_) => self.turn_to(Page::Retired, TurnDir::Forward),
+        }
     }
 
     fn run_fixtures(&mut self) {
@@ -994,7 +1022,8 @@ pub fn run(project_dir: &Path, read_only: bool, actor: ActorKind) -> i32 {
         if let Err(error) = terminal.draw(|frame| app.draw(frame)) {
             break Err(error.to_string());
         }
-        match event::poll(app.anim.poll_interval()) {
+        let has_ticker = app.current == Page::Contents && !app.page.campaigns.is_empty();
+        match event::poll(app.anim.poll_interval(has_ticker)) {
             Ok(true) => match event::read() {
                 Ok(Event::Key(key)) => match app.handle_key(key) {
                     StepAction::Continue => {}
