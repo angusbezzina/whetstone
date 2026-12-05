@@ -293,12 +293,16 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
     );
     assert!(home.contains("Issues"), "Issues on top:\n{home}");
     assert!(
+        home.contains("! Git hooks not wired"),
+        "Issues use ! glyph:\n{home}"
+    );
+    assert!(
         home.contains("Principles"),
         "Single-category repo lists Principles directly:\n{home}"
     );
     assert!(
-        home.contains("1/1 verified · 1 rubric"),
-        "Mechanical tally stays separate from rubrics:\n{home}"
+        home.contains("✓ 1/1 verified · 1 rubric"),
+        "Mechanical tally has checkmark and stays separate from rubrics:\n{home}"
     );
     assert!(
         !home.contains("Changelog & Retired"),
@@ -308,6 +312,32 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
         home.contains("Select") && home.contains("Campaigns") && home.contains("Changelog"),
         "Capitalized footer:\n{home}"
     );
+
+    // 1b. Open Issues modal (`!`): uses `!`, shows `Fix:`, pins actions to bottom footer,
+    //     and pressing Enter on the gates issue wires hooks & CI directly.
+    app.handle_key(key(KeyCode::Char('!')));
+    assert!(matches!(app.overlay, Overlay::Health { .. }));
+    let modal = render_text(&app, 104, 32);
+    assert!(modal.contains("Issues To Fix"), "{modal}");
+    assert!(modal.contains("! The pre-commit"), "{modal}");
+    assert!(modal.contains("Fix: wh init --action wire"), "{modal}");
+    assert!(
+        modal.contains("Enter Wire Hooks & CI"),
+        "Modal footer offers actionable Wire command:\n{modal}"
+    );
+    // Verify modal footer is pinned on the line immediately above the modal bottom border `└`.
+    let modal_lines: Vec<&str> = modal.lines().collect();
+    let bot_idx = modal_lines
+        .iter()
+        .position(|l| l.contains('└'))
+        .expect("modal bottom border");
+    assert!(
+        modal_lines[bot_idx - 1].contains("Esc Close"),
+        "Modal commands must be pinned to modal footer:\n{modal}"
+    );
+    // Close modal without mutating hooks yet so cursor index stays predictable below.
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.overlay, Overlay::None);
 
     // 2. Open `principle.clean-code` directly from Home (cursor moves down to it)
     let targets = app.targets();
@@ -324,6 +354,14 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
         Page::Principle { id, .. } if id == "principle.clean-code"
     ));
     let prin_page = render_text(&app, 104, 36);
+    assert!(
+        prin_page.contains("◆ Whetstone › Clean Code"),
+        "Single-line breadcrumb header off Home:\n{prin_page}"
+    );
+    assert!(
+        !prin_page.contains("Whetstone v") && !prin_page.contains('▀'),
+        "No 4-row logo on sub-pages:\n{prin_page}"
+    );
     assert!(prin_page.contains("Yields to"), "{prin_page}");
     assert!(
         prin_page.contains("An incident fix outranks polish."),
@@ -332,9 +370,27 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
     assert!(prin_page.contains("Rules"), "{prin_page}");
     assert!(prin_page.contains("Blocks if > 3 breaks"), "{prin_page}");
     assert!(
+        prin_page.contains("✓ Verified"),
+        "Rule row shows ✓ Verified checkmark:\n{prin_page}"
+    );
+    assert!(
+        prin_page.contains("◆ Judged by host"),
+        "Rubric rule row shows ◆ Judged by host:\n{prin_page}"
+    );
+    assert!(
         prin_page.contains("Host Rubric (3 criteria)"),
         "{prin_page}"
     );
+    // Verify wrapped text maintains left-gutter whitespace on narrow panes too.
+    let narrow_prin = render_text(&app, 64, 30);
+    for line in narrow_prin.lines().skip(2).take(10) {
+        if !line.trim().is_empty() && !line.trim().starts_with('─') && !line.starts_with("› ") {
+            assert!(
+                line.starts_with("  "),
+                "Wrapped prose must maintain left gutter: {line:?}\n{narrow_prin}"
+            );
+        }
+    }
 
     // 3. Open Rule 1 (`rule.clear-names` — soft rubric sorts first alphabetically)
     app.handle_key(key(KeyCode::Char('1')));
@@ -582,8 +638,18 @@ fn multi_category_home_shows_categories_retired_and_white_drafts() {
         "{cat_screen}"
     );
     assert!(
-        cat_screen.contains("1/1 verified · 1 rubric"),
+        cat_screen.contains("✓ 1/1 verified · 1 rubric"),
         "{cat_screen}"
+    );
+
+    // Pressing Enter on the `gates` issue inside the Issues modal wires hooks & CI.
+    app.handle_key(key(KeyCode::Char('!')));
+    assert!(app.page.health.items.iter().any(|i| i.kind == "gates"));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(
+        !app.page.health.items.iter().any(|i| i.kind == "gates"),
+        "Enter on gates issue should wire hooks & CI cleanly: {:?}",
+        app.page.health.items
     );
 }
 

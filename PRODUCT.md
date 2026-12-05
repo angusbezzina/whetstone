@@ -67,27 +67,31 @@ console or a CI replacement.
    measured counts, principles by category/owner with serving rules,
    health and pending drafts.
 2. **Interactive `wh dash` (Minimalist TUI):**
-   - **Single calm sheet** (max `108` cols, clean down to `80×24`) with an
-     animated 4-row × 7-column square diamond Whetstone logo, dynamic 3-line
-     header (`Whetstone vX.Y.Z`, repo/branch/path or live breadcrumbs, plain
-     text status with white draft counts + shorthand `Updated Mon D`), and
-     capitalized footer shortcuts (`↑↓ Select`, `Enter Open`, `M Campaigns`,
+   - **Single calm sheet** (max `108` cols, clean down to `80×24`) with the
+     animated 4-row × 7-column square diamond logo on Home, collapsing to a
+     single-line breadcrumb bar off Home, hanging-indent wrapping that keeps
+     left-gutter whitespace intact, dynamic screen-wide aligned column rails,
+     and capitalized footer shortcuts (`↑↓ Select`, `Enter Open`, `M Campaigns`,
      `C Changelog`, `H Home`, `[` / `]` sibling rules).
-   - **Home:** **Project Name & Mission** at the top, narrow top/bottom-bordered
-     revolving **`CAMPAIGNS ▸`** ticker directly below, and strictly aligned
-     sections with no borders between them: **Issues** (health items & white
-     drafts) → **Categories** (when `>= 2` categories) or **Principles**
-     directly (when `0–1` categories) → **Retired** at the bottom. Changelog
-     is opened via **`C`** rather than crowding Home.
+   - **Home:** Capitalized editorial **Project Title & Mission** at the top,
+     narrow top/bottom-bordered revolving **`CAMPAIGNS ▸`** ticker directly
+     below, and strictly aligned sections with no borders between them:
+     **Issues** (`!` health items & white drafts) → **Categories** (when `>= 2`
+     categories) or **Principles** directly (when `0–1` categories, with
+     `✓ 1/1 verified` checkmarks) → **Retired** at the bottom. Changelog is
+     opened via **`C`** rather than crowding Home.
    - **Category → Principle → Rule drill-down:** Open a Category to see its
      Principles (mechanical proof tallies kept separate from rubrics); open a
-     Principle to see it at the top with its serving Rules underneath; open a
-     Rule to see a plain-English 3-part summary (`Blocks Push & CI` /
-     `Blocks if > N breaks` / `Advisory only` · `Automatic` / `Host Rubric` ·
-     `✓ Verified` / `◆ Judged by host`) and either its **Hard check** (`How It
-     Checks` + animated `Commit · Push · CI` sweep + compact `Examples`) or
-     its **Soft rubric** (`Checklist` + numbered criteria with `✓ Pass`,
-     `✗ Flag`, `Unsure`). Technical plumbing stays folded under **`Details (D)`**.
+     Principle to see it at the top with its serving Rules (`✓ Verified` /
+     `◆ Judged by host`) underneath; open a Rule to see a plain-English 3-part
+     summary and either its **Hard check** (`How It Checks` + animated
+     `Commit · Push · CI` sweep + compact `Examples`) or its **Soft rubric**
+     (`Checklist` + numbered criteria with `✓ Pass`, `✗ Flag`, `Unsure`).
+     Technical plumbing stays folded under **`Details (D)`**.
+   - **Modals with pinned footers:** Auto-sized modals (`Issues To Fix`,
+     `Pending Drafts`, `Picker`, `Prompt`, `Help`) keep commands pinned to the
+     bottom modal footer, show explicit `Fix:` guidance, and let `Enter` wire
+     missing Git hooks & CI directly.
    - **Overlays & fast actions:**
      - `p` Pending changes: field-level before/after diffs, principle link
        changes, exact Git commit message preview, and `a` Accept / `w` Withdraw.

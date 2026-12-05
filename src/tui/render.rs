@@ -1,19 +1,21 @@
 //! Minimalist renderer for the `wh dash` TUI.
 //!
-//! Layout hierarchy:
-//! - 4-row dynamic header: animated 4r×7c square diamond logo beside app name,
-//!   context/breadcrumb line, and status + shorthand date (drafts in white).
-//! - Home (`Page::Contents`): Project Name + Mission, narrow bordered revolving
-//!   Campaigns ticker, and strictly aligned sections with no borders between
-//!   them: Issues -> Categories (if >= 2) or Principles (if 0-1) -> Retired.
-//! - Sub-pages: Category, Principle, simplified Hard/Soft Rule, Campaigns (`M`),
-//!   Changelog (`C`), and Retired.
-//! - Capitalized footer shortcuts.
+//! - Home & Setup: 4-row animated 4r×7c square diamond logo header + Option A
+//!   capitalized editorial project title (`W H E T S T O N E`) + mission +
+//!   narrow bordered revolving `CAMPAIGNS ▸` ticker + strictly aligned sections
+//!   (`Issues`, `Categories` or `Principles`, `Retired`).
+//! - Off Home: compact 1-line breadcrumb header (no repeated 4-row logo).
+//! - Pre-wrapped prose with exact hanging indents so left-gutter whitespace
+//!   never breaks across wrapped lines.
+//! - Dynamic screen-wide column rails so sections align cleanly with no dead
+//!   void.
+//! - Modals auto-size with inner padding, hanging indents, and a pinned bottom
+//!   footer bar.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::projection::diff::EntryChange;
@@ -30,8 +32,21 @@ use super::{App, Overlay, PickerState, PromptState};
 
 const MAX_SHEET_WIDTH: u16 = 108;
 
-/// Shared horizontal column widths so every section on a screen aligns on
-/// crisp vertical rails.
+/// One row in a screen-wide aligned table.
+struct TableRow {
+    section: &'static str,
+    selected: bool,
+    glyph: &'static str,
+    glyph_style: Style,
+    title: String,
+    title_struck: bool,
+    sub: String,
+    meta: String,
+    meta_style: Style,
+}
+
+/// Dynamic column rails computed from the rows visible on a screen so every
+/// section lines up cleanly without dead void or premature truncation.
 #[derive(Debug, Clone, Copy)]
 struct ColumnLayout {
     title_w: usize,
@@ -40,17 +55,23 @@ struct ColumnLayout {
 }
 
 impl ColumnLayout {
-    fn for_width(width: usize) -> Self {
-        let meta_w = if width >= 90 {
-            24
-        } else if width >= 76 {
-            22
-        } else {
-            16
-        };
-        let fixed = 8 + meta_w; // cursor(2) + glyph(2) + gaps(4) + meta_w
+    fn fit(rows: &[TableRow], width: usize) -> Self {
+        let max_meta = rows
+            .iter()
+            .map(|r| r.meta.chars().count())
+            .max()
+            .unwrap_or(10);
+        let meta_w = max_meta.clamp(10, 26).min(width / 3);
+        // cursor(2) + glyph(2) + gap(2) + gap(2) + right_margin(2) = 10
+        let fixed = 10 + meta_w;
         let avail = width.saturating_sub(fixed);
-        let title_w = (avail * 38 / 100).clamp(18, 30).min(avail);
+        let max_title = rows
+            .iter()
+            .map(|r| r.title.chars().count())
+            .max()
+            .unwrap_or(16);
+        let title_cap = (avail * 46 / 100).clamp(16, 40).min(avail);
+        let title_w = max_title.clamp(14, title_cap).min(avail);
         let sub_w = avail.saturating_sub(title_w);
         Self {
             title_w,
@@ -75,18 +96,25 @@ pub fn draw(frame: &mut Frame, app: &App) {
         height: full.height,
     };
 
+    let show_full_header = matches!(app.current, Page::Contents) || app.in_setup();
+    let header_rows: u16 = if show_full_header { 4 } else { 2 };
     let status_rows = u16::from(app.status.is_some());
+
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(4), // Animated diamond logo + dynamic 3-line header
-            Constraint::Min(4),    // Main content
+            Constraint::Length(header_rows), // 4-row logo header on Home, 1-line bar off Home
+            Constraint::Min(4),              // Main content
             Constraint::Length(status_rows), // Transient status bar
-            Constraint::Length(2), // Hairline + capitalized footer
+            Constraint::Length(2),           // Hairline + capitalized footer
         ])
         .split(sheet);
 
-    draw_header(frame, rows[0], app);
+    if show_full_header {
+        draw_home_header(frame, rows[0], app);
+    } else {
+        draw_subpage_header(frame, rows[0], app);
+    }
 
     if app.in_setup() {
         draw_setup(frame, rows[1], app);
@@ -102,7 +130,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         };
         let prefix = if status.warn { "! " } else { "· " };
         let line = Line::from(vec![
-            Span::raw(" "),
+            Span::raw("  "),
             Span::styled(prefix, style),
             Span::styled(status.text.clone(), style),
         ]);
@@ -113,7 +141,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     match &app.overlay {
         Overlay::None => {}
-        Overlay::Search => draw_search_bar(frame, rows[0], app),
+        Overlay::Search => draw_search_bar(frame, rows[0], app, show_full_header),
         Overlay::Pending { scroll } => draw_pending_overlay(frame, full, app, *scroll),
         Overlay::Health { selected } => draw_health_overlay(frame, full, app, *selected),
         Overlay::Picker(picker) => draw_picker_overlay(frame, full, app, picker),
@@ -122,12 +150,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_home_header(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let logo = render_stone_logo(&app.anim, theme);
     let version = env!("CARGO_PKG_VERSION");
 
-    // Row 0: Whetstone vX.Y.Z (+ read-only indicator when applicable)
     let mut row0 = vec![
         Span::styled("Whetstone", theme.bold()),
         Span::styled(format!(" v{version}"), theme.dim()),
@@ -136,48 +163,16 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         row0.push(Span::styled("  [Read-only]", theme.dim()));
     }
 
-    // Row 1: Dynamic context line (repo/branch/path on Home, breadcrumbs on sub-pages)
-    let row1_text = dynamic_header_context(app);
-    let row1 = vec![Span::styled(row1_text, theme.dim())];
+    let repo = &app.page.header.project;
+    let branch = app.page.header.branch.as_deref().unwrap_or("HEAD");
+    let path = short_path(&app.project_dir);
+    let row1 = vec![Span::styled(
+        format!("{repo} · {branch} · {path}"),
+        theme.dim(),
+    )];
 
-    // Row 2: Issues (amber) · Drafts (WHITE, never orange) · Updated <Mon D>
-    let mut row2: Vec<Span<'static>> = Vec::new();
-    let issue_count = app.page.health.items.len();
-    let draft_count = app.page.pending.as_ref().map_or(0, |p| p.count);
-    let mut needs_sep = false;
+    let row2 = status_and_date_spans(app, true);
 
-    if issue_count > 0 {
-        row2.push(Span::styled(
-            plural(issue_count, "issue", "issues"),
-            theme.warn(),
-        ));
-        needs_sep = true;
-    }
-    if draft_count > 0 {
-        if needs_sep {
-            row2.push(Span::styled(" · ", theme.dim()));
-        }
-        row2.push(Span::styled(
-            plural(draft_count, "draft", "drafts"),
-            theme.draft_bold(),
-        ));
-        needs_sep = true;
-    }
-    if !needs_sep {
-        row2.push(Span::styled("All clean", theme.ok()));
-    }
-
-    let date_text = app
-        .page
-        .header
-        .last_change
-        .as_ref()
-        .map(|c| format!("Updated {}", short_month_day(&c.at)))
-        .unwrap_or_else(|| "Not committed yet".into());
-    row2.push(Span::styled(" · ", theme.dim()));
-    row2.push(Span::styled(date_text, theme.dim()));
-
-    // Row 3: Active filter indicator (when filtering) or clean breathing row
     let row3 = if !app.search.is_empty() {
         vec![Span::styled(
             format!("Filter: /{}", app.search),
@@ -190,7 +185,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let info_rows = [row0, row1, row2, row3];
     let mut lines = Vec::with_capacity(4);
     for (stone_row, info) in logo.into_iter().zip(info_rows) {
-        let mut spans = vec![Span::raw(" ")];
+        let mut spans = vec![Span::raw("  ")];
         spans.extend(stone_row.spans);
         spans.push(Span::raw("   "));
         spans.extend(info);
@@ -200,7 +195,99 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn dynamic_header_context(app: &App) -> String {
+/// Compact 1-line breadcrumb bar (+ hairline) used on every screen off Home.
+fn draw_subpage_header(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = &app.theme;
+    let width = area.width as usize;
+
+    let mut left_spans = vec![
+        Span::raw("  "),
+        Span::styled("◆ ", theme.accent_bold()),
+        Span::styled("Whetstone", theme.dim()),
+    ];
+    let crumbs = subpage_breadcrumbs(app);
+    let last_idx = crumbs.len().saturating_sub(1);
+    for (idx, crumb) in crumbs.into_iter().enumerate() {
+        left_spans.push(Span::styled(" › ", theme.hairline()));
+        let style = if idx == last_idx {
+            theme.bold()
+        } else {
+            theme.dim()
+        };
+        left_spans.push(Span::styled(crumb, style));
+    }
+
+    let right_spans = status_and_date_spans(app, false);
+    let left_len: usize = left_spans.iter().map(|s| s.content.chars().count()).sum();
+    let right_len: usize = right_spans.iter().map(|s| s.content.chars().count()).sum();
+
+    let mut line_spans = left_spans;
+    if left_len + right_len + 4 <= width {
+        let pad = width.saturating_sub(left_len + right_len + 2);
+        line_spans.push(Span::raw(" ".repeat(pad)));
+        line_spans.extend(right_spans);
+    }
+
+    let divider = Line::from(vec![
+        Span::raw("  "),
+        Span::styled(
+            "─".repeat(app.anim.plotted_rule_width(width.saturating_sub(4))),
+            theme.hairline(),
+        ),
+    ]);
+
+    frame.render_widget(Paragraph::new(vec![Line::from(line_spans), divider]), area);
+}
+
+fn status_and_date_spans(app: &App, verbose_date: bool) -> Vec<Span<'static>> {
+    let theme = &app.theme;
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let issue_count = app.page.health.items.len();
+    let draft_count = app.page.pending.as_ref().map_or(0, |p| p.count);
+    let mut needs_sep = false;
+
+    if issue_count > 0 {
+        spans.push(Span::styled(
+            plural(issue_count, "issue", "issues"),
+            theme.warn(),
+        ));
+        needs_sep = true;
+    }
+    if draft_count > 0 {
+        if needs_sep {
+            spans.push(Span::styled(" · ", theme.dim()));
+        }
+        // Drafts stay crisp white/ink, never orange.
+        spans.push(Span::styled(
+            plural(draft_count, "draft", "drafts"),
+            theme.draft_bold(),
+        ));
+        needs_sep = true;
+    }
+    if !needs_sep {
+        spans.push(Span::styled("✓ All clean", theme.ok()));
+    }
+
+    let date_text = app
+        .page
+        .header
+        .last_change
+        .as_ref()
+        .map(|c| {
+            let md = short_month_day(&c.at);
+            if verbose_date {
+                format!("Updated {md}")
+            } else {
+                md
+            }
+        })
+        .unwrap_or_else(|| "Uncommitted".into());
+    spans.push(Span::styled(" · ", theme.dim()));
+    spans.push(Span::styled(date_text, theme.dim()));
+    spans
+}
+
+fn subpage_breadcrumbs(app: &App) -> Vec<String> {
     let chap_title = |id: &str| {
         chapters(&app.page)
             .into_iter()
@@ -208,30 +295,15 @@ fn dynamic_header_context(app: &App) -> String {
             .map_or_else(|| title_case(id), |c| c.title)
     };
     match &app.current {
-        Page::Contents => {
-            let repo = &app.page.header.project;
-            let branch = app.page.header.branch.as_deref().unwrap_or("HEAD");
-            let path = short_path(&app.project_dir);
-            format!("{repo} · {branch} · {path}")
-        }
-        Page::Campaigns => format!("Campaigns · {} active", app.page.campaigns.len()),
-        Page::Campaign { id } => format!("Campaigns › {id}"),
-        Page::Category { id } => {
-            let owner = chapters(&app.page)
-                .into_iter()
-                .find(|c| c.id == *id)
-                .and_then(|c| c.owner);
-            match owner {
-                Some(o) => format!("{} · {o}", chap_title(id)),
-                None => chap_title(id),
-            }
-        }
+        Page::Contents => Vec::new(),
+        Page::Campaigns => vec!["Campaigns".into()],
+        Page::Campaign { id } => vec!["Campaigns".into(), title_case(id)],
+        Page::Category { id } => vec![chap_title(id)],
         Page::Principle { category_id, id } => {
-            let pname = title_case(id);
             if has_multiple_categories(&app.page) {
-                format!("{} › {pname}", chap_title(category_id))
+                vec![chap_title(category_id), title_case(id)]
             } else {
-                pname
+                vec![title_case(id)]
             }
         }
         Page::Rule {
@@ -247,27 +319,15 @@ fn dynamic_header_context(app: &App) -> String {
                 crumbs.push(title_case(pid));
             }
             crumbs.push(id.clone());
-            crumbs.join(" › ")
+            crumbs
         }
-        Page::Changelog => format!(
-            "Changelog · {}",
-            plural(app.page.history.len(), "commit", "commits")
-        ),
-        Page::Retired => format!(
-            "Retired · {}",
-            plural(app.page.retired.len(), "entry", "entries")
-        ),
+        Page::Changelog => vec!["Changelog".into()],
+        Page::Retired => vec!["Retired".into()],
     }
 }
 
 fn draw_page_body(frame: &mut Frame, area: Rect, app: &App) {
-    let body_area = Rect {
-        x: area.x.saturating_add(1),
-        y: area.y,
-        width: area.width.saturating_sub(2),
-        height: area.height,
-    };
-    let width = body_area.width as usize;
+    let width = area.width as usize;
 
     let lines = match &app.current {
         Page::Contents => render_home_page(app, width),
@@ -280,97 +340,87 @@ fn draw_page_body(frame: &mut Frame, area: Rect, app: &App) {
         Page::Retired => render_retired_page(app, width),
     };
 
-    let widget = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .scroll((app.scroll, 0));
-    frame.render_widget(widget, body_area);
+    // Every line is pre-wrapped with exact left-gutter indentation, so no raw
+    // Paragraph wrap is needed and left margins never collapse.
+    let widget = Paragraph::new(lines).scroll((app.scroll, 0));
+    frame.render_widget(widget, area);
 }
 
 fn render_home_page(app: &App, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let cols = ColumnLayout::for_width(width);
+    let prose_w = width.saturating_sub(4).max(20);
     let mut lines = vec![Line::from("")];
 
-    // 1. Project Name + Mission directly at top
+    // 1. Option A: Prominent capitalized editorial project title + accent rule + wrapped mission
     let purpose = app.page.purpose.as_ref().or(app.page.mission.as_ref());
-    let mut title_spans = vec![
-        Span::raw("  "),
-        Span::styled(app.page.header.project.clone(), theme.bold()),
-    ];
+    let banner = editorial_project_title(&app.page.header.project, prose_w);
+    let underline_len = banner.chars().count().min(prose_w);
+    let mut title_spans = vec![Span::raw("  "), Span::styled(banner, theme.bold())];
     if purpose.is_some_and(|p| p.lifecycle != "accepted") {
-        title_spans.push(Span::styled("  (draft)", theme.draft()));
+        title_spans.push(Span::styled("   (draft)", theme.draft()));
     }
     lines.push(Line::from(title_spans));
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled("─".repeat(underline_len), theme.accent()),
+    ]));
+
     if let Some(p) = purpose {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(p.statement.clone(), theme.dim()),
-        ]));
+        push_wrapped(&mut lines, &p.statement, prose_w, "  ", "  ", theme.dim());
         if let Some(why) = &p.rationale {
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(why.clone(), theme.dim()),
-            ]));
+            lines.push(Line::from(""));
+            push_wrapped(&mut lines, why, prose_w, "  ", "  ", theme.dim());
         }
     } else {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(
-                "No mission set yet. Press E or N to draft one.",
-                theme.dim(),
-            ),
-        ]));
+        push_wrapped(
+            &mut lines,
+            "No mission set yet. Press E or N to draft one.",
+            prose_w,
+            "  ",
+            "  ",
+            theme.dim(),
+        );
     }
 
     // 2. Narrow bordered revolving Campaigns ticker (omitted when 0 campaigns)
     if !app.page.campaigns.is_empty() {
         lines.push(Line::from(""));
-        lines.push(plotted_divider(app, width));
+        lines.push(indented_divider(app, width));
         let label = "  CAMPAIGNS ▸  ";
-        let track_width = width.saturating_sub(label.chars().count());
+        let track_width = width.saturating_sub(label.chars().count() + 2);
         let ticker_text = build_campaigns_ticker(&app.page.campaigns);
         let slice = ticker_slice(&ticker_text, &app.anim, track_width);
         lines.push(Line::from(vec![
             Span::styled(label, theme.accent_bold()),
             Span::styled(slice, theme.fg()),
         ]));
-        lines.push(plotted_divider(app, width));
+        lines.push(indented_divider(app, width));
     }
 
-    // 3. Aligned sections directly underneath (NO borders between sections, NO Changelog):
+    // 3. Strictly aligned sections (NO borders between sections, NO Changelog on Home):
     //    Issues -> Categories (if >= 2) or Principles (if 0-1) -> Retired
     let targets = app.targets();
     let chaps = chapters(&app.page);
-    let mut current_section: Option<&'static str> = None;
+    let multi_cat = has_multiple_categories(&app.page);
+    let mut table_rows = Vec::with_capacity(targets.len());
 
     for (idx, target) in targets.iter().enumerate() {
         let selected = idx == app.cursor;
-        let sec = section_name_for_home(target, has_multiple_categories(&app.page));
-        if current_section != Some(sec) {
-            lines.push(Line::from(""));
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(sec, theme.bold()),
-            ]));
-            current_section = Some(sec);
-        }
-
+        let section = section_name_for_home(target, multi_cat);
         match target {
             PageTarget::HealthItem(h_idx) => {
                 if let Some(item) = app.page.health.items.get(*h_idx) {
-                    let title = health_title(item);
-                    let meta = health_tag(item);
-                    lines.push(aligned_row(
+                    table_rows.push(TableRow {
+                        section,
                         selected,
-                        "*",
-                        theme.warn(),
-                        &title,
-                        &item.text,
-                        meta,
-                        theme.warn(),
-                        cols,
-                        theme,
-                    ));
+                        glyph: "!",
+                        glyph_style: theme.warn(),
+                        title: health_title(item),
+                        title_struck: false,
+                        sub: item.text.clone(),
+                        meta: health_tag(item).into(),
+                        meta_style: theme.warn(),
+                    });
                 }
             }
             PageTarget::PendingDraft(change_id) => {
@@ -381,17 +431,17 @@ fn render_home_page(app: &App, width: usize) -> Vec<Line<'static>> {
                     .and_then(|p| p.changes.iter().find(|c| c.id == *change_id))
                     .map(|c| c.action)
                     .unwrap_or("edited");
-                lines.push(aligned_row(
+                table_rows.push(TableRow {
+                    section,
                     selected,
-                    "◦",
-                    theme.draft_bold(),
-                    &format!("Draft: {change_id}"),
-                    &format!("Uncommitted {action} in whetstone/rulebook.json"),
-                    "draft",
-                    theme.draft(),
-                    cols,
-                    theme,
-                ));
+                    glyph: "◦",
+                    glyph_style: theme.draft_bold(),
+                    title: format!("Draft: {change_id}"),
+                    title_struck: false,
+                    sub: format!("Uncommitted {action} in whetstone/rulebook.json"),
+                    meta: "draft".into(),
+                    meta_style: theme.draft(),
+                });
             }
             PageTarget::Category(cat_id) => {
                 if let Some(chap) = chaps.iter().find(|c| c.id == *cat_id) {
@@ -405,12 +455,11 @@ fn render_home_page(app: &App, width: usize) -> Vec<Line<'static>> {
                     let has_gap = chap.principle_ids.iter().any(|pid| {
                         find_principle(&app.page, pid).is_some_and(|p| p.served_by.is_empty())
                     });
-                    let (glyph, g_style) = if has_gap {
-                        ("*", theme.warn())
+                    let (glyph, glyph_style) = if has_gap {
+                        ("!", theme.warn())
                     } else {
                         ("●", theme.ok())
                     };
-                    let sub = category_summary(chap);
                     let meta = if !chap.principle_ids.is_empty() {
                         format!(
                             "{} · {}",
@@ -420,45 +469,27 @@ fn render_home_page(app: &App, width: usize) -> Vec<Line<'static>> {
                     } else {
                         plural(rule_count, "rule", "rules")
                     };
-                    lines.push(aligned_row(
+                    table_rows.push(TableRow {
+                        section,
                         selected,
                         glyph,
-                        g_style,
-                        &chap.title,
-                        &sub,
-                        &meta,
-                        theme.dim(),
-                        cols,
-                        theme,
-                    ));
+                        glyph_style,
+                        title: chap.title.clone(),
+                        title_struck: false,
+                        sub: category_summary(chap),
+                        meta,
+                        meta_style: theme.dim(),
+                    });
                 }
             }
             PageTarget::Principle { id, .. } => {
                 if let Some(p) = find_principle(&app.page, id) {
-                    let tally = principle_tally(&app.page, p);
-                    let (glyph, g_style, meta_style) = if tally.failing > 0 {
-                        ("✗", theme.fail(), theme.fail())
-                    } else if p.served_by.is_empty() {
-                        ("*", theme.warn(), theme.warn())
-                    } else {
-                        ("●", theme.ok(), theme.dim())
-                    };
-                    lines.push(aligned_row(
-                        selected,
-                        glyph,
-                        g_style,
-                        &title_case(&p.id),
-                        &p.statement,
-                        &tally.summary(),
-                        meta_style,
-                        cols,
-                        theme,
-                    ));
+                    table_rows.push(build_principle_row(section, selected, app, p));
                 }
             }
             PageTarget::Rule { id, .. } => {
                 if let Some(r) = find_rule(&app.page, id) {
-                    lines.push(render_rule_list_row(selected, r, cols, theme));
+                    table_rows.push(build_rule_row(section, selected, r, theme));
                 }
             }
             PageTarget::Retired(ret_id) => {
@@ -468,29 +499,35 @@ fn render_home_page(app: &App, width: usize) -> Vec<Line<'static>> {
                         .as_ref()
                         .map(|w| short_month_day(&w.at))
                         .unwrap_or_else(|| "retired".into());
-                    lines.push(aligned_row_struck(
+                    table_rows.push(TableRow {
+                        section,
                         selected,
-                        &entry.id,
-                        &entry.reason,
-                        &date,
-                        cols,
-                        theme,
-                    ));
+                        glyph: "·",
+                        glyph_style: theme.dim(),
+                        title: entry.id.clone(),
+                        title_struck: true,
+                        sub: entry.reason.clone(),
+                        meta: date,
+                        meta_style: theme.dim(),
+                    });
                 }
             }
             PageTarget::Campaign(_) => {}
         }
     }
 
-    if targets.is_empty() {
+    if table_rows.is_empty() {
         lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(
-                "No principles or rules yet. Press N to draft your first entry.",
-                theme.dim(),
-            ),
-        ]));
+        push_wrapped(
+            &mut lines,
+            "No principles or rules yet. Press N to draft your first entry.",
+            prose_w,
+            "  ",
+            "  ",
+            theme.dim(),
+        );
+    } else {
+        render_table_rows(&mut lines, &table_rows, width, theme);
     }
 
     lines
@@ -515,28 +552,11 @@ fn section_name_for_home(target: &PageTarget, multi_cat: bool) -> &'static str {
 
 fn render_campaigns_list_page(app: &App, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let cols = ColumnLayout::for_width(width);
-    let mut lines = vec![
-        plotted_divider(app, width),
-        Line::from(""),
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled("Active Campaigns", theme.bold()),
-        ]),
-    ];
+    let prose_w = width.saturating_sub(4).max(20);
+    let mut lines = Vec::new();
 
     let targets = app.targets();
-    if targets.is_empty() {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(
-                "No campaigns defined yet. Press N to draft one.",
-                theme.dim(),
-            ),
-        ]));
-        return lines;
-    }
-
+    let mut rows = Vec::new();
     for (idx, target) in targets.iter().enumerate() {
         let PageTarget::Campaign(cid) = target else {
             continue;
@@ -544,24 +564,41 @@ fn render_campaigns_list_page(app: &App, width: usize) -> Vec<Line<'static>> {
         let Some(camp) = find_campaign(&app.page, cid) else {
             continue;
         };
-        let selected = idx == app.cursor;
-        let meta = campaign_measure_label(camp);
-        let (glyph, g_style, meta_style) = if camp.idle {
-            ("*", theme.warn(), theme.warn())
+        let (glyph, glyph_style, meta_style) = if camp.idle {
+            ("!", theme.warn(), theme.warn())
         } else {
             ("▸", theme.accent_bold(), theme.dim())
         };
-        lines.push(aligned_row(
-            selected,
+        rows.push(TableRow {
+            section: "Active Campaigns",
+            selected: idx == app.cursor,
             glyph,
-            g_style,
-            &camp.statement,
-            &camp.why,
-            &meta,
+            glyph_style,
+            title: camp.statement.clone(),
+            title_struck: false,
+            sub: camp.why.clone(),
+            meta: campaign_measure_label(camp),
             meta_style,
-            cols,
-            theme,
-        ));
+        });
+    }
+
+    if rows.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("Active Campaigns", theme.bold()),
+        ]));
+        lines.push(Line::from(""));
+        push_wrapped(
+            &mut lines,
+            "No campaigns defined yet. Press N to draft one.",
+            prose_w,
+            "  ",
+            "  ",
+            theme.dim(),
+        );
+    } else {
+        render_table_rows(&mut lines, &rows, width, theme);
     }
 
     lines
@@ -569,31 +606,23 @@ fn render_campaigns_list_page(app: &App, width: usize) -> Vec<Line<'static>> {
 
 fn render_campaign_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let cols = ColumnLayout::for_width(width);
+    let prose_w = width.saturating_sub(4).max(20);
     let Some(camp) = find_campaign(&app.page, id) else {
-        return vec![Line::from(Span::styled(
-            "  Campaign not found.",
-            theme.dim(),
-        ))];
+        return vec![
+            Line::from(""),
+            Line::from(Span::styled("  Campaign not found.", theme.dim())),
+        ];
     };
 
-    let mut head = vec![
-        Span::raw("  "),
-        Span::styled(camp.statement.clone(), theme.bold()),
-    ];
-    if camp.lifecycle != "accepted" {
-        head.push(Span::styled("  (draft)", theme.draft()));
-    }
-
-    let mut lines = vec![
-        plotted_divider(app, width),
-        Line::from(""),
-        Line::from(head),
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled(camp.why.clone(), theme.dim()),
-        ]),
-    ];
+    let mut lines = vec![Line::from("")];
+    let title = if camp.lifecycle != "accepted" {
+        format!("{}  (draft)", camp.statement)
+    } else {
+        camp.statement.clone()
+    };
+    push_wrapped(&mut lines, &title, prose_w, "  ", "  ", theme.bold());
+    lines.push(Line::from(""));
+    push_wrapped(&mut lines, &camp.why, prose_w, "  ", "  ", theme.dim());
 
     if !camp.measures.is_empty() {
         lines.push(Line::from(""));
@@ -606,60 +635,56 @@ fn render_campaign_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>>
                 Some(c) => format!("{c} → {}", m.target),
                 None => format!("→ {}", m.target),
             };
-            let status = match m.met {
-                Some(true) => "✓ Met",
-                Some(false) => "In progress",
-                None => "Tracked",
+            let (status, s_style) = match m.met {
+                Some(true) => ("✓ Met", theme.ok()),
+                Some(false) => ("In progress", theme.dim()),
+                None => ("Tracked", theme.dim()),
             };
             lines.push(Line::from(vec![
-                Span::raw("    "),
+                Span::raw("  "),
                 Span::styled(format!("{}  ", m.rule), theme.code()),
                 Span::styled(format!("{progress}  "), theme.bold()),
-                Span::styled(status, theme.dim()),
+                Span::styled(status, s_style),
             ]));
         }
     }
 
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::raw("  "),
-        Span::styled("Serving This Campaign", theme.bold()),
-    ]));
-
     let targets = app.targets();
-    if targets.is_empty() {
+    let mut rows = Vec::new();
+    for (idx, target) in targets.iter().enumerate() {
+        let selected = idx == app.cursor;
+        match target {
+            PageTarget::Principle { id, .. } => {
+                if let Some(p) = find_principle(&app.page, id) {
+                    rows.push(build_principle_row(
+                        "Serving This Campaign",
+                        selected,
+                        app,
+                        p,
+                    ));
+                }
+            }
+            PageTarget::Rule { id, .. } => {
+                if let Some(r) = find_rule(&app.page, id) {
+                    rows.push(build_rule_row("Serving This Campaign", selected, r, theme));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if rows.is_empty() {
+        lines.push(Line::from(""));
         lines.push(Line::from(vec![
-            Span::raw("    "),
-            Span::styled("Nothing serves this campaign yet.", theme.warn()),
+            Span::raw("  "),
+            Span::styled("Serving This Campaign", theme.bold()),
+        ]));
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("! Nothing serves this campaign yet.", theme.warn()),
         ]));
     } else {
-        for (idx, target) in targets.iter().enumerate() {
-            let selected = idx == app.cursor;
-            match target {
-                PageTarget::Principle { id, .. } => {
-                    if let Some(p) = find_principle(&app.page, id) {
-                        let tally = principle_tally(&app.page, p);
-                        lines.push(aligned_row(
-                            selected,
-                            "●",
-                            theme.ok(),
-                            &title_case(&p.id),
-                            &p.statement,
-                            &tally.summary(),
-                            theme.dim(),
-                            cols,
-                            theme,
-                        ));
-                    }
-                }
-                PageTarget::Rule { id, .. } => {
-                    if let Some(r) = find_rule(&app.page, id) {
-                        lines.push(render_rule_list_row(selected, r, cols, theme));
-                    }
-                }
-                _ => {}
-            }
-        }
+        render_table_rows(&mut lines, &rows, width, theme);
     }
 
     lines
@@ -667,12 +692,12 @@ fn render_campaign_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>>
 
 fn render_category_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let cols = ColumnLayout::for_width(width);
+    let prose_w = width.saturating_sub(4).max(20);
     let Some(chap): Option<Chapter> = chapters(&app.page).into_iter().find(|c| c.id == id) else {
-        return vec![Line::from(Span::styled(
-            "  Category not found.",
-            theme.dim(),
-        ))];
+        return vec![
+            Line::from(""),
+            Line::from(Span::styled("  Category not found.", theme.dim())),
+        ];
     };
 
     let mut head = vec![
@@ -683,16 +708,10 @@ fn render_category_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>>
         head.push(Span::styled(format!(" · {owner}"), theme.dim()));
     }
 
-    let mut lines = vec![
-        plotted_divider(app, width),
-        Line::from(""),
-        Line::from(head),
-    ];
+    let mut lines = vec![Line::from(""), Line::from(head)];
     if let Some(stmt) = &chap.statement {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(stmt.clone(), theme.dim()),
-        ]));
+        lines.push(Line::from(""));
+        push_wrapped(&mut lines, stmt, prose_w, "  ", "  ", theme.dim());
     }
 
     let heading = if !chap.principle_ids.is_empty() {
@@ -700,57 +719,42 @@ fn render_category_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>>
     } else {
         "Rules"
     };
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::raw("  "),
-        Span::styled(heading, theme.bold()),
-    ]));
 
     let targets = app.targets();
-    if targets.is_empty() {
-        lines.push(Line::from(vec![
-            Span::raw("    "),
-            Span::styled(
-                "No entries in this category yet. Press N to draft one.",
-                theme.dim(),
-            ),
-        ]));
-        return lines;
-    }
-
+    let mut rows = Vec::new();
     for (idx, target) in targets.iter().enumerate() {
         let selected = idx == app.cursor;
         match target {
             PageTarget::Principle { id, .. } => {
                 if let Some(p) = find_principle(&app.page, id) {
-                    let tally = principle_tally(&app.page, p);
-                    let (glyph, g_style, meta_style) = if tally.failing > 0 {
-                        ("✗", theme.fail(), theme.fail())
-                    } else if p.served_by.is_empty() {
-                        ("*", theme.warn(), theme.warn())
-                    } else {
-                        ("●", theme.ok(), theme.dim())
-                    };
-                    lines.push(aligned_row(
-                        selected,
-                        glyph,
-                        g_style,
-                        &title_case(&p.id),
-                        &p.statement,
-                        &tally.summary(),
-                        meta_style,
-                        cols,
-                        theme,
-                    ));
+                    rows.push(build_principle_row(heading, selected, app, p));
                 }
             }
             PageTarget::Rule { id, .. } => {
                 if let Some(r) = find_rule(&app.page, id) {
-                    lines.push(render_rule_list_row(selected, r, cols, theme));
+                    rows.push(build_rule_row(heading, selected, r, theme));
                 }
             }
             _ => {}
         }
+    }
+
+    if rows.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(heading, theme.bold()),
+        ]));
+        push_wrapped(
+            &mut lines,
+            "No entries in this category yet. Press N to draft one.",
+            prose_w,
+            "  ",
+            "  ",
+            theme.dim(),
+        );
+    } else {
+        render_table_rows(&mut lines, &rows, width, theme);
     }
 
     lines
@@ -758,83 +762,86 @@ fn render_category_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>>
 
 fn render_principle_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let cols = ColumnLayout::for_width(width);
+    let prose_w = width.saturating_sub(4).max(20);
     let Some(p) = find_principle(&app.page, id) else {
-        return vec![Line::from(Span::styled(
-            "  Principle not found.",
-            theme.dim(),
-        ))];
+        return vec![
+            Line::from(""),
+            Line::from(Span::styled("  Principle not found.", theme.dim())),
+        ];
     };
 
-    let mut head = vec![
-        Span::raw("  "),
-        Span::styled(p.statement.clone(), theme.bold()),
-    ];
-    if p.lifecycle != "accepted" {
-        head.push(Span::styled("  (draft)", theme.draft()));
+    let mut lines = vec![Line::from("")];
+    let title = if p.lifecycle != "accepted" {
+        format!("{}  (draft)", p.statement)
+    } else {
+        p.statement.clone()
+    };
+    push_wrapped(&mut lines, &title, prose_w, "  ", "  ", theme.bold());
+
+    if let Some(why) = &p.rationale {
+        lines.push(Line::from(""));
+        push_wrapped(&mut lines, why, prose_w, "  ", "  ", theme.dim());
     }
 
-    let mut lines = vec![
-        plotted_divider(app, width),
-        Line::from(""),
-        Line::from(head),
-    ];
-    if let Some(why) = &p.rationale {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(why.clone(), theme.dim()),
-        ]));
-    }
     if !p.yields_to.is_empty() {
         lines.push(Line::from(""));
         for y in &p.yields_to {
-            lines.push(Line::from(vec![
+            let text = format!("Yields to {} — {}", y.principle, y.reason);
+            push_wrapped_styled_prefix(
+                &mut lines,
+                &text,
+                prose_w.saturating_sub(2),
                 Span::styled("  │ ", theme.hairline()),
-                Span::styled("Yields to ", theme.bold()),
-                Span::styled(format!("{} — ", y.principle), theme.fg()),
-                Span::styled(y.reason.clone(), theme.dim()),
-            ]));
+                Span::styled("  │ ", theme.hairline()),
+                theme.dim(),
+            );
         }
     }
 
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::raw("  "),
-        Span::styled("Rules", theme.bold()),
-    ]));
-
     let targets = app.targets();
-    if targets.is_empty() {
+    let mut rows = Vec::new();
+    for (idx, target) in targets.iter().enumerate() {
+        let PageTarget::Rule { id: rid, .. } = target else {
+            continue;
+        };
+        if let Some(r) = find_rule(&app.page, rid) {
+            rows.push(build_rule_row("Rules", idx == app.cursor, r, theme));
+        }
+    }
+
+    if rows.is_empty() {
+        lines.push(Line::from(""));
         lines.push(Line::from(vec![
-            Span::raw("    "),
-            Span::styled(
-                format!("No rule serves this principle yet. {}", p.hint),
-                theme.warn(),
-            ),
+            Span::raw("  "),
+            Span::styled("Rules", theme.bold()),
         ]));
+        push_wrapped(
+            &mut lines,
+            &format!("! No rule serves this principle yet. {}", p.hint),
+            prose_w,
+            "  ",
+            "    ",
+            theme.warn(),
+        );
         if app.editable() {
-            lines.push(Line::from(vec![
-                Span::raw("    "),
-                Span::styled(
-                    "Press N to draft a hard check or a 3-criterion soft rubric.",
-                    theme.dim(),
-                ),
-            ]));
+            lines.push(Line::from(""));
+            push_wrapped(
+                &mut lines,
+                "Press N to draft a hard check or a 3-criterion soft rubric.",
+                prose_w,
+                "  ",
+                "  ",
+                theme.dim(),
+            );
         }
     } else {
-        for (idx, target) in targets.iter().enumerate() {
-            let PageTarget::Rule { id: rid, .. } = target else {
-                continue;
-            };
-            if let Some(r) = find_rule(&app.page, rid) {
-                lines.push(render_rule_list_row(idx == app.cursor, r, cols, theme));
-            }
-        }
+        render_table_rows(&mut lines, &rows, width, theme);
     }
 
     if app.show_details {
         lines.push(Line::from(""));
-        lines.push(plotted_divider(app, width));
+        lines.push(indented_divider(app, width));
+        lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::raw("  "),
             Span::styled("▾ Details (D)", theme.dim()),
@@ -844,10 +851,14 @@ fn render_principle_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>
             Span::styled(format!("ID: {} · Source: {}", p.id, p.source), theme.dim()),
         ]));
         for cmd in p.commands.values() {
-            lines.push(Line::from(vec![
-                Span::raw("    "),
-                Span::styled(cmd.clone(), theme.code()),
-            ]));
+            push_wrapped(
+                &mut lines,
+                cmd,
+                prose_w.saturating_sub(2),
+                "    ",
+                "    ",
+                theme.code(),
+            );
         }
     }
 
@@ -856,44 +867,40 @@ fn render_principle_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>
 
 fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
+    let prose_w = width.saturating_sub(4).max(20);
     let Some(r) = find_rule(&app.page, id) else {
-        return vec![Line::from(Span::styled("  Rule not found.", theme.dim()))];
+        return vec![
+            Line::from(""),
+            Line::from(Span::styled("  Rule not found.", theme.dim())),
+        ];
     };
 
-    let mut head = vec![
-        Span::raw("  "),
-        Span::styled(r.statement.clone(), theme.bold()),
-    ];
-    if r.lifecycle != "accepted" {
-        head.push(Span::styled("  (draft)", theme.draft()));
-    }
+    let mut lines = vec![Line::from("")];
+    let title = if r.lifecycle != "accepted" {
+        format!("{}  (draft)", r.statement)
+    } else {
+        r.statement.clone()
+    };
+    push_wrapped(&mut lines, &title, prose_w, "  ", "  ", theme.bold());
+    lines.push(Line::from(""));
+    push_wrapped(&mut lines, &r.rationale, prose_w, "  ", "  ", theme.dim());
+    lines.push(Line::from(""));
 
-    // Plain-English 3-part summary strip: Enforcement · How it checks · Status
+    // Plain-English 3-part summary strip: Enforcement · Check · Status
     let (enforce_text, enforce_style) = rule_enforce_summary(r, theme);
     let check_text = rule_check_summary(r);
     let (proof_glyph, proof_label, proof_style) = proof_parts(r, theme);
-
-    let mut lines = vec![
-        plotted_divider(app, width),
-        Line::from(""),
-        Line::from(head),
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled(r.rationale.clone(), theme.dim()),
-        ]),
-        Line::from(""),
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled(enforce_text, enforce_style),
-            Span::styled("  ·  ", theme.dim()),
-            Span::styled(check_text, theme.fg()),
-            Span::styled("  ·  ", theme.dim()),
-            Span::styled(format!("{proof_glyph} {proof_label}"), proof_style),
-        ]),
-        Line::from(""),
-        plotted_divider(app, width),
-        Line::from(""),
-    ];
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled(enforce_text, enforce_style),
+        Span::styled("  ·  ", theme.dim()),
+        Span::styled(check_text, theme.fg()),
+        Span::styled("  ·  ", theme.dim()),
+        Span::styled(format!("{proof_glyph} {proof_label}"), proof_style),
+    ]));
+    lines.push(Line::from(""));
+    lines.push(indented_divider(app, width));
+    lines.push(Line::from(""));
 
     if let Some(rubric) = &r.rubric {
         lines.push(Line::from(vec![
@@ -904,30 +911,41 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
         lines.push(Line::from(""));
 
         for (index, criterion) in rubric.criteria.iter().enumerate() {
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(format!("{}. ", index + 1), theme.accent_bold()),
-                Span::styled(criterion.question.clone(), theme.bold()),
-            ]));
+            let num = format!("  {}. ", index + 1);
+            push_wrapped_styled_prefix(
+                &mut lines,
+                &criterion.question,
+                prose_w.saturating_sub(3),
+                Span::styled(num, theme.accent_bold()),
+                Span::raw("     "),
+                theme.bold(),
+            );
             for example in &criterion.examples {
                 let snippet = example.input.lines().next().unwrap_or_default().trim();
                 let (tag, tag_style) = if example.expected == "flag" {
-                    ("✗ Flag", theme.fail())
+                    ("     ✗ Flag  ", theme.fail())
                 } else {
-                    ("✓ Pass", theme.proven())
+                    ("     ✓ Pass  ", theme.proven())
                 };
-                lines.push(Line::from(vec![
-                    Span::raw("     "),
-                    Span::styled(format!("{tag}  "), tag_style),
-                    Span::styled(snippet.to_string(), theme.code()),
-                    Span::styled(format!("  — {}", example.reason), theme.dim()),
-                ]));
+                let body = format!("{snippet}  — {}", example.reason);
+                push_wrapped_styled_prefix(
+                    &mut lines,
+                    &body,
+                    prose_w.saturating_sub(11),
+                    Span::styled(tag, tag_style),
+                    Span::raw("             "),
+                    theme.dim(),
+                );
             }
             if let Some(unsure) = &criterion.unsure {
-                lines.push(Line::from(vec![
-                    Span::raw("     "),
-                    Span::styled(format!("Unsure: {unsure}"), theme.dim()),
-                ]));
+                push_wrapped_styled_prefix(
+                    &mut lines,
+                    unsure,
+                    prose_w.saturating_sub(11),
+                    Span::styled("     Unsure: ", theme.dim()),
+                    Span::raw("             "),
+                    theme.dim(),
+                );
             }
             lines.push(Line::from(""));
         }
@@ -936,10 +954,14 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
             Span::raw("  "),
             Span::styled("How It Checks", theme.bold()),
         ]));
-        lines.push(Line::from(vec![
+        push_wrapped_styled_prefix(
+            &mut lines,
+            &r.check.command,
+            prose_w.saturating_sub(2),
             Span::styled("  │ ", theme.accent()),
-            Span::styled(r.check.command.clone(), theme.code()),
-        ]));
+            Span::styled("  │ ", theme.accent()),
+            theme.code(),
+        );
         lines.push(Line::from(""));
 
         let stage_pairs: Vec<(bool, &str)> = r.stages.iter().map(|s| (s.runs, s.label)).collect();
@@ -991,7 +1013,7 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
                     .or(ex.fixture.as_deref())
                     .or(ex.path.as_deref())
                     .unwrap_or(&ex.reason);
-                let max_snip = width.saturating_sub(24).max(20);
+                let max_snip = prose_w.saturating_sub(20).max(16);
                 lines.push(Line::from(vec![
                     Span::raw("  "),
                     Span::styled(format!("{tag:<7} "), tag_style),
@@ -1003,10 +1025,14 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
                     Span::styled(mark, mark_style),
                 ]));
                 if !ex.holds && !ex.detail.is_empty() {
-                    lines.push(Line::from(vec![
-                        Span::raw("          "),
-                        Span::styled(ex.detail.clone(), theme.fail()),
-                    ]));
+                    push_wrapped(
+                        &mut lines,
+                        &ex.detail,
+                        prose_w.saturating_sub(8),
+                        "          ",
+                        "          ",
+                        theme.fail(),
+                    );
                 }
             }
         }
@@ -1024,11 +1050,14 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
             Span::raw("  "),
             Span::styled("▸ Details (D)   ", theme.dim()),
             Span::styled(
-                format!(
-                    "{scope_summary} · {} · P{} · {}",
-                    r.sweep.class,
-                    r.sweep.priority,
-                    plural(r.history.len(), "commit", "commits")
+                truncate(
+                    &format!(
+                        "{scope_summary} · {} · P{} · {}",
+                        r.sweep.class,
+                        r.sweep.priority,
+                        plural(r.history.len(), "commit", "commits")
+                    ),
+                    prose_w.saturating_sub(16),
                 ),
                 theme.hairline(),
             ),
@@ -1043,10 +1072,14 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
             Span::styled(format!("Applies to: {scope_summary}"), theme.dim()),
         ]));
         if !r.exclude.is_empty() {
-            lines.push(Line::from(vec![
-                Span::raw("    "),
-                Span::styled(format!("Except: {}", r.exclude.join(", ")), theme.dim()),
-            ]));
+            push_wrapped(
+                &mut lines,
+                &format!("Except: {}", r.exclude.join(", ")),
+                prose_w.saturating_sub(2),
+                "    ",
+                "            ",
+                theme.dim(),
+            );
         }
         lines.push(Line::from(vec![
             Span::raw("    "),
@@ -1072,10 +1105,14 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
             ),
         ]));
         for cmd in r.commands.values() {
-            lines.push(Line::from(vec![
-                Span::raw("    "),
-                Span::styled(cmd.clone(), theme.code()),
-            ]));
+            push_wrapped(
+                &mut lines,
+                cmd,
+                prose_w.saturating_sub(2),
+                "    ",
+                "    ",
+                theme.code(),
+            );
         }
     }
 
@@ -1084,8 +1121,8 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> Vec<Line<'static>> {
 
 fn render_changelog_page(app: &App, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
+    let prose_w = width.saturating_sub(4).max(20);
     let mut lines = vec![
-        plotted_divider(app, width),
         Line::from(""),
         Line::from(vec![
             Span::raw("  "),
@@ -1106,7 +1143,10 @@ fn render_changelog_page(app: &App, width: usize) -> Vec<Line<'static>> {
         lines.push(Line::from(vec![
             Span::raw("  "),
             Span::styled(format!("{:<7} ", short_month_day(&entry.at)), theme.dim()),
-            Span::styled(entry.subject.clone(), theme.bold()),
+            Span::styled(
+                truncate(&entry.subject, prose_w.saturating_sub(28).max(20)),
+                theme.bold(),
+            ),
             Span::styled(
                 format!("  ·  {} · {}", entry.author, entry.short),
                 theme.dim(),
@@ -1119,16 +1159,24 @@ fn render_changelog_page(app: &App, width: usize) -> Vec<Line<'static>> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            lines.push(Line::from(vec![
+            push_wrapped_styled_prefix(
+                &mut lines,
+                note,
+                prose_w.saturating_sub(2),
                 Span::styled("  │ ", theme.hairline()),
-                Span::styled(note.to_string(), theme.fg()),
-            ]));
+                Span::styled("  │ ", theme.hairline()),
+                theme.fg(),
+            );
         }
-        lines.push(Line::from(vec![
+        push_wrapped_styled_prefix(
+            &mut lines,
+            &entry.summary,
+            prose_w.saturating_sub(2),
             Span::styled("  │ ", theme.hairline()),
-            Span::styled(entry.summary.clone(), theme.dim()),
-        ]));
-        append_diff_lines(&mut lines, &entry.changes, theme);
+            Span::styled("  │ ", theme.hairline()),
+            theme.dim(),
+        );
+        append_diff_lines(&mut lines, &entry.changes, prose_w, theme);
     }
 
     lines
@@ -1136,8 +1184,8 @@ fn render_changelog_page(app: &App, width: usize) -> Vec<Line<'static>> {
 
 fn render_retired_page(app: &App, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
+    let prose_w = width.saturating_sub(4).max(20);
     let mut lines = vec![
-        plotted_divider(app, width),
         Line::from(""),
         Line::from(vec![Span::raw("  "), Span::styled("Retired", theme.bold())]),
         Line::from(""),
@@ -1162,10 +1210,14 @@ fn render_retired_page(app: &App, width: usize) -> Vec<Line<'static>> {
             Span::styled(entry.id.clone(), theme.struck()),
             Span::styled(when, theme.dim()),
         ]));
-        lines.push(Line::from(vec![
-            Span::raw("    "),
-            Span::styled(entry.reason.clone(), theme.dim()),
-        ]));
+        push_wrapped(
+            &mut lines,
+            &entry.reason,
+            prose_w.saturating_sub(2),
+            "    ",
+            "    ",
+            theme.dim(),
+        );
         lines.push(Line::from(""));
     }
 
@@ -1175,7 +1227,10 @@ fn render_retired_page(app: &App, width: usize) -> Vec<Line<'static>> {
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let width = area.width as usize;
-    let top_rule = Line::from(Span::styled("─".repeat(width), theme.hairline()));
+    let top_rule = Line::from(vec![
+        Span::raw("  "),
+        Span::styled("─".repeat(width.saturating_sub(4)), theme.hairline()),
+    ]);
 
     let mut hints: Vec<(&str, &str)> = if app.in_setup() {
         vec![
@@ -1246,21 +1301,20 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         h
     };
 
-    // Trim trailing secondary hints gracefully if terminal is narrow
+    let avail = width.saturating_sub(4);
     while hints.len() > 4 {
-        let total: usize = 1
-            + hints
-                .iter()
-                .map(|(k, v)| k.chars().count() + 1 + v.chars().count())
-                .sum::<usize>()
+        let total: usize = hints
+            .iter()
+            .map(|(k, v)| k.chars().count() + 1 + v.chars().count())
+            .sum::<usize>()
             + hints.len().saturating_sub(1) * 3;
-        if total <= width {
+        if total <= avail {
             break;
         }
         hints.pop();
     }
 
-    let mut spans = vec![Span::raw(" ")];
+    let mut spans = vec![Span::raw("  ")];
     for (idx, (k, v)) in hints.into_iter().enumerate() {
         if idx > 0 {
             spans.push(Span::raw("   "));
@@ -1272,85 +1326,38 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(vec![top_rule, Line::from(spans)]), area);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn aligned_row(
+fn build_principle_row(
+    section: &'static str,
     selected: bool,
-    glyph: &str,
-    glyph_style: Style,
-    title: &str,
-    sub: &str,
-    meta: &str,
-    meta_style: Style,
-    cols: ColumnLayout,
-    theme: &Theme,
-) -> Line<'static> {
-    let cursor = if selected {
-        Span::styled("› ", theme.selected_cursor())
+    app: &App,
+    p: &crate::projection::page::PrincipleView,
+) -> TableRow {
+    let theme = &app.theme;
+    let tally = principle_tally(&app.page, p);
+    let (glyph, glyph_style, meta_style) = if tally.failing > 0 {
+        ("✗", theme.fail(), theme.fail())
+    } else if p.served_by.is_empty() {
+        ("!", theme.warn(), theme.warn())
+    } else if tally.mechanical_total > 0 && tally.mechanical_proven == tally.mechanical_total {
+        ("●", theme.ok(), theme.ok())
     } else {
-        Span::raw("  ")
+        ("●", theme.ok(), theme.dim())
     };
-    let title_style = if selected {
-        theme.selected()
-    } else {
-        theme.fg()
-    };
-    let title_cell = pad_right(&truncate(title, cols.title_w), cols.title_w);
-    let sub_cell = pad_right(&truncate(sub, cols.sub_w), cols.sub_w);
-    let meta_cell = pad_left(&truncate(meta, cols.meta_w), cols.meta_w);
-
-    Line::from(vec![
-        cursor,
-        Span::styled(format!("{glyph} "), glyph_style),
-        Span::styled(title_cell, title_style),
-        Span::raw("  "),
-        Span::styled(sub_cell, theme.dim()),
-        Span::raw("  "),
-        Span::styled(meta_cell, meta_style),
-    ])
+    TableRow {
+        section,
+        selected,
+        glyph,
+        glyph_style,
+        title: title_case(&p.id),
+        title_struck: false,
+        sub: p.statement.clone(),
+        meta: tally.summary(),
+        meta_style,
+    }
 }
 
-fn aligned_row_struck(
-    selected: bool,
-    title: &str,
-    sub: &str,
-    meta: &str,
-    cols: ColumnLayout,
-    theme: &Theme,
-) -> Line<'static> {
-    let cursor = if selected {
-        Span::styled("› ", theme.selected_cursor())
-    } else {
-        Span::raw("  ")
-    };
-    let title_cell = pad_right(&truncate(title, cols.title_w), cols.title_w);
-    let sub_cell = pad_right(&truncate(sub, cols.sub_w), cols.sub_w);
-    let meta_cell = pad_left(&truncate(meta, cols.meta_w), cols.meta_w);
-
-    Line::from(vec![
-        cursor,
-        Span::styled("· ", theme.dim()),
-        Span::styled(
-            title_cell,
-            if selected {
-                theme.selected()
-            } else {
-                theme.struck()
-            },
-        ),
-        Span::raw("  "),
-        Span::styled(sub_cell, theme.dim()),
-        Span::raw("  "),
-        Span::styled(meta_cell, theme.dim()),
-    ])
-}
-
-fn render_rule_list_row(
-    selected: bool,
-    r: &RuleView,
-    cols: ColumnLayout,
-    theme: &Theme,
-) -> Line<'static> {
-    let (glyph, g_style) = if r.validation == "soft" {
+fn build_rule_row(section: &'static str, selected: bool, r: &RuleView, theme: &Theme) -> TableRow {
+    let (glyph, glyph_style) = if r.validation == "soft" {
         ("◆", theme.accent_bold())
     } else if r.proof.as_ref().map(|p| p.state) == Some(ProofState::Failing) {
         ("✗", theme.fail())
@@ -1359,20 +1366,65 @@ fn render_rule_list_row(
     };
     let (enforce, _) = rule_enforce_summary(r, theme);
     let check = rule_check_summary(r);
-    let sub = format!("{enforce} · {check}");
-    let (_, status, status_style) = proof_parts(r, theme);
-
-    aligned_row(
+    let (p_glyph, p_label, p_style) = proof_parts(r, theme);
+    TableRow {
+        section,
         selected,
         glyph,
-        g_style,
-        &r.statement,
-        &sub,
-        status,
-        status_style,
-        cols,
-        theme,
-    )
+        glyph_style,
+        title: r.statement.clone(),
+        title_struck: false,
+        sub: format!("{enforce} · {check}"),
+        meta: format!("{p_glyph} {p_label}"),
+        meta_style: p_style,
+    }
+}
+
+fn render_table_rows(
+    lines: &mut Vec<Line<'static>>,
+    rows: &[TableRow],
+    width: usize,
+    theme: &Theme,
+) {
+    let cols = ColumnLayout::fit(rows, width);
+    let mut current_sec: Option<&'static str> = None;
+
+    for row in rows {
+        if current_sec != Some(row.section) {
+            lines.push(Line::from(""));
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(row.section, theme.bold()),
+            ]));
+            current_sec = Some(row.section);
+        }
+
+        let cursor = if row.selected {
+            Span::styled("› ", theme.selected_cursor())
+        } else {
+            Span::raw("  ")
+        };
+        let title_style = if row.selected {
+            theme.selected()
+        } else if row.title_struck {
+            theme.struck()
+        } else {
+            theme.fg()
+        };
+        let title_cell = pad_right(&truncate(&row.title, cols.title_w), cols.title_w);
+        let sub_cell = pad_right(&truncate(&row.sub, cols.sub_w), cols.sub_w);
+        let meta_cell = pad_left(&truncate(&row.meta, cols.meta_w), cols.meta_w);
+
+        lines.push(Line::from(vec![
+            cursor,
+            Span::styled(format!("{} ", row.glyph), row.glyph_style),
+            Span::styled(title_cell, title_style),
+            Span::raw("  "),
+            Span::styled(sub_cell, theme.dim()),
+            Span::raw("  "),
+            Span::styled(meta_cell, row.meta_style),
+        ]));
+    }
 }
 
 fn rule_enforce_summary(r: &RuleView, theme: &Theme) -> (String, Style) {
@@ -1457,13 +1509,14 @@ fn category_summary(chap: &Chapter) -> String {
 fn health_title(item: &crate::projection::page::HealthItem) -> String {
     if let Some(rec) = item.records.first() {
         match item.kind {
-            "coverage" | "principles" => format!("Unserved: {}", title_case(rec)),
+            "principles" => format!("Unserved: {}", title_case(rec)),
             _ => title_case(rec),
         }
     } else {
         match item.kind {
             "gates" => "Git hooks not wired".into(),
             "ci" => "CI workflow missing".into(),
+            "coverage" => "Uncovered source files".into(),
             "rulebook" => "Rulebook issue".into(),
             _ => title_case(item.kind),
         }
@@ -1472,19 +1525,51 @@ fn health_title(item: &crate::projection::page::HealthItem) -> String {
 
 fn health_tag(item: &crate::projection::page::HealthItem) -> &'static str {
     match item.kind {
-        "coverage" | "principles" => "unserved",
+        "principles" => "unserved",
+        "coverage" => "uncovered",
         "gates" => "hooks",
         "ci" => "ci",
         _ => "to fix",
     }
 }
 
-fn plotted_divider(app: &App, width: usize) -> Line<'static> {
-    let plotted = app.anim.plotted_rule_width(width);
-    Line::from(Span::styled("─".repeat(plotted), app.theme.hairline()))
+fn indented_divider(app: &App, width: usize) -> Line<'static> {
+    let plotted = app.anim.plotted_rule_width(width.saturating_sub(4));
+    Line::from(vec![
+        Span::raw("  "),
+        Span::styled("─".repeat(plotted), app.theme.hairline()),
+    ])
 }
 
-fn append_diff_lines(lines: &mut Vec<Line<'static>>, changes: &[EntryChange], theme: &Theme) {
+/// Option A: Prominent capitalized editorial banner (`whetstone` -> `W H E T S T O N E`).
+fn editorial_project_title(project: &str, max_width: usize) -> String {
+    let upper = project.trim().to_ascii_uppercase();
+    let spaced: String = upper
+        .chars()
+        .enumerate()
+        .flat_map(|(idx, ch)| {
+            let mut buf = Vec::with_capacity(2);
+            if idx > 0 {
+                buf.push(' ');
+            }
+            buf.push(ch);
+            buf
+        })
+        .collect();
+    if spaced.chars().count() <= max_width {
+        spaced
+    } else {
+        truncate(&upper, max_width)
+    }
+}
+
+fn append_diff_lines(
+    lines: &mut Vec<Line<'static>>,
+    changes: &[EntryChange],
+    prose_w: usize,
+    theme: &Theme,
+) {
+    let inner = prose_w.saturating_sub(10).max(16);
     for change in changes {
         lines.push(Line::from(vec![
             Span::styled("  │ ", theme.hairline()),
@@ -1493,23 +1578,35 @@ fn append_diff_lines(lines: &mut Vec<Line<'static>>, changes: &[EntryChange], th
         ]));
         for field in &change.fields {
             if let Some(before) = &field.before {
-                lines.push(Line::from(vec![
+                push_wrapped_styled_prefix(
+                    lines,
+                    before,
+                    inner,
                     Span::styled(format!("  │   - {}: ", field.field), theme.dim()),
-                    Span::styled(before.clone(), theme.struck()),
-                ]));
+                    Span::styled("  │       ", theme.dim()),
+                    theme.struck(),
+                );
             }
             if let Some(after) = &field.after {
-                lines.push(Line::from(vec![
+                push_wrapped_styled_prefix(
+                    lines,
+                    after,
+                    inner,
                     Span::styled(format!("  │   + {}: ", field.field), theme.fg()),
-                    Span::styled(after.clone(), theme.fg()),
-                ]));
+                    Span::styled("  │       ", theme.fg()),
+                    theme.fg(),
+                );
             }
         }
         if let Some(reason) = &change.reason {
-            lines.push(Line::from(Span::styled(
-                format!("  │     Reason: {reason}"),
+            push_wrapped_styled_prefix(
+                lines,
+                reason,
+                inner,
+                Span::styled("  │     Reason: ", theme.dim()),
+                Span::styled("  │             ", theme.dim()),
                 theme.dim(),
-            )));
+            );
         }
     }
     lines.push(Line::from(""));
@@ -1520,15 +1617,23 @@ fn draw_setup(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let theme = &app.theme;
+    let prose_w = area.width.saturating_sub(4).max(20) as usize;
     let mut lines = vec![
         Line::from(""),
-        Line::from(Span::styled("Setup — Start Your Rulebook", theme.bold())),
-        Line::from(Span::styled(
-            "Draft your purpose, adopt starter checks, wire Git hooks & CI, then commit once.",
-            theme.dim(),
-        )),
-        Line::from(""),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled("Setup — Start Your Rulebook", theme.bold()),
+        ]),
     ];
+    push_wrapped(
+        &mut lines,
+        "Draft your purpose, adopt starter checks, wire Git hooks & CI, then commit once.",
+        prose_w,
+        "  ",
+        "  ",
+        theme.dim(),
+    );
+    lines.push(Line::from(""));
 
     let row = |idx: usize, selected: usize, done: &str, title: String, sub: String| {
         let cursor = if idx == selected {
@@ -1569,10 +1674,10 @@ fn draw_setup(frame: &mut Frame, area: Rect, app: &App) {
         purpose,
     ));
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "2. Detected Starter Rules",
-        theme.dim(),
-    )));
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled("2. Detected Starter Rules", theme.dim()),
+    ]));
     for (i, starter) in setup.starters.iter().enumerate() {
         let mark = if starter.accepted { "◦" } else { "○" };
         lines.push(row(
@@ -1612,51 +1717,130 @@ fn draw_setup(frame: &mut Frame, area: Rect, app: &App) {
         },
     ));
 
-    let padded = Rect {
-        x: area.x.saturating_add(2),
-        y: area.y,
-        width: area.width.saturating_sub(4),
-        height: area.height,
-    };
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_search_bar(frame: &mut Frame, header_area: Rect, app: &App) {
+fn draw_search_bar(frame: &mut Frame, header_area: Rect, app: &App, full_header: bool) {
+    let y = if full_header {
+        header_area.y.saturating_add(3)
+    } else {
+        header_area.y
+    };
     let bar = Rect {
         x: header_area.x,
-        y: header_area.y.saturating_add(3),
+        y,
         width: header_area.width,
         height: 1,
     };
     frame.render_widget(Clear, bar);
     let line = Line::from(vec![
-        Span::styled(" / ", app.theme.accent_bold()),
+        Span::styled("  / ", app.theme.accent_bold()),
         Span::styled(app.search.clone(), app.theme.bold()),
         Span::styled("▌  (Enter Apply · Esc Clear)", app.theme.dim()),
     ]);
     frame.render_widget(Paragraph::new(line), bar);
 }
 
-fn draw_pending_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
-    let rect = centered_rect(area, 82, 80);
+/// Shared modal shell: clean border, inner padding, auto-sized height, and a
+/// pinned bottom footer row separated by a hairline.
+#[allow(clippy::too_many_arguments)]
+fn draw_modal_frame(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    title_style: Style,
+    lines: Vec<Line<'static>>,
+    footer_hints: &[(&str, &str)],
+    scroll: u16,
+    max_width: u16,
+    theme: &Theme,
+) {
+    let modal_w = area
+        .width
+        .saturating_sub(4)
+        .min(max_width)
+        .max(36)
+        .min(area.width);
+    // borders(2) + top_pad(1) + content + divider(1) + footer(1)
+    let desired_h = (lines.len() as u16).saturating_add(6);
+    let max_h = area.height.saturating_sub(4).max(8).min(area.height);
+    let modal_h = desired_h.clamp(8, max_h);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(modal_w)) / 2,
+        y: area.y + (area.height.saturating_sub(modal_h)) / 2,
+        width: modal_w,
+        height: modal_h,
+    };
+
     frame.render_widget(Clear, rect);
-    let theme = &app.theme;
     let block = Block::default()
-        .title(Span::styled(" Pending Drafts ", theme.draft_bold()))
+        .title(Span::styled(format!(" {title} "), title_style))
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
         .border_style(theme.hairline());
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1), // Top breathing row inside modal
+            Constraint::Min(1),    // Scrollable modal content
+            Constraint::Length(1), // Divider above pinned footer
+            Constraint::Length(1), // Pinned modal footer commands
+        ])
+        .split(inner);
+
+    let body_rect = Rect {
+        x: sections[1].x.saturating_add(2),
+        y: sections[1].y,
+        width: sections[1].width.saturating_sub(4),
+        height: sections[1].height,
+    };
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), body_rect);
+
+    let div_w = sections[2].width.saturating_sub(2) as usize;
+    let div_line = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("─".repeat(div_w), theme.hairline()),
+    ]);
+    frame.render_widget(Paragraph::new(div_line), sections[2]);
+
+    let mut foot_spans = vec![Span::raw("  ")];
+    for (idx, (k, v)) in footer_hints.iter().enumerate() {
+        if idx > 0 {
+            foot_spans.push(Span::raw("   "));
+        }
+        foot_spans.push(Span::styled((*k).to_string(), theme.key()));
+        foot_spans.push(Span::styled(format!(" {v}"), theme.dim()));
+    }
+    frame.render_widget(Paragraph::new(Line::from(foot_spans)), sections[3]);
+}
+
+fn modal_inner_width(area: Rect, max_width: u16) -> usize {
+    let modal_w = area
+        .width
+        .saturating_sub(4)
+        .min(max_width)
+        .max(36)
+        .min(area.width);
+    // border(2) + horizontal padding(4)
+    modal_w.saturating_sub(6) as usize
+}
+
+fn draw_pending_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
     let Some(pending) = &app.page.pending else {
         return;
     };
-    let mut lines = vec![
-        Line::from(Span::styled(pending.summary.clone(), theme.bold())),
-        Line::from(""),
-    ];
-    append_diff_lines(&mut lines, &pending.changes, theme);
+    let theme = &app.theme;
+    let max_w = 88;
+    let inner_w = modal_inner_width(area, max_w);
+
+    let mut lines = Vec::new();
+    push_wrapped(&mut lines, &pending.summary, inner_w, "", "", theme.bold());
+    lines.push(Line::from(""));
+    append_diff_lines(&mut lines, &pending.changes, inner_w, theme);
+
     if !pending.links.added.is_empty()
         || !pending.links.removed.is_empty()
         || !pending.links.reaimed.is_empty()
@@ -1696,103 +1880,157 @@ fn draw_pending_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
         }
         lines.push(Line::from(""));
     }
+
     lines.push(Line::from(Span::styled("Commit Message", theme.bold())));
-    lines.push(Line::from(Span::styled(
-        format!("  {}", pending.message.subject),
+    push_wrapped(
+        &mut lines,
+        &pending.message.subject,
+        inner_w.saturating_sub(2),
+        "  ",
+        "  ",
         theme.code(),
-    )));
+    );
     for body_line in pending.message.body.lines() {
-        lines.push(Line::from(Span::styled(
-            format!("  {body_line}"),
+        push_wrapped(
+            &mut lines,
+            body_line,
+            inner_w.saturating_sub(2),
+            "  ",
+            "  ",
             theme.dim(),
-        )));
+        );
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        if app.editable() {
-            "A Accept (Commit) · W Withdraw · ↑↓ Scroll · Esc Close"
-        } else {
-            "Read-only · ↑↓ Scroll · Esc Close"
-        },
-        theme.dim(),
-    )));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        inner,
+
+    let footer: Vec<(&str, &str)> = if app.editable() {
+        vec![
+            ("A", "Accept"),
+            ("W", "Withdraw"),
+            ("↑↓", "Scroll"),
+            ("Esc", "Close"),
+        ]
+    } else {
+        vec![("↑↓", "Scroll"), ("Esc", "Close")]
+    };
+    draw_modal_frame(
+        frame,
+        area,
+        "Pending Drafts",
+        theme.draft_bold(),
+        lines,
+        &footer,
+        scroll,
+        max_w,
+        theme,
     );
 }
 
 fn draw_health_overlay(frame: &mut Frame, area: Rect, app: &App, selected: usize) {
-    let rect = centered_rect(area, 82, 70);
-    frame.render_widget(Clear, rect);
     let theme = &app.theme;
-    let block = Block::default()
-        .title(Span::styled(" Issues To Fix ", theme.warn()))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(theme.hairline());
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-
+    let max_w = 88;
+    let inner_w = modal_inner_width(area, max_w);
     let mut lines = Vec::new();
+
     if app.page.health.items.is_empty() {
-        lines.push(Line::from(Span::styled(
-            app.page
-                .health
-                .healthy
-                .clone()
-                .unwrap_or_else(|| "Nothing to fix.".into()),
-            theme.fg(),
-        )));
+        let msg = app
+            .page
+            .health
+            .healthy
+            .as_deref()
+            .unwrap_or("All checks and coverage look clean.");
+        push_wrapped(&mut lines, msg, inner_w, "", "", theme.ok());
     } else {
         for (index, item) in app.page.health.items.iter().enumerate() {
-            let cursor = if index == selected {
-                Span::styled("› ", theme.selected_cursor())
-            } else {
-                Span::raw("  ")
-            };
-            lines.push(Line::from(vec![
-                cursor,
-                Span::styled("* ", theme.warn()),
-                Span::styled(
-                    item.text.clone(),
-                    if index == selected {
-                        theme.selected()
-                    } else {
-                        theme.fg()
-                    },
-                ),
-            ]));
-            if let Some(fix) = &item.fix {
-                lines.push(Line::from(Span::styled(format!("    {fix}"), theme.code())));
+            let is_sel = index == selected;
+            let cursor = if is_sel { "› " } else { "  " };
+            let text_style = if is_sel { theme.selected() } else { theme.fg() };
+            let wrapped_text = wrap_words(&item.text, inner_w.saturating_sub(4).max(16));
+            for (li, seg) in wrapped_text.into_iter().enumerate() {
+                if li == 0 {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            cursor,
+                            if is_sel {
+                                theme.selected_cursor()
+                            } else {
+                                theme.dim()
+                            },
+                        ),
+                        Span::styled("! ", theme.warn()),
+                        Span::styled(seg, text_style),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::raw("    "),
+                        Span::styled(seg, text_style),
+                    ]));
+                }
             }
-            lines.push(Line::from(""));
+
+            // Show up to 3 detail lines (e.g. uncovered directories) cleanly indented.
+            for detail in item.detail.iter().take(3) {
+                push_wrapped(
+                    &mut lines,
+                    &format!("· {detail}"),
+                    inner_w.saturating_sub(4).max(16),
+                    "    ",
+                    "      ",
+                    theme.dim(),
+                );
+            }
+
+            if let Some(fix) = &item.fix {
+                push_wrapped_styled_prefix(
+                    &mut lines,
+                    fix,
+                    inner_w.saturating_sub(9).max(16),
+                    Span::styled("    Fix: ", theme.dim()),
+                    Span::raw("         "),
+                    theme.code(),
+                );
+            }
+
+            if index + 1 < app.page.health.items.len() {
+                lines.push(Line::from(""));
+            }
         }
     }
-    lines.push(Line::from(Span::styled(
-        "↑↓ Select · Enter Open Record · Esc Close",
-        theme.dim(),
-    )));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+
+    let mut footer: Vec<(&str, &str)> = Vec::new();
+    if app.page.health.items.len() > 1 {
+        footer.push(("↑↓", "Select"));
+    }
+    if let Some(item) = app.page.health.items.get(selected) {
+        if !item.records.is_empty() {
+            footer.push(("Enter", "Open Record"));
+        } else if app.editable() && matches!(item.kind, "gates" | "ci") {
+            footer.push(("Enter", "Wire Hooks & CI"));
+        }
+    }
+    footer.push(("Esc", "Close"));
+
+    draw_modal_frame(
+        frame,
+        area,
+        "Issues To Fix",
+        theme.warn(),
+        lines,
+        &footer,
+        0,
+        max_w,
+        theme,
+    );
 }
 
 fn draw_picker_overlay(frame: &mut Frame, area: Rect, app: &App, picker: &PickerState) {
-    let rect = centered_rect(area, 76, 55);
-    frame.render_widget(Clear, rect);
     let theme = &app.theme;
-    let block = Block::default()
-        .title(Span::styled(format!(" {} ", picker.title), theme.bold()))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(theme.hairline());
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-
+    let max_w = 80;
+    let inner_w = modal_inner_width(area, max_w);
     let mut lines = Vec::new();
+
     for (index, option) in picker.options.iter().enumerate() {
         let selected = index == picker.selected;
+        let label_part = format!("{:<14} ", option.label);
+        let hint_w = inner_w.saturating_sub(17).max(12);
         lines.push(Line::from(vec![
             if selected {
                 Span::styled("› ", theme.selected_cursor())
@@ -1800,62 +2038,61 @@ fn draw_picker_overlay(frame: &mut Frame, area: Rect, app: &App, picker: &Picker
                 Span::raw("  ")
             },
             Span::styled(
-                option.label.clone(),
+                label_part,
                 if selected {
                     theme.selected()
                 } else {
                     theme.fg()
                 },
             ),
-            Span::styled(format!("  {}", option.hint), theme.dim()),
+            Span::styled(truncate(&option.hint, hint_w), theme.dim()),
         ]));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "↑↓ Choose · Enter Confirm · Esc Cancel",
-        theme.dim(),
-    )));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+
+    let footer = [("↑↓", "Choose"), ("Enter", "Confirm"), ("Esc", "Cancel")];
+    draw_modal_frame(
+        frame,
+        area,
+        &picker.title,
+        theme.bold(),
+        lines,
+        &footer,
+        0,
+        max_w,
+        theme,
+    );
 }
 
 fn draw_prompt_overlay(frame: &mut Frame, area: Rect, app: &App, prompt: &PromptState) {
-    let rect = centered_rect(area, 72, 26);
-    frame.render_widget(Clear, rect);
     let theme = &app.theme;
-    let block = Block::default()
-        .title(Span::styled(format!(" {} ", prompt.title), theme.bold()))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(theme.hairline());
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
+    let max_w = 76;
+    let inner_w = modal_inner_width(area, max_w);
+    let mut lines = Vec::new();
+    push_wrapped(&mut lines, &prompt.hint, inner_w, "", "", theme.dim());
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled("› ", theme.accent_bold()),
+        Span::styled(prompt.input.clone(), theme.bold()),
+        Span::styled("▌", theme.accent()),
+    ]));
 
-    let lines = vec![
-        Line::from(Span::styled(prompt.hint.clone(), theme.dim())),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("› ", theme.accent_bold()),
-            Span::styled(prompt.input.clone(), theme.bold()),
-            Span::styled("▌", theme.accent()),
-        ]),
-        Line::from(""),
-        Line::from(Span::styled("Enter Submit · Esc Cancel", theme.dim())),
-    ];
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    let footer = [("Enter", "Submit"), ("Esc", "Cancel")];
+    draw_modal_frame(
+        frame,
+        area,
+        &prompt.title,
+        theme.bold(),
+        lines,
+        &footer,
+        0,
+        max_w,
+        theme,
+    );
 }
 
 fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
-    let rect = centered_rect(area, 76, 74);
-    frame.render_widget(Clear, rect);
     let theme = &app.theme;
-    let block = Block::default()
-        .title(Span::styled(" Keymap ", theme.bold()))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(theme.hairline());
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-
+    let max_w = 80;
     let rows = [
         ("↑↓ / J K", "Move selection or scroll"),
         ("Enter / → / 1–9", "Open selected item"),
@@ -1866,7 +2103,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
         ("D", "Toggle Details (paths, sweep, CLI commands)"),
         (
             "/  ·  P  ·  !",
-            "Filter list · Pending drafts · Issues overlay",
+            "Filter list · Pending drafts · Issues modal",
         ),
         ("F", "Run wh check --fixtures live"),
         (
@@ -1882,40 +2119,28 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
             "Reload from disk · Back/Dismiss · Quit",
         ),
     ];
-    let mut lines = rows
+    let lines = rows
         .iter()
         .map(|(keys, desc)| {
             Line::from(vec![
-                Span::styled(format!("  {keys:<18}"), theme.key()),
+                Span::styled(format!("{keys:<18}"), theme.key()),
                 Span::styled((*desc).to_string(), theme.fg()),
             ])
         })
-        .collect::<Vec<_>>();
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Press Esc or ? to close.",
-        theme.dim(),
-    )));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-}
+        .collect();
 
-fn centered_rect(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1])[1]
+    let footer = [("Esc", "Close"), ("?", "Close")];
+    draw_modal_frame(
+        frame,
+        area,
+        "Keymap",
+        theme.bold(),
+        lines,
+        &footer,
+        0,
+        max_w,
+        theme,
+    );
 }
 
 fn proof_parts(rule: &RuleView, theme: &Theme) -> (&'static str, &'static str, Style) {
@@ -1959,8 +2184,10 @@ fn short_month_day(iso: &str) -> String {
     format!("{month_name} {clean_day}")
 }
 
+/// Canonicalize `.` or relative paths and shorten `$HOME` to `~`.
 fn short_path(path: &std::path::Path) -> String {
-    let full = path.display().to_string();
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let full = resolved.display().to_string();
     if let Ok(home) = std::env::var("HOME") {
         if !home.is_empty() {
             if let Some(rest) = full.strip_prefix(&home) {
@@ -1969,6 +2196,101 @@ fn short_path(path: &std::path::Path) -> String {
         }
     }
     full
+}
+
+/// Word-wrap `text` to `max_width` character columns without dropping whitespace
+/// or breaking left-gutter indentation.
+fn wrap_words(text: &str, max_width: usize) -> Vec<String> {
+    let width = max_width.max(8);
+    let mut out = Vec::new();
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        let mut cur_len = 0usize;
+        for word in trimmed.split_whitespace() {
+            let w_len = word.chars().count();
+            if cur_len == 0 {
+                if w_len <= width {
+                    current.push_str(word);
+                    cur_len = w_len;
+                } else {
+                    for chunk in chunk_chars(word, width) {
+                        out.push(chunk);
+                    }
+                }
+            } else if cur_len + 1 + w_len <= width {
+                current.push(' ');
+                current.push_str(word);
+                cur_len += 1 + w_len;
+            } else {
+                out.push(current);
+                if w_len <= width {
+                    current = word.to_string();
+                    cur_len = w_len;
+                } else {
+                    for chunk in chunk_chars(word, width) {
+                        out.push(chunk);
+                    }
+                    current = String::new();
+                    cur_len = 0;
+                }
+            }
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+fn chunk_chars(word: &str, width: usize) -> Vec<String> {
+    let chars: Vec<char> = word.chars().collect();
+    chars
+        .chunks(width.max(1))
+        .map(|chunk| chunk.iter().collect())
+        .collect()
+}
+
+fn push_wrapped(
+    lines: &mut Vec<Line<'static>>,
+    text: &str,
+    max_width: usize,
+    first_prefix: &str,
+    hang_prefix: &str,
+    style: Style,
+) {
+    for (idx, seg) in wrap_words(text, max_width).into_iter().enumerate() {
+        let prefix = if idx == 0 { first_prefix } else { hang_prefix };
+        lines.push(Line::from(vec![
+            Span::raw(prefix.to_string()),
+            Span::styled(seg, style),
+        ]));
+    }
+}
+
+fn push_wrapped_styled_prefix(
+    lines: &mut Vec<Line<'static>>,
+    text: &str,
+    max_width: usize,
+    first_prefix: Span<'static>,
+    hang_prefix: Span<'static>,
+    style: Style,
+) {
+    for (idx, seg) in wrap_words(text, max_width).into_iter().enumerate() {
+        let prefix = if idx == 0 {
+            first_prefix.clone()
+        } else {
+            hang_prefix.clone()
+        };
+        lines.push(Line::from(vec![prefix, Span::styled(seg, style)]));
+    }
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {

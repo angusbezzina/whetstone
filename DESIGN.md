@@ -8,35 +8,43 @@ plain text labels and strictly aligned columns across every section.
 
 ## Screen Hierarchy
 
-1. **Dynamic 4-Row Header:**
-   - **Animated 4-row × 7-column (`1.05:1` square) isometric diamond logo**
-     (`src/tui/anim.rs`, paired true-color half-blocks `▀`/`▄`/`█` faithful to
-     the 3-tone orange diamond over an ink V-chevron, with a gentle specular
-     honing glint).
-   - **Line 1:** `Whetstone vX.Y.Z` (plus `[Read-only]` when read-only).
-   - **Line 2 (dynamic):** `<repo> · <branch> · <path>` on Home, adapting into
-     breadcrumbs (`Category › Principle › rule.id`) on sub-pages.
-   - **Line 3:** Plain-text status and shorthand date (`1 issue · 1 draft · Updated Dec 5`,
-     or `All clean · Updated Dec 5`). Drafts stay crisp white/ink, never orange.
+1. **Header (Home vs. Sub-pages):**
+   - **Home & Setup:** 4-row brand header with the animated 4-row × 7-column
+     (`1.05:1` square) isometric diamond logo (`src/tui/anim.rs`, paired
+     true-color half-blocks `▀`/`▄`/`█` faithful to the 3-tone orange diamond
+     over an ink V-chevron, with a gentle specular honing glint), beside
+     `Whetstone vX.Y.Z`, canonical `<repo> · <branch> · <~/path>`, and plain-text
+     status + shorthand date (`2 issues · 1 draft · Updated Dec 5`, or
+     `✓ All clean · Updated Dec 5`). Drafts stay crisp white/ink, never orange.
+   - **Off Home (all sub-pages):** Collapses to a single 1-line breadcrumb bar
+     (`◆ Whetstone › Category › Principle › rule.id` on the left, quiet status +
+     shorthand date on the right) above a thin divider — never repeating the
+     4-row logo.
 2. **Home (`Page::Contents`):**
-   - **Project Name & Mission** right at the top (titled with the repository's
-     own name, never `"PURPOSE"`).
+   - **Editorial Project Title & Mission** right at the top: capitalized,
+     wide-tracked project name with an accent underline (`W H E T S T O N E` /
+     `─────────────────`) above a word-wrapped mission paragraph that preserves
+     exact left-gutter whitespace on every line.
    - **Revolving Campaigns Ticker** (`CAMPAIGNS ▸`) inside a narrow top and
      bottom border, looping active campaigns and measures continuously (`M`
      opens the full Campaigns screen). Omitted when a repo has no campaigns.
    - **Aligned Sections (no borders between them, no Changelog on Home):**
-     1. **Issues** (health items and uncommitted drafts, omitted when clean).
+     1. **Issues** (`!` amber glyph for health issues, white `◦` for drafts;
+        omitted when clean).
      2. **Categories** (when a repo defines `>= 2` categories) **or
-        Principles** directly (when a repo defines `0–1` categories).
+        Principles** directly (when a repo defines `0–1` categories), with
+        `✓` checkmarks on verified counts (`✓ 1/1 verified`).
      3. **Retired** at the bottom (omitted when empty).
-   - Every row across all sections shares identical column boundaries
-     (`cursor | glyph | title | summary | right-aligned metric/date`) with
-     proper singular/plural grammar (`1 principle · 1 rule`).
-3. **Drill-Down Screens:**
+   - Column widths fit the rows on screen dynamically so every section locks
+     onto identical vertical rails with zero dead void and proper
+     singular/plural grammar (`1 principle · 1 rule`).
+3. **Drill-Down Screens & Modals:**
    - **Category (`Page::Category`):** Category name, `@owner`, summary, and
      aligned `Principles` table.
-   - **Principle (`Page::Principle`):** Principle statement, rationale,
-     optional `Yields to`, and aligned `Rules` table.
+   - **Principle (`Page::Principle`):** Principle statement, rationale (with
+     clean vertical breathing room and hanging-indent wrapping), optional
+     `Yields to`, and aligned `Rules` table (`✓ Verified`, `◆ Judged by host`,
+     `✗ Failing`).
    - **Rule (`Page::Rule`):** Statement, rationale, plain-English 3-part
      summary (`Blocks Push & CI` / `Blocks if > N breaks` / `Advisory only` ·
      `Automatic (<tool>)` / `Host Rubric (<N> criteria)` · `✓ Verified` /
@@ -47,6 +55,11 @@ plain text labels and strictly aligned columns across every section.
        criteria with `✓ Pass`, `✗ Flag`, and `Unsure:`.
      - Plumbing (`paths`, `exclude`, `sweep`, `digest`, `wh` CLI commands)
        stays folded under **`▸ Details (D)`**.
+   - **Modals (`Issues To Fix`, `Pending Drafts`, `Picker`, `Prompt`, `Help`):**
+     Auto-sized to fit content with inner horizontal/vertical padding, hanging
+     indents on wrapped prose, explicit `Fix:` remediation (including `Enter
+     Wire Hooks & CI` for `gates`/`ci` issues), and a hairline-separated footer
+     pinned to the bottom of the modal.
    - **Campaigns (`M`), Changelog (`C`), and Retired:** Dedicated views
      reachable by keyboard shortcut or selection, with `H` returning Home.
 4. **Capitalized Footer:** Clear, properly capitalized key hints (`↑↓ Select`,

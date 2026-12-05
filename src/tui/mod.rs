@@ -366,11 +366,33 @@ impl App {
                 };
             }
             KeyCode::Enter => {
-                if let Some(item) = self.page.health.items.get(selected) {
-                    if let Some(record_id) = item.records.first().cloned() {
+                if let Some(item) = self.page.health.items.get(selected).cloned() {
+                    if let Some(record_id) = item.records.first() {
                         self.overlay = Overlay::None;
-                        if let Some(dest) = page_for_record(&self.page, &record_id) {
+                        if let Some(dest) = page_for_record(&self.page, record_id) {
                             self.turn_to(dest, TurnDir::Forward);
+                        }
+                    } else if self.editable() && matches!(item.kind, "gates" | "ci") {
+                        let response = CommandService.execute(ServiceRequest::Init(InitRequest {
+                            project_dir: self.project_dir.clone(),
+                            request_id: None,
+                            action: InitAction::Wire,
+                            mission: None,
+                            principles: Vec::new(),
+                            custom_principles: Vec::new(),
+                            starters: Vec::new(),
+                            dry_run: false,
+                            hooks: true,
+                            ci: true,
+                        }));
+                        self.reload();
+                        self.set_status(response.summary, response.state != ServiceState::Success);
+                        if self.page.health.items.is_empty() {
+                            self.overlay = Overlay::None;
+                        } else {
+                            self.overlay = Overlay::Health {
+                                selected: selected.min(self.page.health.items.len() - 1),
+                            };
                         }
                     }
                 }

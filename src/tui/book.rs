@@ -65,10 +65,17 @@ impl PrincipleTally {
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if self.mechanical_total > 0 {
-            parts.push(format!(
-                "{}/{} verified",
-                self.mechanical_proven, self.mechanical_total
-            ));
+            if self.mechanical_proven == self.mechanical_total && self.failing == 0 {
+                parts.push(format!(
+                    "✓ {}/{} verified",
+                    self.mechanical_proven, self.mechanical_total
+                ));
+            } else {
+                parts.push(format!(
+                    "{}/{} verified",
+                    self.mechanical_proven, self.mechanical_total
+                ));
+            }
         }
         if self.failing > 0 {
             parts.push(format!("{} failing", self.failing));
