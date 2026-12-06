@@ -1,0 +1,16 @@
+# The shape of this product's atlas: every part, edge and environment.
+# Written by `rosetta atlas build`; do not edit. A change here is a change
+# to the map, and is reviewed like one.
+schema = 1
+digest = "sha256:40ab75b95c4e233d3e492eb168681e91a84e0eb843fe6d55c6006d63d0944274"
+
+[parts]
+"actor:user" = { kind = "actor", name = "User", domain = "whetstone" }
+"svc:whetstone" = { kind = "entry", name = "whetstone", domain = "whetstone" }
+
+[edges]
+"actor:user calls svc:whetstone" = { confidence = 60 }
+"svc:whetstone ships_to channel:github-releases" = {}
+
+[variants]
+"channel:github-releases" = { provider = "github" }
