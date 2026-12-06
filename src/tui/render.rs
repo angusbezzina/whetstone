@@ -1018,12 +1018,16 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
             "Host Rubric ({})",
             plural(rubric.criteria.len(), "criterion", "criteria")
         );
-        if enforce_text.chars().count() + 5 + rubric_note.chars().count() <= value_w {
+        let enforce_w = enforce_text.chars().count();
+        let note_w = rubric_note.chars().count();
+        if enforce_w + 2 + note_w <= value_w {
+            let pad = value_w.saturating_sub(enforce_w + note_w);
             lines.push(Line::from(vec![
                 Span::raw("  "),
                 Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
                 Span::styled(enforce_text, enforce_style),
-                Span::styled(format!("  ·  {rubric_note}"), theme.dim()),
+                Span::raw(" ".repeat(pad.max(2))),
+                Span::styled(rubric_note, theme.dim()),
             ]));
         } else {
             lines.push(Line::from(vec![
@@ -1051,20 +1055,17 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
     } else {
         let stage_pairs: Vec<(bool, &str)> = r.stages.iter().map(|s| (s.runs, s.label)).collect();
         let stage_spans = render_gate_pass_stages(&stage_pairs, &app.anim, theme);
-        let stages_w: usize = stage_spans
-            .iter()
-            .map(|s| s.content.chars().count())
-            .sum::<usize>()
-            + 5; // "   (" + ")"
-        if enforce_text.chars().count() + stages_w <= value_w {
+        let enforce_w = enforce_text.chars().count();
+        let stages_w: usize = stage_spans.iter().map(|s| s.content.chars().count()).sum();
+        if enforce_w + 2 + stages_w <= value_w {
+            let pad = value_w.saturating_sub(enforce_w + stages_w);
             let mut enforce_spans = vec![
                 Span::raw("  "),
                 Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
                 Span::styled(enforce_text, enforce_style),
-                Span::styled("   (", theme.dim()),
+                Span::raw(" ".repeat(pad.max(2))),
             ];
             enforce_spans.extend(stage_spans);
-            enforce_spans.push(Span::styled(")", theme.dim()));
             lines.push(Line::from(enforce_spans));
         } else {
             lines.push(Line::from(vec![
@@ -1077,28 +1078,46 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
             lines.push(Line::from(stage_line));
         }
 
-        let check_line = format!("{}  ({})", r.check.command, r.check.kind);
-        let check_wrapped = wrap_words(&check_line, value_w);
-        if check_wrapped.len() == 1 {
+        let check_kind = check_kind_label(&r.check);
+        if r.check.kind == "ast" {
             lines.push(Line::from(vec![
                 Span::raw("  "),
                 Span::styled(pad_right("Check", LABEL_W), theme.dim()),
-                Span::styled(r.check.command.clone(), theme.code()),
-                Span::styled(format!("  ({})", r.check.kind), theme.dim()),
+                Span::styled(check_kind, theme.fg()),
             ]));
+            let query_w = value_w.saturating_sub(2).max(16);
+            for seg in wrap_words(&r.check.command, query_w) {
+                lines.push(Line::from(vec![
+                    Span::raw(hang_pad.clone()),
+                    Span::styled("│ ", theme.hairline()),
+                    Span::styled(seg, theme.dim()),
+                ]));
+            }
         } else {
-            push_wrapped_styled_prefix(
-                &mut lines,
-                &r.check.command,
-                value_w,
-                Span::styled(format!("  {}", pad_right("Check", LABEL_W)), theme.dim()),
-                Span::raw(hang_pad.clone()),
-                theme.code(),
-            );
-            lines.push(Line::from(vec![
-                Span::raw(hang_pad.clone()),
-                Span::styled(format!("Automatic ({})", r.check.kind), theme.dim()),
-            ]));
+            let inline_w = check_kind.chars().count() + 5 + r.check.command.chars().count();
+            if inline_w <= value_w {
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(pad_right("Check", LABEL_W), theme.dim()),
+                    Span::styled(check_kind, theme.fg()),
+                    Span::styled("  ·  ", theme.dim()),
+                    Span::styled(r.check.command.clone(), theme.code()),
+                ]));
+            } else {
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(pad_right("Check", LABEL_W), theme.dim()),
+                    Span::styled(check_kind, theme.fg()),
+                ]));
+                let cmd_w = value_w.saturating_sub(2).max(16);
+                for seg in wrap_words(&r.check.command, cmd_w) {
+                    lines.push(Line::from(vec![
+                        Span::raw(hang_pad.clone()),
+                        Span::styled("│ ", theme.hairline()),
+                        Span::styled(seg, theme.code()),
+                    ]));
+                }
+            }
         }
     }
 
@@ -1127,7 +1146,7 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
     }
     lines.push(Line::from(""));
 
-    // 3. Soft Rubric Checklist (interactive!) OR Mechanical Examples.
+    // 3. Soft Rubric Checklist (interactive!) OR Mechanical Test Cases.
     let mut selected_line: Option<usize> = None;
     if let Some(rubric) = &r.rubric {
         let rubric_hint = if app.editable() {
@@ -1222,13 +1241,13 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
                 } else {
                     theme.fail()
                 };
-                (format!("{held}/{total} held"), style)
+                (format!("{held}/{total} passed"), style)
             }
             _ => ("Not run · Press F to test".into(), theme.dim()),
         };
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(pad_right("Examples", LABEL_W), theme.bold()),
+            Span::styled(pad_right("Test Cases", LABEL_W), theme.bold()),
             Span::styled(ex_summary, ex_style),
         ]));
 
@@ -1243,7 +1262,7 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
                     ("✓ Pass", theme.proven())
                 };
                 let (mark, mark_style) = if ex.holds {
-                    ("✓ Held", theme.proven())
+                    ("✓ Passed", theme.proven())
                 } else {
                     ("✗ Failed", theme.fail())
                 };
@@ -1895,12 +1914,49 @@ fn rule_enforce_summary(r: &RuleView, theme: &Theme) -> (String, Style) {
     }
 }
 
+fn language_label(lang: &str) -> String {
+    match lang.to_ascii_lowercase().as_str() {
+        "rust" | "rs" => "Rust".into(),
+        "typescript" | "ts" => "TypeScript".into(),
+        "tsx" => "TSX".into(),
+        "javascript" | "js" => "JavaScript".into(),
+        "jsx" => "JSX".into(),
+        "python" | "py" => "Python".into(),
+        "go" => "Go".into(),
+        "java" => "Java".into(),
+        "c" => "C".into(),
+        "cpp" | "c++" => "C++".into(),
+        "csharp" | "c#" => "C#".into(),
+        "ruby" | "rb" => "Ruby".into(),
+        "bash" | "sh" | "shell" => "Shell".into(),
+        "json" => "JSON".into(),
+        "yaml" | "yml" => "YAML".into(),
+        "toml" => "TOML".into(),
+        _ => title_case(lang),
+    }
+}
+
+fn check_kind_label(check: &crate::projection::page::Check) -> String {
+    match check.kind {
+        "ast" => match check.language.as_deref() {
+            Some(lang) if !lang.trim().is_empty() => format!("{} AST query", language_label(lang)),
+            _ => "AST query".into(),
+        },
+        "lint" => "Linter".into(),
+        "formatter" => "Formatter".into(),
+        "test" => "Test suite".into(),
+        "validator" if check.label == "a script" => "Script".into(),
+        "validator" => "Command".into(),
+        other => title_case(other),
+    }
+}
+
 fn rule_check_summary(r: &RuleView) -> String {
     if r.validation == "soft" {
         let count = r.rubric.as_ref().map_or(0, |rb| rb.criteria.len());
         format!("Host Rubric ({})", plural(count, "criterion", "criteria"))
     } else {
-        format!("Automatic ({})", r.check.kind)
+        check_kind_label(&r.check)
     }
 }
 

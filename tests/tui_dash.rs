@@ -453,14 +453,44 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
     let hard_page = render_text(&app, 104, 44);
     assert!(hard_page.contains("Enforces"), "{hard_page}");
     assert!(hard_page.contains("Blocks if > 3 breaks"), "{hard_page}");
+    let enforces_row = hard_page
+        .lines()
+        .find(|l| l.contains("Enforces"))
+        .expect("Enforces row");
+    assert!(
+        enforces_row.contains("Commit")
+            && enforces_row.contains("Push")
+            && enforces_row.contains("CI"),
+        "Enforces row shows stage squares:\n{enforces_row}"
+    );
+    assert!(
+        !enforces_row.contains('(') && !enforces_row.contains(')'),
+        "Enforces row must not wrap stage squares in parentheses:\n{enforces_row}"
+    );
+    let trimmed_end = enforces_row.trim_end();
+    assert!(
+        trimmed_end.ends_with("CI") && trimmed_end.chars().count() == 102,
+        "Stage squares must right-align to the far right edge (col 102 of 104):\n{enforces_row}"
+    );
     assert!(hard_page.contains("Check"), "{hard_page}");
+    assert!(
+        hard_page.contains("Rust AST query"),
+        "Check row shows human-readable mechanism label:\n{hard_page}"
+    );
+    assert!(
+        hard_page.contains("│ ((macro_invocation"),
+        "AST query sits cleanly beneath the label with a │ bar:\n{hard_page}"
+    );
+    assert!(
+        !hard_page.contains("Automatic (ast)"),
+        "Old cryptic Automatic (ast) subtitle removed:\n{hard_page}"
+    );
     assert!(hard_page.contains("Scope"), "{hard_page}");
     assert!(hard_page.contains("✓ Verified"), "{hard_page}");
-    assert!(hard_page.contains("Push"), "Inline stages:\n{hard_page}");
-    assert!(hard_page.contains("Examples"), "{hard_page}");
-    assert!(hard_page.contains("2/2 held"), "{hard_page}");
+    assert!(hard_page.contains("Test Cases"), "{hard_page}");
+    assert!(hard_page.contains("2/2 passed"), "{hard_page}");
     assert!(hard_page.contains("✗ Flag"), "{hard_page}");
-    assert!(hard_page.contains("✓ Held"), "{hard_page}");
+    assert!(hard_page.contains("✓ Passed"), "{hard_page}");
     assert!(
         !hard_page.contains("▸ Details (D)"),
         "No inline Details heading on rule page:\n{hard_page}"
