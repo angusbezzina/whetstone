@@ -23,8 +23,9 @@ plain text labels and strictly aligned columns across every section.
 2. **Home (`Page::Contents`):**
    - **Editorial Project Title & Mission** right at the top: capitalized,
      wide-tracked project name with an accent underline (`W H E T S T O N E` /
-     `─────────────────`) above a word-wrapped mission paragraph that preserves
-     exact left-gutter whitespace on every line.
+     `─────────────────`) and a subtle `E Edit mission` cue above a
+     word-wrapped mission paragraph that preserves exact left-gutter whitespace
+     on every line.
    - **Revolving Campaigns Ticker** (`CAMPAIGNS ▸`) inside a narrow top and
      bottom border, looping active campaigns and measures continuously (`M`
      opens the full Campaigns screen). Omitted when a repo has no campaigns.
@@ -38,6 +39,17 @@ plain text labels and strictly aligned columns across every section.
    - Column widths fit the rows on screen dynamically so every section locks
      onto identical vertical rails with zero dead void and proper
      singular/plural grammar (`1 principle · 1 rule`).
+   - **Inline Editor Block (`E` / `N`):** Editing the Mission/Purpose on Home,
+     a Principle, a Rule, a Category, or a Campaign—and drafting new entries
+     via `N`—opens a structured inline bordered block directly inside the
+     Whetstone page sheet so the Whetstone header/breadcrumbs above and the
+     Whetstone footer below stay visible at all times. Vivid Whetstone orange
+     title, labeled wrapped fields with an active `›` cursor and `▌` caret
+     (`←→` / `Home` / `End` / `Ctrl+U` / `Ctrl+W`), `Tab` / `↑↓` field
+     switching, auto-scrolling on short terminals, and explicit `Enter Save
+     Draft` and `Esc Back to Dash` controls pinned inside both the block and
+     the footer (`Ctrl+O` opens raw JSON in `$EDITOR` only when explicitly
+     requested).
 3. **Drill-Down Screens & Modals:**
    - **Category (`Page::Category`):** Category name, `@owner`, summary, and
      aligned `Principles` table.

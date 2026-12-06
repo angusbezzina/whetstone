@@ -37,7 +37,8 @@ use self::book::{
     UNCATEGORIZED_ID, UNLINKED_ID,
 };
 use self::editor::{
-    open_in_editor, parse_draft, template_for_edit, template_for_new, NewRecordKind,
+    build_inline_change, inline_editor_for_new, inline_editor_for_page, open_in_editor,
+    parse_draft, InlineEditorState, NewRecordKind,
 };
 use self::theme::Theme;
 
@@ -118,6 +119,7 @@ pub enum Overlay {
     Health { selected: usize },
     Picker(PickerState),
     Prompt(PromptState),
+    InlineEditor(InlineEditorState),
     Help { scroll: u16 },
 }
 
@@ -346,6 +348,7 @@ impl App {
             Overlay::Health { selected } => return self.handle_health_key(key, selected),
             Overlay::Picker(picker) => return self.handle_picker_key(key, picker),
             Overlay::Prompt(prompt) => return self.handle_prompt_key(key, prompt),
+            Overlay::InlineEditor(editor) => return self.handle_inline_editor_key(key, editor),
             Overlay::None => {}
         }
 
@@ -576,9 +579,10 @@ impl App {
                             } => Some(pid.as_str()),
                             _ => None,
                         };
-                        return StepAction::LaunchEditor {
-                            initial: template_for_new(kind, serves),
-                        };
+                        self.status = None;
+                        self.overlay =
+                            Overlay::InlineEditor(inline_editor_for_new(kind, &self.page, serves));
+                        return StepAction::Continue;
                     }
                     PickerKind::Strength { rule_id } => {
                         if chosen.value == "tolerate" {
@@ -827,6 +831,160 @@ impl App {
                 }
             }
             _ => {}
+        }
+        StepAction::Continue
+    }
+
+    fn handle_inline_editor_key(
+        &mut self,
+        key: KeyEvent,
+        mut editor: InlineEditorState,
+    ) -> StepAction {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                if self.status.as_ref().is_some_and(|s| s.warn) {
+                    self.status = None;
+                }
+                return StepAction::Continue;
+            }
+            KeyCode::Tab => {
+                editor.next_field();
+                self.overlay = Overlay::InlineEditor(editor);
+                return StepAction::Continue;
+            }
+            KeyCode::BackTab => {
+                editor.prev_field();
+                self.overlay = Overlay::InlineEditor(editor);
+                return StepAction::Continue;
+            }
+            KeyCode::Down => {
+                editor.step_down();
+                self.overlay = Overlay::InlineEditor(editor);
+                return StepAction::Continue;
+            }
+            KeyCode::Up => {
+                editor.step_up();
+                self.overlay = Overlay::InlineEditor(editor);
+                return StepAction::Continue;
+            }
+            KeyCode::Char('o' | 'O') if ctrl => {
+                if let Some(initial) = editor.raw_editor_initial.take() {
+                    self.overlay = Overlay::None;
+                    return StepAction::LaunchEditor { initial };
+                }
+                self.overlay = Overlay::InlineEditor(editor);
+                return StepAction::Continue;
+            }
+            KeyCode::Enter => {
+                return self.submit_inline_editor(editor);
+            }
+            KeyCode::Char('s' | 'S') if ctrl => {
+                return self.submit_inline_editor(editor);
+            }
+            KeyCode::Left => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.move_left();
+                }
+            }
+            KeyCode::Right => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.move_right();
+                }
+            }
+            KeyCode::Home => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.move_home();
+                }
+            }
+            KeyCode::Char('a' | 'A') if ctrl => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.move_home();
+                }
+            }
+            KeyCode::End => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.move_end();
+                }
+            }
+            KeyCode::Char('e' | 'E') if ctrl => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.move_end();
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.backspace();
+                }
+            }
+            KeyCode::Delete => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.delete();
+                }
+            }
+            KeyCode::Char('u' | 'U') if ctrl => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.clear();
+                }
+            }
+            KeyCode::Char('w' | 'W') if ctrl => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.delete_prev_word();
+                }
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                if let Some(field) = editor.active_field_mut() {
+                    field.insert_char(ch);
+                }
+            }
+            _ => {}
+        }
+        self.overlay = Overlay::InlineEditor(editor);
+        StepAction::Continue
+    }
+
+    fn submit_inline_editor(&mut self, mut editor: InlineEditorState) -> StepAction {
+        match build_inline_change(&editor, &self.page, &self.project_dir, self.actor) {
+            Ok(plan) => {
+                let response = self.apply_change(plan.request, &plan.success_note);
+                if response.state == ServiceState::Success {
+                    self.overlay = Overlay::None;
+                    if let Some(record_id) = plan.navigate_record {
+                        if let Some(dest) = page_for_record(&self.page, &record_id) {
+                            if dest != self.current {
+                                self.current = dest;
+                                self.cursor = 0;
+                                self.scroll = 0;
+                                self.scroll_x = 0;
+                                self.max_scroll.set(None);
+                                self.max_scroll_x.set(None);
+                                self.anim.trigger_turn(TurnDir::Forward);
+                            }
+                        }
+                    } else if let Some(cat_id) = plan.navigate_category {
+                        let dest = Page::Category { id: cat_id };
+                        if dest != self.current {
+                            self.current = dest;
+                            self.cursor = 0;
+                            self.scroll = 0;
+                            self.scroll_x = 0;
+                            self.max_scroll.set(None);
+                            self.max_scroll_x.set(None);
+                            self.anim.trigger_turn(TurnDir::Forward);
+                        }
+                    }
+                } else {
+                    self.overlay = Overlay::InlineEditor(editor);
+                }
+            }
+            Err((bad_idx, msg)) => {
+                editor.active = bad_idx.min(editor.fields.len().saturating_sub(1));
+                self.set_status(msg, true);
+                self.overlay = Overlay::InlineEditor(editor);
+            }
         }
         StepAction::Continue
     }
@@ -1119,8 +1277,10 @@ impl App {
                 self.open_new_picker();
             }
             KeyCode::Char('e' | 'E') if self.editable() => {
-                if let Some(initial) = template_for_edit(&self.page, &self.current) {
-                    return StepAction::LaunchEditor { initial };
+                if let Some(editor) = inline_editor_for_page(&self.page, &self.current) {
+                    self.status = None;
+                    self.overlay = Overlay::InlineEditor(editor);
+                    return StepAction::Continue;
                 }
                 if matches!(
                     &self.current,
@@ -1329,7 +1489,7 @@ impl App {
             })
             .collect();
         self.overlay = Overlay::Picker(PickerState {
-            title: "Draft a new rulebook entry (opens in $EDITOR)".into(),
+            title: "Draft a New Rulebook Entry".into(),
             kind: PickerKind::NewRecord,
             options,
             selected: 0,
@@ -1392,9 +1552,9 @@ impl App {
                 value: "scope".into(),
             },
             PickerOption {
-                label: "Edit in $EDITOR".into(),
-                hint: "Open the full rule and rubric JSON in your editor".into(),
-                value: "editor".into(),
+                label: "Edit rule details".into(),
+                hint: "Edit statement, rationale, scope, or rubric scope inline".into(),
+                value: "rule_edit".into(),
             },
         ];
         self.overlay = Overlay::Picker(PickerState {
@@ -1411,9 +1571,10 @@ impl App {
         index: usize,
         choice: &str,
     ) -> StepAction {
-        if choice == "editor" {
-            if let Some(initial) = template_for_edit(&self.page, &self.current) {
-                return StepAction::LaunchEditor { initial };
+        if choice == "rule_edit" {
+            if let Some(editor) = inline_editor_for_page(&self.page, &self.current) {
+                self.status = None;
+                self.overlay = Overlay::InlineEditor(editor);
             }
             return StepAction::Continue;
         }

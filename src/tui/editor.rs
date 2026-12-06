@@ -1,7 +1,8 @@
-//! `$EDITOR` handoff and structured JSON templates for drafting and editing
-//! rulebook entries (purpose, campaigns, categories, principles, hard rules
-//! and soft rubrics). Every saved edit becomes a `ChangeRequest` executed
-//! through `CommandService` so CLI-first parity holds.
+//! In-TUI inline form editing, `$EDITOR` handoff, and structured JSON
+//! templates for drafting and editing rulebook entries (purpose, campaigns,
+//! categories, principles, hard rules and soft rubrics). Every saved edit
+//! becomes a `ChangeRequest` executed through `CommandService` so CLI-first
+//! parity holds.
 
 use std::path::Path;
 use std::process::Command;
@@ -9,11 +10,1340 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::domain::ActorKind;
+use crate::domain::{
+    ActorKind, CampaignStatus, Criterion, Enforcer, ExampleVerdict, RuleExample, Strength,
+    SweepClass,
+};
 use crate::projection::page::PageView;
 use crate::service::{ChangeDefinition, ChangeKind, ChangeRequest, HierarchyFields, RuleFields};
 
 use super::book::{find_campaign, find_principle, find_rule, Page, UNCATEGORIZED_ID, UNLINKED_ID};
+
+/// What an active inline form editor is creating or modifying.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorTarget {
+    Purpose,
+    Principle { id: String },
+    Rule { id: String },
+    Category { id: String },
+    Campaign { id: String },
+    NewPrinciple,
+    NewCategory,
+    NewCampaign,
+    NewHardRule { serves: Option<String> },
+    NewSoftRubric { serves: Option<String> },
+}
+
+/// One labeled editable text field inside the inline form block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormField {
+    pub key: &'static str,
+    pub label: String,
+    pub hint: String,
+    pub value: String,
+    /// Original value when the form opened (for detecting whether optional
+    /// fields like `exclude` or enforcer details were explicitly changed).
+    pub initial: String,
+    /// Character index (not byte index) of the caret within `value`.
+    pub cursor: usize,
+    pub required: bool,
+}
+
+impl FormField {
+    pub fn new(
+        key: &'static str,
+        label: impl Into<String>,
+        hint: impl Into<String>,
+        value: impl Into<String>,
+        required: bool,
+    ) -> Self {
+        let value = value.into();
+        let cursor = value.chars().count();
+        Self {
+            key,
+            label: label.into(),
+            hint: hint.into(),
+            initial: value.clone(),
+            value,
+            cursor,
+            required,
+        }
+    }
+
+    pub fn char_len(&self) -> usize {
+        self.value.chars().count()
+    }
+
+    fn byte_index(&self, char_idx: usize) -> usize {
+        self.value
+            .char_indices()
+            .nth(char_idx)
+            .map_or(self.value.len(), |(idx, _)| idx)
+    }
+
+    pub fn insert_char(&mut self, ch: char) {
+        let pos = self.cursor.min(self.char_len());
+        let byte_idx = self.byte_index(pos);
+        self.value.insert(byte_idx, ch);
+        self.cursor = pos + 1;
+    }
+
+    pub fn backspace(&mut self) {
+        let pos = self.cursor.min(self.char_len());
+        if pos == 0 {
+            return;
+        }
+        let start = self.byte_index(pos - 1);
+        let end = self.byte_index(pos);
+        self.value.replace_range(start..end, "");
+        self.cursor = pos - 1;
+    }
+
+    pub fn delete(&mut self) {
+        let len = self.char_len();
+        let pos = self.cursor.min(len);
+        if pos >= len {
+            return;
+        }
+        let start = self.byte_index(pos);
+        let end = self.byte_index(pos + 1);
+        self.value.replace_range(start..end, "");
+    }
+
+    pub fn move_left(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    pub fn move_right(&mut self) {
+        let len = self.char_len();
+        self.cursor = (self.cursor + 1).min(len);
+    }
+
+    pub fn move_home(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub fn move_end(&mut self) {
+        self.cursor = self.char_len();
+    }
+
+    pub fn clear(&mut self) {
+        self.value.clear();
+        self.cursor = 0;
+    }
+
+    pub fn delete_prev_word(&mut self) {
+        let pos = self.cursor.min(self.char_len());
+        if pos == 0 {
+            return;
+        }
+        let chars: Vec<char> = self.value.chars().collect();
+        let mut new_pos = pos;
+        while new_pos > 0 && chars[new_pos - 1].is_whitespace() {
+            new_pos -= 1;
+        }
+        while new_pos > 0 && !chars[new_pos - 1].is_whitespace() {
+            new_pos -= 1;
+        }
+        let start = self.byte_index(new_pos);
+        let end = self.byte_index(pos);
+        self.value.replace_range(start..end, "");
+        self.cursor = new_pos;
+    }
+
+    pub fn trimmed(&self) -> &str {
+        self.value.trim()
+    }
+
+    pub fn changed(&self) -> bool {
+        self.value.trim() != self.initial.trim()
+    }
+}
+
+/// Active state for the in-TUI structured inline editor block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineEditorState {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub target: EditorTarget,
+    pub fields: Vec<FormField>,
+    pub active: usize,
+    /// Optional raw JSON template for power users opting into `Ctrl+O` (`$EDITOR`).
+    pub raw_editor_initial: Option<String>,
+}
+
+impl InlineEditorState {
+    pub fn field(&self, key: &str) -> Option<&FormField> {
+        self.fields.iter().find(|f| f.key == key)
+    }
+
+    pub fn active_field_mut(&mut self) -> Option<&mut FormField> {
+        self.fields.get_mut(self.active)
+    }
+
+    pub fn next_field(&mut self) {
+        if !self.fields.is_empty() {
+            self.active = (self.active + 1) % self.fields.len();
+        }
+    }
+
+    pub fn prev_field(&mut self) {
+        if !self.fields.is_empty() {
+            self.active = (self.active + self.fields.len() - 1) % self.fields.len();
+        }
+    }
+
+    pub fn step_down(&mut self) {
+        if self.active + 1 < self.fields.len() {
+            self.active += 1;
+        }
+    }
+
+    pub fn step_up(&mut self) {
+        self.active = self.active.saturating_sub(1);
+    }
+}
+
+/// Result of converting an `InlineEditorState` into a `CommandService` change.
+pub struct InlineSavePlan {
+    pub request: ChangeRequest,
+    pub success_note: String,
+    /// Record id to navigate to after saving (for newly created entries or
+    /// principles whose category changed).
+    pub navigate_record: Option<String>,
+    /// Category id to navigate to after creating a new category.
+    pub navigate_category: Option<String>,
+}
+
+/// Build an inline form editor for the currently opened page, or `None` for
+/// read-only summary pages (`Campaigns`, `Changelog`, `Retired`, synthetic categories).
+pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineEditorState> {
+    let raw = template_for_edit(page, current);
+    match current {
+        Page::Contents => {
+            let purpose = page.purpose.as_ref().or(page.mission.as_ref());
+            let title = if purpose.is_some() {
+                "Edit Mission / Purpose".into()
+            } else {
+                "Set Mission / Purpose".into()
+            };
+            let statement = purpose.map(|p| p.statement.clone()).unwrap_or_default();
+            let rationale = purpose
+                .and_then(|p| p.rationale.clone())
+                .unwrap_or_default();
+            Some(InlineEditorState {
+                title,
+                subtitle: None,
+                target: EditorTarget::Purpose,
+                fields: vec![
+                    FormField::new(
+                        "statement",
+                        "Mission",
+                        "What this project exists to do, in one clear sentence.",
+                        statement,
+                        true,
+                    ),
+                    FormField::new(
+                        "rationale",
+                        "Rationale",
+                        "Optional: why this mission matters to the team (leave blank to omit).",
+                        rationale,
+                        false,
+                    ),
+                ],
+                active: 0,
+                raw_editor_initial: raw,
+            })
+        }
+        Page::Principle { id, .. } => {
+            let p = find_principle(page, id)?;
+            Some(InlineEditorState {
+                title: format!("Edit Principle · {}", p.id),
+                subtitle: None,
+                target: EditorTarget::Principle { id: p.id.clone() },
+                fields: vec![
+                    FormField::new(
+                        "statement",
+                        "Statement",
+                        "State the principle in plain language.",
+                        p.statement.clone(),
+                        true,
+                    ),
+                    FormField::new(
+                        "rationale",
+                        "Rationale",
+                        "Optional: why the team holds this principle.",
+                        p.rationale.clone().unwrap_or_default(),
+                        false,
+                    ),
+                    FormField::new(
+                        "category",
+                        "Category",
+                        "Optional category id (e.g. clarity). Leave blank for uncategorized.",
+                        p.category.clone().unwrap_or_default(),
+                        false,
+                    ),
+                    FormField::new(
+                        "campaign",
+                        "Campaign",
+                        "Optional campaign id (e.g. campaign.zero-dbg). Leave blank for none.",
+                        p.campaign.clone().unwrap_or_default(),
+                        false,
+                    ),
+                ],
+                active: 0,
+                raw_editor_initial: raw,
+            })
+        }
+        Page::Rule { id, .. } => {
+            let r = find_rule(page, id)?;
+            let def: Option<ChangeDefinition> =
+                serde_json::from_value(r.edit.definition.clone()).ok();
+            let explicit_exclude = match &def {
+                Some(ChangeDefinition::Rule {
+                    exclude: Some(list),
+                    ..
+                }) => list.join(", "),
+                _ => String::new(),
+            };
+            let mut fields = vec![
+                FormField::new(
+                    "statement",
+                    "Statement",
+                    "What must hold, in one clear sentence.",
+                    r.statement.clone(),
+                    true,
+                ),
+                FormField::new(
+                    "rationale",
+                    "Rationale",
+                    "Why this rule exists (shown beside every violation).",
+                    r.rationale.clone(),
+                    true,
+                ),
+                FormField::new(
+                    "paths",
+                    "Scope (paths)",
+                    "Comma-separated globs (e.g. src/**, tests/**). Leave blank for whole repo.",
+                    r.paths.join(", "),
+                    false,
+                ),
+                FormField::new(
+                    "exclude",
+                    "Except (exclude)",
+                    "Comma-separated excluded globs (e.g. **/generated/**). Leave blank for default.",
+                    explicit_exclude,
+                    false,
+                ),
+            ];
+
+            if let Some(ChangeDefinition::Rule { enforcer, .. }) = &def {
+                match enforcer {
+                    Enforcer::Ast { query, language } => {
+                        fields.push(FormField::new(
+                            "ast_query",
+                            "AST Query",
+                            "Tree-sitter S-expression query; a match flags a violation.",
+                            query.clone(),
+                            true,
+                        ));
+                        fields.push(FormField::new(
+                            "ast_language",
+                            "Language",
+                            "Parser language (e.g. rust, typescript, python).",
+                            language.clone().unwrap_or_default(),
+                            false,
+                        ));
+                    }
+                    Enforcer::Lint { tool, code } => {
+                        fields.push(FormField::new(
+                            "lint_tool",
+                            "Linter Tool",
+                            "Native linter tool or command (e.g. clippy, ruff, eslint).",
+                            tool.clone(),
+                            true,
+                        ));
+                        fields.push(FormField::new(
+                            "lint_code",
+                            "Lint Code",
+                            "Specific lint rule or diagnostic code.",
+                            code.clone(),
+                            true,
+                        ));
+                    }
+                    Enforcer::Formatter { tool } => {
+                        fields.push(FormField::new(
+                            "fmt_tool",
+                            "Formatter Tool",
+                            "Formatter in check mode (e.g. rustfmt, prettier).",
+                            tool.clone(),
+                            true,
+                        ));
+                    }
+                    Enforcer::Test { command } => {
+                        fields.push(FormField::new(
+                            "command",
+                            "Test Command",
+                            "Command run without a shell.",
+                            command.clone(),
+                            true,
+                        ));
+                    }
+                    Enforcer::Validator { command } => {
+                        fields.push(FormField::new(
+                            "command",
+                            "Check Command",
+                            "Validator command or whetstone/checks/ script.",
+                            command.clone(),
+                            true,
+                        ));
+                    }
+                    Enforcer::Rubric { scope, .. } => {
+                        fields.push(FormField::new(
+                            "rubric_scope",
+                            "Rubric Scope",
+                            "What of a change this rubric judges (e.g. the diff, new public APIs).",
+                            scope.clone(),
+                            true,
+                        ));
+                    }
+                }
+            }
+
+            fields.push(FormField::new(
+                "campaign",
+                "Campaign",
+                "Optional campaign id (leave blank for none).",
+                r.campaign.clone().unwrap_or_default(),
+                false,
+            ));
+
+            let subtitle = if r.validation == "soft" {
+                Some("Tip: press Esc, then Enter on any checklist item to edit criteria.".into())
+            } else {
+                Some(
+                    "Strength (S) and principle link (V) also have quick pickers on the rule page."
+                        .into(),
+                )
+            };
+
+            Some(InlineEditorState {
+                title: format!("Edit Rule · {}", r.id),
+                subtitle,
+                target: EditorTarget::Rule { id: r.id.clone() },
+                fields,
+                active: 0,
+                raw_editor_initial: raw,
+            })
+        }
+        Page::Category { id } => {
+            if id == UNCATEGORIZED_ID || id == UNLINKED_ID {
+                return None;
+            }
+            let existing = page.categories.iter().find(|entry| entry.id == *id);
+            Some(InlineEditorState {
+                title: format!("Edit Category · {id}"),
+                subtitle: None,
+                target: EditorTarget::Category { id: id.clone() },
+                fields: vec![
+                    FormField::new(
+                        "statement",
+                        "Description",
+                        "Optional summary of what belongs in this category.",
+                        existing
+                            .and_then(|c| c.statement.clone())
+                            .unwrap_or_default(),
+                        false,
+                    ),
+                    FormField::new(
+                        "owner",
+                        "Owner",
+                        "Optional owner handle (e.g. @platform-team). Leave blank to clear.",
+                        existing.and_then(|c| c.owner.clone()).unwrap_or_default(),
+                        false,
+                    ),
+                ],
+                active: 0,
+                raw_editor_initial: raw,
+            })
+        }
+        Page::Campaign { id } => {
+            let camp = find_campaign(page, id)?;
+            Some(InlineEditorState {
+                title: format!("Edit Campaign · {}", camp.id),
+                subtitle: None,
+                target: EditorTarget::Campaign {
+                    id: camp.id.clone(),
+                },
+                fields: vec![
+                    FormField::new(
+                        "statement",
+                        "Statement",
+                        "Tangible target under the purpose.",
+                        camp.statement.clone(),
+                        true,
+                    ),
+                    FormField::new(
+                        "rationale",
+                        "Rationale",
+                        "Why this campaign matters right now.",
+                        camp.why.clone(),
+                        true,
+                    ),
+                    FormField::new(
+                        "status",
+                        "Status",
+                        "active or retired.",
+                        camp.status.to_string(),
+                        true,
+                    ),
+                ],
+                active: 0,
+                raw_editor_initial: raw,
+            })
+        }
+        Page::Campaigns | Page::Changelog | Page::Retired => None,
+    }
+}
+
+/// Build an inline form editor for creating a new rulebook entry.
+pub fn inline_editor_for_new(
+    kind: NewRecordKind,
+    page: &PageView,
+    serves_principle: Option<&str>,
+) -> InlineEditorState {
+    let raw = Some(template_for_new(kind, serves_principle));
+    match kind {
+        NewRecordKind::Purpose => inline_editor_for_page(page, &Page::Contents)
+            .expect("home purpose inline editor is always available"),
+        NewRecordKind::Principle => InlineEditorState {
+            title: "New Principle".into(),
+            subtitle: None,
+            target: EditorTarget::NewPrinciple,
+            fields: vec![
+                FormField::new(
+                    "record_id",
+                    "Record ID",
+                    "Lowercase id starting with 'principle.' (e.g. principle.clear-errors).",
+                    "principle.",
+                    true,
+                ),
+                FormField::new(
+                    "statement",
+                    "Statement",
+                    "State the principle in plain language.",
+                    "",
+                    true,
+                ),
+                FormField::new(
+                    "rationale",
+                    "Rationale",
+                    "Optional: why the team holds this principle.",
+                    "",
+                    false,
+                ),
+                FormField::new(
+                    "category",
+                    "Category",
+                    "Optional category id (leave blank for uncategorized).",
+                    "",
+                    false,
+                ),
+                FormField::new(
+                    "campaign",
+                    "Campaign",
+                    "Optional campaign id (leave blank for none).",
+                    "",
+                    false,
+                ),
+            ],
+            active: 0,
+            raw_editor_initial: raw,
+        },
+        NewRecordKind::Category => InlineEditorState {
+            title: "New Category".into(),
+            subtitle: None,
+            target: EditorTarget::NewCategory,
+            fields: vec![
+                FormField::new(
+                    "record_id",
+                    "Category ID",
+                    "Short lowercase tag (e.g. architecture, reliability, clarity).",
+                    "",
+                    true,
+                ),
+                FormField::new(
+                    "statement",
+                    "Description",
+                    "Optional summary of what belongs in this category.",
+                    "",
+                    false,
+                ),
+                FormField::new(
+                    "owner",
+                    "Owner",
+                    "Optional owner handle (e.g. @platform-team).",
+                    "",
+                    false,
+                ),
+            ],
+            active: 0,
+            raw_editor_initial: raw,
+        },
+        NewRecordKind::Campaign => InlineEditorState {
+            title: "New Campaign".into(),
+            subtitle: None,
+            target: EditorTarget::NewCampaign,
+            fields: vec![
+                FormField::new(
+                    "record_id",
+                    "Campaign ID",
+                    "Lowercase id starting with 'campaign.' (e.g. campaign.zero-dbg).",
+                    "campaign.",
+                    true,
+                ),
+                FormField::new(
+                    "statement",
+                    "Statement",
+                    "Tangible target under the purpose.",
+                    "",
+                    true,
+                ),
+                FormField::new(
+                    "rationale",
+                    "Rationale",
+                    "Why this campaign matters right now.",
+                    "",
+                    true,
+                ),
+            ],
+            active: 0,
+            raw_editor_initial: raw,
+        },
+        NewRecordKind::SoftRubric => InlineEditorState {
+            title: "New Soft Rubric Rule".into(),
+            subtitle: Some(
+                "Creates a 3-criterion starter rubric you can customize right on the rule page."
+                    .into(),
+            ),
+            target: EditorTarget::NewSoftRubric {
+                serves: serves_principle.map(str::to_string),
+            },
+            fields: vec![
+                FormField::new(
+                    "record_id",
+                    "Rule ID",
+                    "Lowercase id starting with 'rule.' (e.g. rule.clear-names).",
+                    "rule.",
+                    true,
+                ),
+                FormField::new(
+                    "statement",
+                    "Statement",
+                    "State the soft standard a host judges after mechanical checks.",
+                    "",
+                    true,
+                ),
+                FormField::new(
+                    "rationale",
+                    "Rationale",
+                    "Why this judgment matters (never blocks; judged by host).",
+                    "",
+                    true,
+                ),
+                FormField::new(
+                    "paths",
+                    "Scope (paths)",
+                    "Comma-separated globs (e.g. src/**).",
+                    "src/**",
+                    false,
+                ),
+                FormField::new(
+                    "rubric_scope",
+                    "Rubric Scope",
+                    "What of a change this rubric judges (e.g. the diff, new public APIs).",
+                    "the diff",
+                    true,
+                ),
+            ],
+            active: 0,
+            raw_editor_initial: raw,
+        },
+        NewRecordKind::HardRule => InlineEditorState {
+            title: "New Hard Rule".into(),
+            subtitle: Some(
+                "Starts as 'should'; press Ctrl+O anytime for full JSON template in $EDITOR."
+                    .into(),
+            ),
+            target: EditorTarget::NewHardRule {
+                serves: serves_principle.map(str::to_string),
+            },
+            fields: vec![
+                FormField::new(
+                    "record_id",
+                    "Rule ID",
+                    "Lowercase id starting with 'rule.' (e.g. rule.no-dbg).",
+                    "rule.",
+                    true,
+                ),
+                FormField::new(
+                    "statement",
+                    "Statement",
+                    "State what must hold in one clear sentence.",
+                    "",
+                    true,
+                ),
+                FormField::new(
+                    "rationale",
+                    "Rationale",
+                    "Why this rule exists (shown beside every violation).",
+                    "",
+                    true,
+                ),
+                FormField::new(
+                    "check_kind",
+                    "Check Kind",
+                    "ast, lint, formatter, test, or validator.",
+                    "ast",
+                    true,
+                ),
+                FormField::new(
+                    "check_spec",
+                    "Check Target",
+                    "AST query; lint as tool:code (e.g. clippy:dead_code); formatter tool; or command.",
+                    "",
+                    true,
+                ),
+                FormField::new(
+                    "language",
+                    "Language",
+                    "Optional parser language for AST checks (e.g. rust, typescript, python).",
+                    "",
+                    false,
+                ),
+                FormField::new(
+                    "paths",
+                    "Scope (paths)",
+                    "Comma-separated globs (e.g. src/**).",
+                    "src/**",
+                    false,
+                ),
+                FormField::new(
+                    "flag_example",
+                    "Flag Example",
+                    "Optional code snippet this rule should flag.",
+                    "",
+                    false,
+                ),
+                FormField::new(
+                    "pass_example",
+                    "Pass Example",
+                    "Optional code snippet this rule should pass.",
+                    "",
+                    false,
+                ),
+            ],
+            active: 0,
+            raw_editor_initial: raw,
+        },
+    }
+}
+
+fn split_csv(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn starter_rubric_criteria() -> Vec<Criterion> {
+    vec![
+        Criterion {
+            question: "Does each new function name state what it does?".into(),
+            unsure: Some("Unsure when matching a third-party trait or wire name.".into()),
+            examples: vec![
+                RuleExample {
+                    input: "fn load_rulebook(root: &Path)".into(),
+                    expected: ExampleVerdict::Pass,
+                    reason: "Verb phrase naming the action and subject.".into(),
+                    path: None,
+                    fixture: None,
+                },
+                RuleExample {
+                    input: "fn data(p: &Path)".into(),
+                    expected: ExampleVerdict::Flag,
+                    reason: "Noun-only name hides behaviour.".into(),
+                    path: None,
+                    fixture: None,
+                },
+            ],
+        },
+        Criterion {
+            question: "Is each new error message actionable for the caller?".into(),
+            unsure: Some("Unsure for internal unreachable invariants.".into()),
+            examples: vec![
+                RuleExample {
+                    input: "Err(\"whetstone/rulebook.json is missing; run wh init\")".into(),
+                    expected: ExampleVerdict::Pass,
+                    reason: "Names the missing file and the fix.".into(),
+                    path: None,
+                    fixture: None,
+                },
+                RuleExample {
+                    input: "Err(\"invalid\")".into(),
+                    expected: ExampleVerdict::Flag,
+                    reason: "Gives no context or next step.".into(),
+                    path: None,
+                    fixture: None,
+                },
+            ],
+        },
+        Criterion {
+            question: "Are edge cases handled without silent fallback?".into(),
+            unsure: Some("Unsure when a caller explicitly opts into a default.".into()),
+            examples: vec![
+                RuleExample {
+                    input: "return Err(RulebookError::Invalid(err))".into(),
+                    expected: ExampleVerdict::Pass,
+                    reason: "Surfaces the failure explicitly.".into(),
+                    path: None,
+                    fixture: None,
+                },
+                RuleExample {
+                    input: "let book = load().unwrap_or_default();".into(),
+                    expected: ExampleVerdict::Flag,
+                    reason: "Silently masks a corrupt file as empty.".into(),
+                    path: None,
+                    fixture: None,
+                },
+            ],
+        },
+    ]
+}
+
+/// Convert the inline editor's fields into a validated `ChangeRequest`.
+pub fn build_inline_change(
+    state: &InlineEditorState,
+    page: &PageView,
+    project_dir: &Path,
+    actor: ActorKind,
+) -> Result<InlineSavePlan, (usize, String)> {
+    for (idx, field) in state.fields.iter().enumerate() {
+        if field.required && field.trimmed().is_empty() {
+            return Err((idx, format!("{} is required.", field.label)));
+        }
+    }
+
+    let val = |key: &str| -> String {
+        state
+            .field(key)
+            .map(|f| f.trimmed().to_string())
+            .unwrap_or_default()
+    };
+    let field_idx = |key: &str| -> usize {
+        state
+            .fields
+            .iter()
+            .position(|f| f.key == key)
+            .unwrap_or(state.active)
+    };
+
+    match &state.target {
+        EditorTarget::Purpose => {
+            let statement = val("statement");
+            let rationale = val("rationale");
+            Ok(InlineSavePlan {
+                request: ChangeRequest {
+                    project_dir: project_dir.to_path_buf(),
+                    kind: Some(ChangeKind::Purpose),
+                    content: Some(statement),
+                    rationale: (!rationale.is_empty()).then_some(rationale),
+                    actor,
+                    ..ChangeRequest::default()
+                },
+                success_note:
+                    "Saved mission draft in whetstone/rulebook.json (press P to review/accept)."
+                        .into(),
+                navigate_record: None,
+                navigate_category: None,
+            })
+        }
+        EditorTarget::Principle { id } => {
+            let existing = find_principle(page, id);
+            let statement = val("statement");
+            let rationale = val("rationale");
+            let cat_val = val("category");
+            let camp_val = val("campaign");
+
+            let prev_cat = existing.and_then(|p| p.category.as_deref());
+            let prev_camp = existing.and_then(|p| p.campaign.as_deref());
+
+            let category = if !cat_val.is_empty() {
+                Some(cat_val)
+            } else if prev_cat.is_some() {
+                Some("none".into())
+            } else {
+                None
+            };
+            let campaign = if !camp_val.is_empty() {
+                Some(camp_val)
+            } else if prev_camp.is_some() {
+                Some("none".into())
+            } else {
+                None
+            };
+
+            // Preserve pack provenance (`principle` / `pstack`) while letting
+            // `request.rationale` carry the newly edited (or cleared) rationale.
+            let definition = existing.and_then(|p| {
+                serde_json::from_value::<ChangeDefinition>(p.edit.definition.clone())
+                    .ok()
+                    .map(|mut def| {
+                        if let ChangeDefinition::Principle {
+                            rationale: def_rat, ..
+                        } = &mut def
+                        {
+                            *def_rat = None;
+                        }
+                        Box::new(def)
+                    })
+            });
+
+            let hierarchy = HierarchyFields {
+                category,
+                campaign,
+                ..HierarchyFields::default()
+            };
+
+            Ok(InlineSavePlan {
+                request: ChangeRequest {
+                    project_dir: project_dir.to_path_buf(),
+                    kind: Some(ChangeKind::Principle),
+                    record_id: Some(id.clone()),
+                    content: Some(statement),
+                    rationale: (!rationale.is_empty()).then_some(rationale),
+                    definition,
+                    hierarchy: (!hierarchy.is_empty()).then(|| Box::new(hierarchy)),
+                    actor,
+                    ..ChangeRequest::default()
+                },
+                success_note: format!(
+                    "Saved draft for {id} in whetstone/rulebook.json (press P to review/accept)."
+                ),
+                navigate_record: Some(id.clone()),
+                navigate_category: None,
+            })
+        }
+        EditorTarget::Rule { id } => {
+            let Some(existing) = find_rule(page, id) else {
+                return Err((0, format!("Rule {id} was not found.")));
+            };
+            let statement = val("statement");
+            let rationale = val("rationale");
+            let paths = split_csv(&val("paths"));
+
+            let mut rule_fields = RuleFields {
+                paths: Some(paths),
+                ..RuleFields::default()
+            };
+
+            if let Some(ex_field) = state.field("exclude") {
+                if ex_field.changed() {
+                    rule_fields.exclude = Some(split_csv(ex_field.trimmed()));
+                }
+            }
+
+            // Reconstruct enforcer only when one of its inline fields changed.
+            if let Ok(ChangeDefinition::Rule {
+                enforcer: existing_enforcer,
+                ..
+            }) = serde_json::from_value::<ChangeDefinition>(existing.edit.definition.clone())
+            {
+                let updated_enforcer = match existing_enforcer {
+                    Enforcer::Ast { .. } => {
+                        let q = state.field("ast_query");
+                        let l = state.field("ast_language");
+                        if q.is_some_and(FormField::changed) || l.is_some_and(FormField::changed) {
+                            let lang = val("ast_language");
+                            Some(Enforcer::Ast {
+                                query: val("ast_query"),
+                                language: (!lang.is_empty()).then_some(lang),
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    Enforcer::Lint { .. } => {
+                        let t = state.field("lint_tool");
+                        let c = state.field("lint_code");
+                        if t.is_some_and(FormField::changed) || c.is_some_and(FormField::changed) {
+                            Some(Enforcer::Lint {
+                                tool: val("lint_tool"),
+                                code: val("lint_code"),
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    Enforcer::Formatter { .. } => {
+                        if state.field("fmt_tool").is_some_and(FormField::changed) {
+                            Some(Enforcer::Formatter {
+                                tool: val("fmt_tool"),
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    Enforcer::Test { .. } => {
+                        if state.field("command").is_some_and(FormField::changed) {
+                            Some(Enforcer::Test {
+                                command: val("command"),
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    Enforcer::Validator { .. } => {
+                        if state.field("command").is_some_and(FormField::changed) {
+                            Some(Enforcer::Validator {
+                                command: val("command"),
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    Enforcer::Rubric { criteria, .. } => {
+                        if state.field("rubric_scope").is_some_and(FormField::changed) {
+                            Some(Enforcer::Rubric {
+                                scope: val("rubric_scope"),
+                                criteria,
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                };
+                rule_fields.enforcer = updated_enforcer;
+            }
+
+            let camp_val = val("campaign");
+            let campaign = if !camp_val.is_empty() {
+                Some(camp_val)
+            } else if existing.campaign.is_some() {
+                Some("none".into())
+            } else {
+                None
+            };
+            let hierarchy = HierarchyFields {
+                campaign,
+                ..HierarchyFields::default()
+            };
+
+            Ok(InlineSavePlan {
+                request: ChangeRequest {
+                    project_dir: project_dir.to_path_buf(),
+                    kind: Some(ChangeKind::Rule),
+                    record_id: Some(id.clone()),
+                    content: Some(statement),
+                    rationale: Some(rationale),
+                    rule: Some(Box::new(rule_fields)),
+                    hierarchy: (!hierarchy.is_empty()).then(|| Box::new(hierarchy)),
+                    actor,
+                    ..ChangeRequest::default()
+                },
+                success_note: format!(
+                    "Saved draft for {id} in whetstone/rulebook.json (press P to review/accept)."
+                ),
+                navigate_record: None,
+                navigate_category: None,
+            })
+        }
+        EditorTarget::Category { id } => {
+            let existing = page.categories.iter().find(|c| c.id == *id);
+            let statement = val("statement");
+            let owner_val = val("owner");
+            let owner = if !owner_val.is_empty() {
+                Some(owner_val)
+            } else if existing.and_then(|c| c.owner.as_deref()).is_some() {
+                Some("none".into())
+            } else {
+                None
+            };
+            let hierarchy = HierarchyFields {
+                owner,
+                ..HierarchyFields::default()
+            };
+            Ok(InlineSavePlan {
+                request: ChangeRequest {
+                    project_dir: project_dir.to_path_buf(),
+                    kind: Some(ChangeKind::Category),
+                    record_id: Some(id.clone()),
+                    content: (!statement.is_empty()).then_some(statement),
+                    hierarchy: (!hierarchy.is_empty()).then(|| Box::new(hierarchy)),
+                    actor,
+                    ..ChangeRequest::default()
+                },
+                success_note: format!(
+                    "Saved draft for category {id} in whetstone/rulebook.json (press P to review/accept)."
+                ),
+                navigate_record: None,
+                navigate_category: None,
+            })
+        }
+        EditorTarget::Campaign { id } => {
+            let statement = val("statement");
+            let rationale = val("rationale");
+            let status_raw = val("status").to_ascii_lowercase();
+            let status = match status_raw.as_str() {
+                "active" => CampaignStatus::Active,
+                "retired" => CampaignStatus::Retired,
+                _ => {
+                    return Err((
+                        field_idx("status"),
+                        "Status must be 'active' or 'retired'.".into(),
+                    ))
+                }
+            };
+            let hierarchy = HierarchyFields {
+                status: Some(status),
+                ..HierarchyFields::default()
+            };
+            Ok(InlineSavePlan {
+                request: ChangeRequest {
+                    project_dir: project_dir.to_path_buf(),
+                    kind: Some(ChangeKind::Campaign),
+                    record_id: Some(id.clone()),
+                    content: Some(statement),
+                    rationale: Some(rationale),
+                    hierarchy: Some(Box::new(hierarchy)),
+                    actor,
+                    ..ChangeRequest::default()
+                },
+                success_note: format!(
+                    "Saved draft for {id} in whetstone/rulebook.json (press P to review/accept)."
+                ),
+                navigate_record: None,
+                navigate_category: None,
+            })
+        }
+        EditorTarget::NewPrinciple => {
+            let id = val("record_id");
+            let statement = val("statement");
+            let rationale = val("rationale");
+            let cat_val = val("category");
+            let camp_val = val("campaign");
+            let hierarchy = HierarchyFields {
+                category: (!cat_val.is_empty()).then_some(cat_val),
+                campaign: (!camp_val.is_empty()).then_some(camp_val),
+                ..HierarchyFields::default()
+            };
+            Ok(InlineSavePlan {
+                request: ChangeRequest {
+                    project_dir: project_dir.to_path_buf(),
+                    kind: Some(ChangeKind::Principle),
+                    record_id: Some(id.clone()),
+                    content: Some(statement),
+                    rationale: (!rationale.is_empty()).then_some(rationale),
+                    hierarchy: (!hierarchy.is_empty()).then(|| Box::new(hierarchy)),
+                    actor,
+                    ..ChangeRequest::default()
+                },
+                success_note: format!(
+                    "Drafted {id} in whetstone/rulebook.json (press P to review/accept)."
+                ),
+                navigate_record: Some(id),
+                navigate_category: None,
+            })
+        }
+        EditorTarget::NewCategory => {
+            let id = val("record_id");
+            let statement = val("statement");
+            let owner_val = val("owner");
+            let hierarchy = HierarchyFields {
+                owner: (!owner_val.is_empty()).then_some(owner_val),
+                ..HierarchyFields::default()
+            };
+            Ok(InlineSavePlan {
+                request: ChangeRequest {
+                    project_dir: project_dir.to_path_buf(),
+                    kind: Some(ChangeKind::Category),
+                    record_id: Some(id.clone()),
+                    content: (!statement.is_empty()).then_some(statement),
+                    hierarchy: (!hierarchy.is_empty()).then(|| Box::new(hierarchy)),
+                    actor,
+                    ..ChangeRequest::default()
+                },
+                success_note: format!(
+                    "Drafted category {id} in whetstone/rulebook.json (press P to review/accept)."
+                ),
+                navigate_record: None,
+                navigate_category: Some(id),
+            })
+        }
+        EditorTarget::NewCampaign => {
+            let id = val("record_id");
+            let statement = val("statement");
+            let rationale = val("rationale");
+            let hierarchy = HierarchyFields {
+                status: Some(CampaignStatus::Active),
+                ..HierarchyFields::default()
+            };
+            Ok(InlineSavePlan {
+                request: ChangeRequest {
+                    project_dir: project_dir.to_path_buf(),
+                    kind: Some(ChangeKind::Campaign),
+                    record_id: Some(id.clone()),
+                    content: Some(statement),
+                    rationale: Some(rationale),
+                    hierarchy: Some(Box::new(hierarchy)),
+                    actor,
+                    ..ChangeRequest::default()
+                },
+                success_note: format!(
+                    "Drafted {id} in whetstone/rulebook.json (press P to review/accept)."
+                ),
+                navigate_record: Some(id),
+                navigate_category: None,
+            })
+        }
+        EditorTarget::NewSoftRubric { serves } => {
+            let id = val("record_id");
+            let statement = val("statement");
+            let rationale = val("rationale");
+            let paths = split_csv(&val("paths"));
+            let scope = val("rubric_scope");
+            let def = ChangeDefinition::Rule {
+                strength: Strength::Should,
+                tolerated: None,
+                enforcer: Enforcer::Rubric {
+                    scope,
+                    criteria: starter_rubric_criteria(),
+                },
+                examples: Vec::new(),
+                source: None,
+                paths,
+                exclude: None,
+                mode: crate::domain::RuleMode::Tree,
+                batch: None,
+                sweep: Some(SweepClass::Discuss),
+                sweep_priority: None,
+                sweep_unsure: Vec::new(),
+            };
+            Ok(InlineSavePlan {
+                request: ChangeRequest {
+                    project_dir: project_dir.to_path_buf(),
+                    kind: Some(ChangeKind::Rule),
+                    record_id: Some(id.clone()),
+                    content: Some(statement),
+                    rationale: Some(rationale),
+                    serves: serves.clone(),
+                    definition: Some(Box::new(def)),
+                    actor,
+                    ..ChangeRequest::default()
+                },
+                success_note: format!(
+                    "Drafted soft rubric {id} (press Enter on any criterion to customize)."
+                ),
+                navigate_record: Some(id),
+                navigate_category: None,
+            })
+        }
+        EditorTarget::NewHardRule { serves } => {
+            let id = val("record_id");
+            let statement = val("statement");
+            let rationale = val("rationale");
+            let kind = val("check_kind").to_ascii_lowercase();
+            let spec = val("check_spec");
+            let lang = val("language");
+            let paths = split_csv(&val("paths"));
+
+            let enforcer = match kind.as_str() {
+                "ast" => Enforcer::Ast {
+                    query: spec,
+                    language: (!lang.is_empty()).then_some(lang),
+                },
+                "lint" => {
+                    let Some((tool, code)) = spec.split_once(':').or_else(|| spec.split_once(' '))
+                    else {
+                        return Err((
+                            field_idx("check_spec"),
+                            "Lint target must be 'tool:code' (e.g. clippy:dead_code).".into(),
+                        ));
+                    };
+                    Enforcer::Lint {
+                        tool: tool.trim().to_string(),
+                        code: code.trim().to_string(),
+                    }
+                }
+                "formatter" => Enforcer::Formatter { tool: spec },
+                "test" => Enforcer::Test { command: spec },
+                "validator" | "script" | "command" => Enforcer::Validator { command: spec },
+                _ => {
+                    return Err((
+                        field_idx("check_kind"),
+                        "Check kind must be ast, lint, formatter, test, or validator.".into(),
+                    ))
+                }
+            };
+
+            let mut examples = Vec::new();
+            let flag_ex = val("flag_example");
+            if !flag_ex.is_empty() {
+                examples.push(RuleExample {
+                    input: flag_ex,
+                    expected: ExampleVerdict::Flag,
+                    reason: "Violates this rule.".into(),
+                    path: None,
+                    fixture: None,
+                });
+            }
+            let pass_ex = val("pass_example");
+            if !pass_ex.is_empty() {
+                examples.push(RuleExample {
+                    input: pass_ex,
+                    expected: ExampleVerdict::Pass,
+                    reason: "Satisfies this rule.".into(),
+                    path: None,
+                    fixture: None,
+                });
+            }
+
+            let def = ChangeDefinition::Rule {
+                strength: Strength::Should,
+                tolerated: None,
+                enforcer,
+                examples,
+                source: None,
+                paths,
+                exclude: None,
+                mode: crate::domain::RuleMode::Tree,
+                batch: None,
+                sweep: None,
+                sweep_priority: None,
+                sweep_unsure: Vec::new(),
+            };
+            Ok(InlineSavePlan {
+                request: ChangeRequest {
+                    project_dir: project_dir.to_path_buf(),
+                    kind: Some(ChangeKind::Rule),
+                    record_id: Some(id.clone()),
+                    content: Some(statement),
+                    rationale: Some(rationale),
+                    serves: serves.clone(),
+                    definition: Some(Box::new(def)),
+                    actor,
+                    ..ChangeRequest::default()
+                },
+                success_note: format!(
+                    "Drafted {id} in whetstone/rulebook.json (press P to review/accept)."
+                ),
+                navigate_record: Some(id),
+                navigate_category: None,
+            })
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewRecordKind {

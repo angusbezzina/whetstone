@@ -959,17 +959,28 @@ fn footer_shortcuts_accept_uppercase_and_lowercase_across_pages_and_modals() {
         Animator::settled(),
     );
 
-    // Home: Q/q quit, E/e edit, N/n new picker, M/m campaigns, C/c changelog, ? help.
+    // Home: Q/q quit, E/e open inline Mission editor (Esc closes), N/n new picker,
+    // M/m campaigns, C/c changelog, ? help.
     assert_eq!(app.handle_key(key(KeyCode::Char('Q'))), StepAction::Quit);
     assert_eq!(app.handle_key(key(KeyCode::Char('q'))), StepAction::Quit);
-    assert!(matches!(
+    assert_eq!(
         app.handle_key(key(KeyCode::Char('E'))),
-        StepAction::LaunchEditor { .. }
-    ));
-    assert!(matches!(
+        StepAction::Continue
+    );
+    assert!(matches!(app.overlay, Overlay::InlineEditor(_)));
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.overlay, Overlay::None);
+    assert_eq!(
         app.handle_key(key(KeyCode::Char('e'))),
+        StepAction::Continue
+    );
+    assert!(matches!(app.overlay, Overlay::InlineEditor(_)));
+    // Ctrl+O inside the inline editor remains an explicit `$EDITOR` fallback.
+    assert!(matches!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)),
         StepAction::LaunchEditor { .. }
     ));
+    assert_eq!(app.overlay, Overlay::None);
 
     // N / n opens New picker; Q / q closes Picker.
     app.handle_key(key(KeyCode::Char('N')));
@@ -1059,15 +1070,21 @@ fn footer_shortcuts_accept_uppercase_and_lowercase_across_pages_and_modals() {
     assert!(matches!(app.overlay, Overlay::Picker(_)));
     app.handle_key(key(KeyCode::Esc));
 
-    // E and e launch editor on Hard Rule.
-    assert!(matches!(
+    // E and e open inline Rule editor on Hard Rule (Esc returns cleanly to dash).
+    assert_eq!(
         app.handle_key(key(KeyCode::Char('E'))),
-        StepAction::LaunchEditor { .. }
-    ));
-    assert!(matches!(
+        StepAction::Continue
+    );
+    assert!(matches!(app.overlay, Overlay::InlineEditor(_)));
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.overlay, Overlay::None);
+    assert_eq!(
         app.handle_key(key(KeyCode::Char('e'))),
-        StepAction::LaunchEditor { .. }
-    ));
+        StepAction::Continue
+    );
+    assert!(matches!(app.overlay, Overlay::InlineEditor(_)));
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.overlay, Overlay::None);
 
     // Intentional case-sensitive pair: r opens Retire prompt, R reloads from disk.
     app.handle_key(key(KeyCode::Char('r')));
@@ -1227,13 +1244,22 @@ fn edit_works_on_home_without_purpose_and_on_implicit_category_and_setup_handles
     assert_eq!(app.current, Page::Contents);
     assert!(app.page.purpose.is_none() && app.page.mission.is_none());
 
-    // Pressing E on Home with no purpose returns the purpose template instead of failing.
-    let action = app.handle_key(key(KeyCode::Char('E')));
-    let StepAction::LaunchEditor { initial } = action else {
-        panic!("Expected LaunchEditor on Home without purpose, got {action:?}");
-    };
-    let parsed: serde_json::Value = serde_json::from_str(&initial).expect("valid json");
-    assert_eq!(parsed["kind"], "purpose");
+    // Pressing E on Home with no purpose opens the inline Mission / Purpose editor
+    // and saving drafts the mission directly through CommandService.
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('E'))),
+        StepAction::Continue
+    );
+    assert!(matches!(app.overlay, Overlay::InlineEditor(_)));
+    for ch in "Build dependable developer tools.".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    assert_eq!(
+        app.page.purpose.as_ref().map(|p| p.statement.as_str()),
+        Some("Build dependable developer tools.")
+    );
 
     // Pressing E on an implicit category (not yet in page.categories) returns a pre-populated template.
     let implicit_page = Page::Category {
@@ -1312,4 +1338,222 @@ fn redesigned_keymap_has_three_sections_clean_columns_and_scrolls_on_short_scree
     // Q closes Keymap cleanly.
     app.handle_key(key(KeyCode::Char('Q')));
     assert_eq!(app.overlay, Overlay::None);
+}
+
+#[test]
+fn inline_editors_wrap_whetstone_chrome_and_edit_mission_principles_and_rules() {
+    let repo = rich_repo();
+    let page = whetstone::service::load_page(repo.path()).expect("load page");
+    let mut app = App::from_page(
+        repo.path().to_path_buf(),
+        page,
+        false,
+        ActorKind::Person,
+        Theme { color: true },
+        Animator::settled(),
+    );
+
+    // 1. Home shows clear Mission edit cue + footer hint; pressing E opens inline block
+    //    WITH the Whetstone diamond logo, project title, orange block title, and Esc Back to Dash.
+    let home = render_text(&app, 104, 36);
+    assert!(
+        home.contains("E Edit mission"),
+        "Home should surface Mission edit cue:\n{home}"
+    );
+    assert!(
+        home.contains("E Mission"),
+        "Home footer should say E Mission:\n{home}"
+    );
+
+    app.handle_key(key(KeyCode::Char('E')));
+    assert!(matches!(app.overlay, Overlay::InlineEditor(_)));
+    let mission_editor = render_text(&app, 104, 32);
+    assert!(
+        mission_editor.contains("Whetstone v") && mission_editor.contains('▀'),
+        "Inline Mission editor keeps the Whetstone logo header visible:\n{mission_editor}"
+    );
+    assert!(
+        mission_editor.contains("Edit Mission / Purpose"),
+        "Inline block has clear title:\n{mission_editor}"
+    );
+    assert!(
+        mission_editor.contains("Enter Save Draft") && mission_editor.contains("Esc Back to Dash"),
+        "Inline block makes saving and escaping back to dash unmistakable:\n{mission_editor}"
+    );
+
+    // Clear Mission with Ctrl+U, press Enter -> validation keeps editor open & warns.
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(
+        matches!(app.overlay, Overlay::InlineEditor(_)),
+        "Validation error must keep inline editor open so edits are never lost"
+    );
+    assert!(
+        app.status
+            .as_ref()
+            .is_some_and(|s| s.warn && s.text.contains("Mission is required")),
+        "Expected Mission required status: {:?}",
+        app.status
+    );
+
+    // Type new mission, Tab to Rationale, clear and update it, press Enter to save.
+    for ch in "Ship fast, crystal-clear Rust software.".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for ch in "Clarity compounds across every change.".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    let updated_home = render_text(&app, 104, 36);
+    assert!(
+        updated_home.contains("Ship fast, crystal-clear Rust software."),
+        "Edited mission renders on Home:\n{updated_home}"
+    );
+    assert!(
+        updated_home.contains("Clarity compounds across every change."),
+        "Edited mission rationale renders on Home:\n{updated_home}"
+    );
+
+    // 2. Edit a Principle inline: breadcrumb bar stays visible above the inline block,
+    //    Esc cancels without modifying, and Ctrl+S saves Statement + Rationale while preserving yields_to.
+    app.turn_to(
+        Page::Principle {
+            category_id: "clarity".into(),
+            id: "principle.clean-code".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    app.handle_key(key(KeyCode::Char('e')));
+    let prin_editor = render_text(&app, 104, 32);
+    assert!(
+        prin_editor.contains("◆ Whetstone › Clean Code"),
+        "Principle inline editor keeps breadcrumb header visible:\n{prin_editor}"
+    );
+    assert!(
+        prin_editor.contains("Edit Principle · principle.clean-code"),
+        "Principle inline editor shows record id:\n{prin_editor}"
+    );
+    assert!(
+        prin_editor.contains("Esc Back to Dash"),
+        "Principle inline editor shows Esc Back to Dash:\n{prin_editor}"
+    );
+    // Test mid-text cursor editing (Home + insert prefix) and Esc cancel.
+    app.handle_key(key(KeyCode::Home));
+    for ch in "DISCARD ".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.overlay, Overlay::None);
+    assert_eq!(
+        app.page
+            .principles
+            .iter()
+            .find(|p| p.id == "principle.clean-code")
+            .expect("clean-code")
+            .statement,
+        "Leave no debug macros or vague names."
+    );
+
+    // Now edit and save with Ctrl+S.
+    app.handle_key(key(KeyCode::Char('e')));
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for ch in "Keep source free of debug macros and vague names.".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Tab));
+    for ch in "Readable code speeds up every review.".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    assert_eq!(app.overlay, Overlay::None);
+    let prin_after = render_text(&app, 104, 36);
+    assert!(
+        prin_after.contains("Keep source free of debug macros and vague names."),
+        "{prin_after}"
+    );
+    assert!(
+        prin_after.contains("Readable code speeds up every review."),
+        "{prin_after}"
+    );
+    assert!(
+        prin_after.contains("An incident fix outranks polish."),
+        "Preserved yields_to across inline principle edit:\n{prin_after}"
+    );
+
+    // 3. Edit a Hard Rule inline (and verify phone-width 46x24 stays clean with Esc Back visible).
+    app.turn_to(
+        Page::Rule {
+            category_id: "clarity".into(),
+            principle_id: Some("principle.clean-code".into()),
+            id: "rule.no-dbg".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    app.handle_key(key(KeyCode::Char('e')));
+    let rule_editor = render_text(&app, 104, 34);
+    assert!(
+        rule_editor.contains("◆ Whetstone › Clean Code › rule.no-dbg"),
+        "Rule inline editor keeps breadcrumb header visible:\n{rule_editor}"
+    );
+    assert!(
+        rule_editor.contains("Edit Rule · rule.no-dbg"),
+        "{rule_editor}"
+    );
+    assert!(rule_editor.contains("AST Query"), "{rule_editor}");
+    let phone_editor = render_text(&app, 46, 24);
+    assert!(
+        phone_editor.contains("Enter Save") && phone_editor.contains("Esc Back"),
+        "Phone-width inline editor keeps Save and Esc Back visible:\n{phone_editor}"
+    );
+    // Edit Statement and save.
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for ch in "Committed Rust source has no dbg! macro.".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    let rule_after = render_text(&app, 104, 38);
+    assert!(
+        rule_after.contains("Committed Rust source has no dbg! macro."),
+        "{rule_after}"
+    );
+    assert!(
+        rule_after.contains("Blocks if > 3 breaks"),
+        "Inline rule edit preserves strength and tolerance:\n{rule_after}"
+    );
+
+    // 4. Edit a Soft Rubric Rule inline: updates Rubric Scope while keeping all 3 criteria intact.
+    app.turn_to(
+        Page::Rule {
+            category_id: "clarity".into(),
+            principle_id: Some("principle.clean-code".into()),
+            id: "rule.clear-names".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    let soft_footer = render_text(&app, 104, 36);
+    assert!(
+        soft_footer.contains("E Rule"),
+        "Soft rubric footer exposes E Rule for inline rule editing:\n{soft_footer}"
+    );
+    app.handle_key(key(KeyCode::Char('e')));
+    // Tab 4 times to Rubric Scope (Statement -> Rationale -> Scope -> Except -> Rubric Scope)
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Tab));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for ch in "new public functions".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    assert_eq!(app.active_rubric_len(), 3);
+    let soft_after = render_text(&app, 104, 40);
+    assert!(
+        soft_after.contains("new public functions"),
+        "Inline soft rule edit updated Rubric Scope:\n{soft_after}"
+    );
 }

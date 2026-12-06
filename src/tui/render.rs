@@ -28,6 +28,7 @@ use super::book::{
     principle_tally, sibling_rule, title_case, Chapter, Page, PageTarget, UNCATEGORIZED_ID,
     UNLINKED_ID,
 };
+use super::editor::{EditorTarget, InlineEditorState};
 use super::theme::Theme;
 use super::{App, Overlay, PickerState, PromptState};
 
@@ -117,7 +118,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_subpage_header(frame, rows[0], app);
     }
 
-    if app.in_setup() {
+    if let Overlay::InlineEditor(editor) = &app.overlay {
+        draw_inline_editor(frame, rows[1], app, editor);
+    } else if app.in_setup() {
         draw_setup(frame, rows[1], app);
     } else {
         draw_page_body(frame, rows[1], app);
@@ -141,7 +144,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_footer(frame, rows[3], app);
 
     match &app.overlay {
-        Overlay::None => {}
+        Overlay::None | Overlay::InlineEditor(_) => {}
         Overlay::Search => draw_search_bar(frame, rows[0], app, show_full_header),
         Overlay::Pending { scroll } => draw_pending_overlay(frame, full, app, *scroll),
         Overlay::Health { selected } => draw_health_overlay(frame, full, app, *selected),
@@ -426,9 +429,21 @@ fn render_home_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usiz
     let purpose = app.page.purpose.as_ref().or(app.page.mission.as_ref());
     let banner = editorial_project_title(&app.page.header.project, prose_w);
     let underline_len = banner.chars().count().min(prose_w);
-    let mut title_spans = vec![Span::raw("  "), Span::styled(banner, theme.bold())];
+    let mut title_spans = vec![Span::raw("  "), Span::styled(banner.clone(), theme.bold())];
+    let mut title_used = 2 + banner.chars().count();
     if purpose.is_some_and(|p| p.lifecycle != "accepted") {
         title_spans.push(Span::styled("   (draft)", theme.draft()));
+        title_used += 10;
+    }
+    if app.editable() {
+        let cue = "E Edit mission";
+        let cue_len = cue.chars().count();
+        if title_used + cue_len + 4 <= width {
+            let pad = width.saturating_sub(title_used + cue_len + 2);
+            title_spans.push(Span::raw(" ".repeat(pad)));
+            title_spans.push(Span::styled("E", theme.key()));
+            title_spans.push(Span::styled(" Edit mission", theme.dim()));
+        }
     }
     lines.push(Line::from(title_spans));
     lines.push(Line::from(vec![
@@ -445,7 +460,7 @@ fn render_home_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usiz
     } else {
         push_wrapped(
             &mut lines,
-            "No mission set yet. Press E or N to draft one.",
+            "No mission set yet. Press E to edit mission.",
             prose_w,
             "  ",
             "  ",
@@ -1489,7 +1504,18 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     ]);
 
     let has_targets = !app.targets().is_empty();
-    let mut hints: Vec<(&str, &str)> = if app.in_setup() {
+    let mut hints: Vec<(&str, &str)> = if let Overlay::InlineEditor(editor) = &app.overlay {
+        let mut h = vec![
+            ("Enter", "Save Draft"),
+            ("Esc", "Back to Dash"),
+            ("Tab / ↑↓", "Field"),
+            ("←→", "Cursor"),
+        ];
+        if editor.raw_editor_initial.is_some() {
+            h.push(("Ctrl+O", "$EDITOR"));
+        }
+        h
+    } else if app.in_setup() {
         let mut h = vec![("↑↓", "Select")];
         if app.editable() {
             h.push(("Enter", "Act"));
@@ -1512,7 +1538,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             h.push(("P", "Pending"));
         }
         if app.editable() {
-            h.push(("E", "Edit"));
+            h.push(("E", "Mission"));
             h.push(("N", "New"));
         }
         h.push(("?", "Help"));
@@ -1527,6 +1553,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
                 h.push(("Enter", "Edit"));
                 h.push(("A", "Add"));
                 h.push(("X", "Remove"));
+                h.push(("E", "Rule"));
             }
         }
         if sibling_rule(&app.page, &app.current, -1).is_some()
@@ -2676,6 +2703,273 @@ fn draw_prompt_overlay(frame: &mut Frame, area: Rect, app: &App, prompt: &Prompt
     app.modal_max_scroll.set(Some(max_scroll));
 }
 
+/// Inline bordered editor block rendered right inside the Whetstone page body
+/// so the header/breadcrumbs above and the footer below stay visible and it is
+/// always unmistakable how to save or escape back to the dash.
+fn draw_inline_editor(frame: &mut Frame, area: Rect, app: &App, editor: &InlineEditorState) {
+    let theme = &app.theme;
+    let width = area.width as usize;
+
+    // On Home while editing the Mission / Purpose, keep the editorial project
+    // title + orange underline right above the inline editor block.
+    let top_offset: u16 = if matches!(app.current, Page::Contents)
+        && editor.target == EditorTarget::Purpose
+        && area.height >= 13
+    {
+        let prose_w = width.saturating_sub(4).max(20);
+        let banner = editorial_project_title(&app.page.header.project, prose_w);
+        let underline_len = banner.chars().count().min(prose_w);
+        let banner_lines = vec![
+            Line::from(""),
+            Line::from(vec![Span::raw("  "), Span::styled(banner, theme.bold())]),
+            Line::from(vec![
+                Span::raw("  "),
+                Span::styled("─".repeat(underline_len), theme.accent()),
+            ]),
+        ];
+        frame.render_widget(
+            Paragraph::new(banner_lines),
+            Rect {
+                x: area.x,
+                y: area.y,
+                width: area.width,
+                height: 3,
+            },
+        );
+        4
+    } else if area.height >= 11 {
+        1
+    } else {
+        0
+    };
+
+    let box_x = area.x.saturating_add(2);
+    let box_w = area.width.saturating_sub(4).max(24).min(area.width);
+    let box_y = area.y.saturating_add(top_offset);
+    let max_box_h = area.height.saturating_sub(top_offset).max(6);
+    // border(2) + inner horizontal padding(4)
+    let inner_w = (box_w as usize).saturating_sub(6).max(16);
+    let value_w = inner_w.saturating_sub(2).max(12);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if let Some(sub) = &editor.subtitle {
+        push_wrapped(&mut lines, sub, inner_w, "", "", theme.dim());
+        lines.push(Line::from(""));
+    }
+
+    let mut active_range: Option<(usize, usize)> = None;
+    for (idx, field) in editor.fields.iter().enumerate() {
+        let is_active = idx == editor.active;
+        let start_line = lines.len();
+
+        let mut label_spans = vec![Span::styled(
+            field.label.clone(),
+            if is_active { theme.bold() } else { theme.dim() },
+        )];
+        if field.required {
+            label_spans.push(Span::styled(" *", theme.accent_bold()));
+        }
+        lines.push(Line::from(label_spans));
+
+        if is_active {
+            let wrapped =
+                wrap_editable_text(&field.value, field.cursor, value_w.saturating_sub(1).max(8));
+            for (li, (seg, caret_col)) in wrapped.into_iter().enumerate() {
+                let prefix = if li == 0 {
+                    Span::styled("› ", theme.selected_cursor())
+                } else {
+                    Span::raw("  ")
+                };
+                if let Some(col) = caret_col {
+                    let split_byte = seg
+                        .char_indices()
+                        .nth(col)
+                        .map_or(seg.len(), |(byte_idx, _)| byte_idx);
+                    let (before, after) = seg.split_at(split_byte);
+                    let mut spans = vec![prefix];
+                    if !before.is_empty() {
+                        spans.push(Span::styled(before.to_string(), theme.bold()));
+                    }
+                    spans.push(Span::styled("▌", theme.accent()));
+                    if !after.is_empty() {
+                        spans.push(Span::styled(after.to_string(), theme.bold()));
+                    }
+                    lines.push(Line::from(spans));
+                } else {
+                    lines.push(Line::from(vec![prefix, Span::styled(seg, theme.bold())]));
+                }
+            }
+            push_wrapped(&mut lines, &field.hint, value_w, "  ", "  ", theme.dim());
+        } else if field.value.trim().is_empty() {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled("(none)", theme.dim()),
+            ]));
+        } else {
+            push_wrapped(&mut lines, &field.value, value_w, "  ", "  ", theme.fg());
+        }
+
+        let end_line = lines.len();
+        if is_active {
+            active_range = Some((start_line, end_line));
+        }
+        if idx + 1 < editor.fields.len() {
+            lines.push(Line::from(""));
+        }
+    }
+
+    // borders(2) + top_pad(1) + content + divider(1) + action_bar(1) = content + 5
+    let desired_h = (lines.len() as u16).saturating_add(5);
+    let box_h = desired_h.clamp(7, max_box_h);
+    let rect = Rect {
+        x: box_x,
+        y: box_y,
+        width: box_w,
+        height: box_h,
+    };
+
+    let title_style = theme.accent_bold().remove_modifier(Modifier::DIM);
+    let title_text = truncate(&editor.title, (box_w as usize).saturating_sub(6).max(12));
+    let block = Block::default()
+        .title(Span::styled(format!(" {title_text} "), title_style))
+        .title_style(title_style)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .border_style(theme.hairline());
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1), // Top breathing row inside inline block
+            Constraint::Min(1),    // Scrollable form fields
+            Constraint::Length(1), // Divider above action strip
+            Constraint::Length(1), // Action strip inside block
+        ])
+        .split(inner);
+
+    let body_rect = Rect {
+        x: sections[1].x.saturating_add(2),
+        y: sections[1].y,
+        width: sections[1].width.saturating_sub(4),
+        height: sections[1].height,
+    };
+    let max_scroll = (lines.len() as u16).saturating_sub(body_rect.height);
+    let scroll_y = active_range
+        .map(|(start, end)| {
+            let start = start as u16;
+            let end = end as u16;
+            let view_h = body_rect.height.max(1);
+            if end > view_h {
+                end.saturating_sub(view_h).min(start).min(max_scroll)
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0);
+    frame.render_widget(Paragraph::new(lines).scroll((scroll_y, 0)), body_rect);
+
+    let div_w = sections[2].width.saturating_sub(2) as usize;
+    let div_line = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("─".repeat(div_w), theme.hairline()),
+    ]);
+    frame.render_widget(Paragraph::new(div_line), sections[2]);
+
+    // Always keep Save and Esc Back visible first, even on narrow terminals.
+    let compact = sections[3].width < 56;
+    let mut actions: Vec<(&str, &str)> = if compact {
+        vec![("Enter", "Save"), ("Esc", "Back"), ("Tab", "Field")]
+    } else {
+        let mut a = vec![
+            ("Enter", "Save Draft"),
+            ("Esc", "Back to Dash"),
+            ("Tab", "Next Field"),
+        ];
+        if editor.raw_editor_initial.is_some() {
+            a.push(("Ctrl+O", "$EDITOR"));
+        }
+        a
+    };
+    let scroll_badge = (max_scroll > 0).then_some("↕");
+    let badge_reserve = scroll_badge.map_or(0, |b| b.chars().count() + 3);
+    let foot_avail = (sections[3].width as usize).saturating_sub(4 + badge_reserve);
+    while actions.len() > 2 {
+        let total: usize = actions
+            .iter()
+            .map(|(k, v)| k.chars().count() + 1 + v.chars().count())
+            .sum::<usize>()
+            + actions.len().saturating_sub(1) * 3;
+        if total <= foot_avail {
+            break;
+        }
+        actions.pop();
+    }
+    let mut foot_spans = vec![Span::raw("  ")];
+    let mut used = 2usize;
+    for (idx, (k, v)) in actions.into_iter().enumerate() {
+        if idx > 0 {
+            foot_spans.push(Span::raw("   "));
+            used += 3;
+        }
+        used += k.chars().count() + 1 + v.chars().count();
+        foot_spans.push(Span::styled(k.to_string(), theme.key()));
+        foot_spans.push(Span::styled(format!(" {v}"), theme.dim()));
+    }
+    if let Some(badge) = scroll_badge {
+        let b_len = badge.chars().count();
+        let row_w = sections[3].width as usize;
+        if used + b_len + 4 <= row_w {
+            let pad = row_w.saturating_sub(used + b_len + 2);
+            foot_spans.push(Span::raw(" ".repeat(pad)));
+            foot_spans.push(Span::styled(badge, theme.dim()));
+        }
+    }
+    frame.render_widget(Paragraph::new(Line::from(foot_spans)), sections[3]);
+}
+
+/// Wrap an editable single-paragraph value while preserving spaces and
+/// reporting the exact `(line, char_col)` where the insertion caret lands.
+fn wrap_editable_text(text: &str, cursor: usize, max_width: usize) -> Vec<(String, Option<usize>)> {
+    let width = max_width.max(8);
+    let chars: Vec<char> = text.chars().collect();
+    let caret = cursor.min(chars.len());
+    if chars.is_empty() {
+        return vec![(String::new(), Some(0))];
+    }
+
+    let mut out: Vec<(String, Option<usize>)> = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let remaining = chars.len() - start;
+        let end = if remaining <= width {
+            chars.len()
+        } else {
+            // Prefer breaking right after the last space within `width`.
+            let limit = start + width;
+            let mut break_at = None;
+            for i in (start..limit).rev() {
+                if chars[i] == ' ' {
+                    break_at = Some(i + 1);
+                    break;
+                }
+            }
+            break_at.unwrap_or(limit)
+        };
+        let seg: String = chars[start..end].iter().collect();
+        let caret_in_seg =
+            if caret >= start && (caret < end || (end == chars.len() && caret == end)) {
+                Some(caret - start)
+            } else {
+                None
+            };
+        out.push((seg, caret_in_seg));
+        start = end;
+    }
+    out
+}
+
 fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
     let theme = &app.theme;
     let max_w = 80;
@@ -2708,10 +3002,14 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
         (
             "Editing & Rubrics",
             &[
-                ("E", "Edit current entry in $EDITOR"),
-                ("N", "Draft a new rule, rubric, principle, or campaign"),
+                ("E", "Edit mission, principle, rule, or category inline"),
+                (
+                    "N",
+                    "Draft a new rule, rubric, principle, or campaign inline",
+                ),
                 ("A / X", "Add or remove criterion on a soft rubric"),
                 ("S / V", "Change rule strength or link to a principle"),
+                ("Ctrl+O", "Open raw JSON in $EDITOR from any inline editor"),
                 (
                     "r / Shift+R",
                     "Retire entry (r) or reload from disk (Shift+R)",
