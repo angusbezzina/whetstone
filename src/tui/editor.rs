@@ -13,7 +13,7 @@ use crate::domain::ActorKind;
 use crate::projection::page::PageView;
 use crate::service::{ChangeDefinition, ChangeKind, ChangeRequest, HierarchyFields, RuleFields};
 
-use super::book::{find_campaign, find_principle, find_rule, Page};
+use super::book::{find_campaign, find_principle, find_rule, Page, UNCATEGORIZED_ID, UNLINKED_ID};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewRecordKind {
@@ -209,12 +209,15 @@ pub fn template_for_new(kind: NewRecordKind, serves_principle: Option<&str>) -> 
 pub fn template_for_edit(page: &PageView, current: &Page) -> Option<String> {
     let value = match current {
         Page::Contents => {
-            let purpose = page.purpose.as_ref().or(page.mission.as_ref())?;
-            json!({
-                "kind": "purpose",
-                "content": purpose.statement,
-                "rationale": purpose.rationale,
-            })
+            if let Some(purpose) = page.purpose.as_ref().or(page.mission.as_ref()) {
+                json!({
+                    "kind": "purpose",
+                    "content": purpose.statement,
+                    "rationale": purpose.rationale,
+                })
+            } else {
+                return Some(template_for_new(NewRecordKind::Purpose, None));
+            }
         }
         Page::Campaign { id } => {
             let campaign = find_campaign(page, id)?;
@@ -233,15 +236,27 @@ pub fn template_for_edit(page: &PageView, current: &Page) -> Option<String> {
             })
         }
         Page::Category { id } => {
-            let category = page.categories.iter().find(|entry| entry.id == *id)?;
-            json!({
-                "kind": "category",
-                "record_id": category.id,
-                "content": category.statement,
-                "hierarchy": {
-                    "owner": category.owner,
-                }
-            })
+            if let Some(category) = page.categories.iter().find(|entry| entry.id == *id) {
+                json!({
+                    "kind": "category",
+                    "record_id": category.id,
+                    "content": category.statement,
+                    "hierarchy": {
+                        "owner": category.owner,
+                    }
+                })
+            } else if id == UNCATEGORIZED_ID || id == UNLINKED_ID {
+                return None;
+            } else {
+                json!({
+                    "kind": "category",
+                    "record_id": id,
+                    "content": null,
+                    "hierarchy": {
+                        "owner": null,
+                    }
+                })
+            }
         }
         Page::Principle { id, .. } => {
             let principle = find_principle(page, id)?;

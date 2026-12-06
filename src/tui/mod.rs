@@ -34,6 +34,7 @@ use crate::service::{
 use self::anim::{Animator, TurnDir};
 use self::book::{
     find_rule, page_for_record, page_targets, parent_page, sibling_rule, Page, PageTarget,
+    UNCATEGORIZED_ID, UNLINKED_ID,
 };
 use self::editor::{
     open_in_editor, parse_draft, template_for_edit, template_for_new, NewRecordKind,
@@ -117,7 +118,7 @@ pub enum Overlay {
     Health { selected: usize },
     Picker(PickerState),
     Prompt(PromptState),
-    Help,
+    Help { scroll: u16 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +142,8 @@ pub struct App {
     pub max_scroll: Cell<Option<u16>>,
     /// Last measured maximum horizontal scroll offset for the active page viewport.
     pub max_scroll_x: Cell<Option<u16>>,
+    /// Last measured maximum vertical scroll offset for the active modal viewport.
+    pub modal_max_scroll: Cell<Option<u16>>,
     pub search: String,
     pub show_details: bool,
     pub overlay: Overlay,
@@ -184,6 +187,7 @@ impl App {
             scroll_x: 0,
             max_scroll: Cell::new(None),
             max_scroll_x: Cell::new(None),
+            modal_max_scroll: Cell::new(None),
             search: String::new(),
             show_details: false,
             overlay: Overlay::None,
@@ -208,6 +212,13 @@ impl App {
 
     fn clamp_scroll_x(&self, next: u16) -> u16 {
         match self.max_scroll_x.get() {
+            Some(max) => next.min(max),
+            None => next,
+        }
+    }
+
+    fn clamp_modal_scroll(&self, next: u16) -> u16 {
+        match self.modal_max_scroll.get() {
             Some(max) => next.min(max),
             None => next,
         }
@@ -296,7 +307,7 @@ impl App {
             Ok(request) => {
                 let response = self.apply_change(
                     request,
-                    "Saved as a draft in whetstone/rulebook.json (press p to review/accept).",
+                    "Saved as a draft in whetstone/rulebook.json (press P to review/accept).",
                 );
                 if response.state == ServiceState::NeedsInput && !allow_unvalidated {
                     self.refused_draft = Some(text);
@@ -322,17 +333,14 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return StepAction::Continue;
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c' | 'C'))
+        {
             return StepAction::Quit;
         }
 
         match self.overlay.clone() {
-            Overlay::Help => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
-                    self.overlay = Overlay::None;
-                }
-                return StepAction::Continue;
-            }
+            Overlay::Help { scroll } => return self.handle_help_key(key, scroll),
             Overlay::Search => return self.handle_search_key(key),
             Overlay::Pending { scroll } => return self.handle_pending_key(key, scroll),
             Overlay::Health { selected } => return self.handle_health_key(key, selected),
@@ -371,20 +379,65 @@ impl App {
         StepAction::Continue
     }
 
+    fn handle_help_key(&mut self, key: KeyEvent, scroll: u16) -> StepAction {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('?' | 'q' | 'Q') => {
+                self.modal_max_scroll.set(None);
+                self.overlay = Overlay::None;
+            }
+            KeyCode::Down | KeyCode::Char('j' | 'J') => {
+                self.overlay = Overlay::Help {
+                    scroll: self.clamp_modal_scroll(scroll.saturating_add(1)),
+                };
+            }
+            KeyCode::Up | KeyCode::Char('k' | 'K') => {
+                self.overlay = Overlay::Help {
+                    scroll: self.clamp_modal_scroll(scroll).saturating_sub(1),
+                };
+            }
+            KeyCode::PageDown => {
+                self.overlay = Overlay::Help {
+                    scroll: self.clamp_modal_scroll(scroll.saturating_add(8)),
+                };
+            }
+            KeyCode::PageUp => {
+                self.overlay = Overlay::Help {
+                    scroll: self.clamp_modal_scroll(scroll).saturating_sub(8),
+                };
+            }
+            _ => {}
+        }
+        StepAction::Continue
+    }
+
     fn handle_pending_key(&mut self, key: KeyEvent, scroll: u16) -> StepAction {
         match key.code {
-            KeyCode::Esc | KeyCode::Char('p' | 'q') => self.overlay = Overlay::None,
-            KeyCode::Down | KeyCode::Char('j') => {
+            KeyCode::Esc | KeyCode::Char('p' | 'P' | 'q' | 'Q') => {
+                self.modal_max_scroll.set(None);
+                self.overlay = Overlay::None;
+            }
+            KeyCode::Down | KeyCode::Char('j' | 'J') => {
                 self.overlay = Overlay::Pending {
-                    scroll: scroll.saturating_add(1),
+                    scroll: self.clamp_modal_scroll(scroll.saturating_add(1)),
                 };
             }
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up | KeyCode::Char('k' | 'K') => {
                 self.overlay = Overlay::Pending {
-                    scroll: scroll.saturating_sub(1),
+                    scroll: self.clamp_modal_scroll(scroll).saturating_sub(1),
                 };
             }
-            KeyCode::Char('a') if self.editable() && self.page.pending.is_some() => {
+            KeyCode::PageDown => {
+                self.overlay = Overlay::Pending {
+                    scroll: self.clamp_modal_scroll(scroll.saturating_add(8)),
+                };
+            }
+            KeyCode::PageUp => {
+                self.overlay = Overlay::Pending {
+                    scroll: self.clamp_modal_scroll(scroll).saturating_sub(8),
+                };
+            }
+            KeyCode::Char('a' | 'A') if self.editable() && self.page.pending.is_some() => {
+                self.modal_max_scroll.set(None);
                 self.overlay = Overlay::Prompt(PromptState {
                     title: "Accept pending changes".into(),
                     hint: "Optional commit rationale (Enter commits whetstone/rulebook.json and nothing else)".into(),
@@ -393,7 +446,7 @@ impl App {
                     required: false,
                 });
             }
-            KeyCode::Char('w') if self.editable() && self.page.pending.is_some() => {
+            KeyCode::Char('w' | 'W') if self.editable() && self.page.pending.is_some() => {
                 let request = ChangeRequest {
                     project_dir: self.project_dir.clone(),
                     withdraw: true,
@@ -405,6 +458,7 @@ impl App {
                     "Withdrawn: whetstone/rulebook.json restored to its last commit.",
                 );
                 if response.state == ServiceState::Success {
+                    self.modal_max_scroll.set(None);
                     self.overlay = Overlay::None;
                 }
             }
@@ -416,13 +470,16 @@ impl App {
     fn handle_health_key(&mut self, key: KeyEvent, selected: usize) -> StepAction {
         let total = self.page.health.items.len();
         match key.code {
-            KeyCode::Esc | KeyCode::Char('!' | 'q') => self.overlay = Overlay::None,
-            KeyCode::Down | KeyCode::Char('j') if total > 0 => {
+            KeyCode::Esc | KeyCode::Char('!' | 'q' | 'Q') => {
+                self.modal_max_scroll.set(None);
+                self.overlay = Overlay::None;
+            }
+            KeyCode::Down | KeyCode::Char('j' | 'J') if total > 0 => {
                 self.overlay = Overlay::Health {
                     selected: (selected + 1).min(total - 1),
                 };
             }
-            KeyCode::Up | KeyCode::Char('k') if total > 0 => {
+            KeyCode::Up | KeyCode::Char('k' | 'K') if total > 0 => {
                 self.overlay = Overlay::Health {
                     selected: selected.saturating_sub(1),
                 };
@@ -430,32 +487,48 @@ impl App {
             KeyCode::Enter => {
                 if let Some(item) = self.page.health.items.get(selected).cloned() {
                     if let Some(record_id) = item.records.first() {
+                        self.modal_max_scroll.set(None);
                         self.overlay = Overlay::None;
                         if let Some(dest) = page_for_record(&self.page, record_id) {
                             self.turn_to(dest, TurnDir::Forward);
-                        }
-                    } else if self.editable() && matches!(item.kind, "gates" | "ci") {
-                        let response = CommandService.execute(ServiceRequest::Init(InitRequest {
-                            project_dir: self.project_dir.clone(),
-                            request_id: None,
-                            action: InitAction::Wire,
-                            mission: None,
-                            principles: Vec::new(),
-                            custom_principles: Vec::new(),
-                            starters: Vec::new(),
-                            dry_run: false,
-                            hooks: true,
-                            ci: true,
-                        }));
-                        self.reload();
-                        self.set_status(response.summary, response.state != ServiceState::Success);
-                        if self.page.health.items.is_empty() {
-                            self.overlay = Overlay::None;
                         } else {
-                            self.overlay = Overlay::Health {
-                                selected: selected.min(self.page.health.items.len() - 1),
-                            };
+                            self.set_status(format!("Record {record_id} was not found."), true);
                         }
+                    } else if matches!(item.kind, "gates" | "ci") {
+                        if self.editable() {
+                            let response =
+                                CommandService.execute(ServiceRequest::Init(InitRequest {
+                                    project_dir: self.project_dir.clone(),
+                                    request_id: None,
+                                    action: InitAction::Wire,
+                                    mission: None,
+                                    principles: Vec::new(),
+                                    custom_principles: Vec::new(),
+                                    starters: Vec::new(),
+                                    dry_run: false,
+                                    hooks: true,
+                                    ci: true,
+                                }));
+                            self.reload();
+                            self.set_status(
+                                response.summary,
+                                response.state != ServiceState::Success,
+                            );
+                            if self.page.health.items.is_empty() {
+                                self.modal_max_scroll.set(None);
+                                self.overlay = Overlay::None;
+                            } else {
+                                self.overlay = Overlay::Health {
+                                    selected: selected.min(self.page.health.items.len() - 1),
+                                };
+                            }
+                        } else {
+                            self.set_status("Read-only mode: cannot wire Git hooks & CI.", true);
+                        }
+                    } else if let Some(fix) = &item.fix {
+                        self.set_status(format!("Fix: {fix}"), false);
+                    } else {
+                        self.set_status("No record to open for this issue.", false);
                     }
                 }
             }
@@ -467,12 +540,15 @@ impl App {
     fn handle_picker_key(&mut self, key: KeyEvent, mut picker: PickerState) -> StepAction {
         let total = picker.options.len();
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.overlay = Overlay::None,
-            KeyCode::Down | KeyCode::Char('j') if total > 0 => {
+            KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
+                self.modal_max_scroll.set(None);
+                self.overlay = Overlay::None;
+            }
+            KeyCode::Down | KeyCode::Char('j' | 'J') if total > 0 => {
                 picker.selected = (picker.selected + 1).min(total - 1);
                 self.overlay = Overlay::Picker(picker);
             }
-            KeyCode::Up | KeyCode::Char('k') if total > 0 => {
+            KeyCode::Up | KeyCode::Char('k' | 'K') if total > 0 => {
                 picker.selected = picker.selected.saturating_sub(1);
                 self.overlay = Overlay::Picker(picker);
             }
@@ -763,8 +839,11 @@ impl App {
             .map_or(0, |setup| setup.starters.len());
         let total = starters_len + 3;
         match key.code {
-            KeyCode::Char('q') => return StepAction::Quit,
-            KeyCode::Char('?') => self.overlay = Overlay::Help,
+            KeyCode::Char('q' | 'Q') => return StepAction::Quit,
+            KeyCode::Char('?') => {
+                self.modal_max_scroll.set(None);
+                self.overlay = Overlay::Help { scroll: 0 };
+            }
             KeyCode::Esc => {
                 if self.status.is_some() {
                     self.status = None;
@@ -773,24 +852,37 @@ impl App {
                     self.anim.trigger_turn(TurnDir::Forward);
                 }
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            KeyCode::Down | KeyCode::Char('j' | 'J') => {
                 self.setup_cursor = (self.setup_cursor + 1).min(total.saturating_sub(1));
             }
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up | KeyCode::Char('k' | 'K') => {
                 self.setup_cursor = self.setup_cursor.saturating_sub(1);
             }
-            KeyCode::Char('p') if self.page.pending.is_some() => {
-                self.overlay = Overlay::Pending { scroll: 0 };
+            KeyCode::Char('p' | 'P') => {
+                if self.page.pending.is_some() {
+                    self.modal_max_scroll.set(None);
+                    self.overlay = Overlay::Pending { scroll: 0 };
+                } else {
+                    self.set_status(
+                        "No pending changes yet; draft a purpose or starter rule first.",
+                        false,
+                    );
+                }
             }
-            KeyCode::Char('a') if self.editable() && self.page.pending.is_some() => {
-                self.overlay = Overlay::Prompt(PromptState {
-                    title: "Accept first rulebook".into(),
-                    hint: "Optional commit rationale (Enter commits whetstone/rulebook.json)"
-                        .into(),
-                    kind: PromptKind::AcceptRationale,
-                    input: String::new(),
-                    required: false,
-                });
+            KeyCode::Char('a' | 'A') if self.editable() => {
+                if self.page.pending.is_some() {
+                    self.modal_max_scroll.set(None);
+                    self.overlay = Overlay::Prompt(PromptState {
+                        title: "Accept first rulebook".into(),
+                        hint: "Optional commit rationale (Enter commits whetstone/rulebook.json)"
+                            .into(),
+                        kind: PromptKind::AcceptRationale,
+                        input: String::new(),
+                        required: false,
+                    });
+                } else {
+                    self.set_status("Draft a purpose and at least one rule first.", true);
+                }
             }
             KeyCode::Enter if self.editable() => {
                 if self.setup_cursor == 0 {
@@ -869,7 +961,7 @@ impl App {
         let rubric_len = self.active_rubric_len();
 
         match key.code {
-            KeyCode::Char('q') => return StepAction::Quit,
+            KeyCode::Char('q' | 'Q') => return StepAction::Quit,
             KeyCode::Esc => {
                 if self.status.is_some() {
                     self.status = None;
@@ -906,13 +998,13 @@ impl App {
             KeyCode::Enter if rubric_len > 0 && self.editable() => {
                 self.open_rubric_criterion_picker();
             }
-            KeyCode::Char('a') if rubric_len > 0 && self.editable() => {
+            KeyCode::Char('a' | 'A') if rubric_len > 0 && self.editable() => {
                 self.open_add_rubric_criterion_prompt();
             }
-            KeyCode::Char('x') if rubric_len > 0 && self.editable() => {
+            KeyCode::Char('x' | 'X') if rubric_len > 0 && self.editable() => {
                 self.remove_selected_rubric_criterion();
             }
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') if has_list => {
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l' | 'L') if has_list => {
                 if let Some(target) = targets.get(self.cursor).cloned() {
                     self.open_target(target);
                 }
@@ -923,7 +1015,7 @@ impl App {
                     self.open_target(target);
                 }
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            KeyCode::Down | KeyCode::Char('j' | 'J') => {
                 if has_list {
                     if self.cursor + 1 < targets.len() {
                         self.cursor += 1;
@@ -938,7 +1030,7 @@ impl App {
                     self.scroll = self.clamp_scroll(self.scroll.saturating_add(2));
                 }
             }
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up | KeyCode::Char('k' | 'K') => {
                 if has_list {
                     self.cursor = self.cursor.saturating_sub(1);
                 } else if rubric_len > 0 {
@@ -979,15 +1071,16 @@ impl App {
                     self.turn_to(Page::Campaigns, TurnDir::Forward);
                 }
             }
-            KeyCode::Char('d') => {
+            KeyCode::Char('d' | 'D') => {
                 self.show_details = !self.show_details;
                 self.max_scroll.set(None);
             }
             KeyCode::Char('/') => {
                 self.overlay = Overlay::Search;
             }
-            KeyCode::Char('p') => {
+            KeyCode::Char('p' | 'P') => {
                 if self.page.pending.is_some() {
+                    self.modal_max_scroll.set(None);
                     self.overlay = Overlay::Pending { scroll: 0 };
                 } else {
                     self.set_status(
@@ -997,40 +1090,52 @@ impl App {
                 }
             }
             KeyCode::Char('!') => {
+                self.modal_max_scroll.set(None);
                 self.overlay = Overlay::Health { selected: 0 };
             }
             KeyCode::Char('?') => {
-                self.overlay = Overlay::Help;
+                self.modal_max_scroll.set(None);
+                self.overlay = Overlay::Help { scroll: 0 };
             }
-            KeyCode::Char('f') => {
+            KeyCode::Char('f' | 'F') => {
                 self.run_fixtures();
             }
             KeyCode::Char('R') => {
                 self.reload();
                 self.set_status("Reloaded whetstone/rulebook.json.", false);
             }
-            KeyCode::Char('U') if self.editable() => {
+            KeyCode::Char('u' | 'U') if self.editable() => {
                 if let Some(draft) = self.refused_draft.take() {
                     self.apply_editor_text(draft, true);
                 }
             }
-            KeyCode::Char('s') if self.editable() => {
+            KeyCode::Char('s' | 'S') if self.editable() => {
                 self.open_strength_picker();
             }
-            KeyCode::Char('v') if self.editable() => {
+            KeyCode::Char('v' | 'V') if self.editable() => {
                 self.open_serves_picker();
             }
-            KeyCode::Char('n') if self.editable() => {
+            KeyCode::Char('n' | 'N') if self.editable() => {
                 self.open_new_picker();
             }
-            KeyCode::Char('e') if self.editable() => {
+            KeyCode::Char('e' | 'E') if self.editable() => {
                 if let Some(initial) = template_for_edit(&self.page, &self.current) {
                     return StepAction::LaunchEditor { initial };
                 }
-                self.set_status(
-                    "Turn to Contents, a Campaign, a Category, a Principle or a Rule to edit.",
-                    true,
-                );
+                if matches!(
+                    &self.current,
+                    Page::Category { id } if id == UNCATEGORIZED_ID || id == UNLINKED_ID
+                ) {
+                    self.set_status(
+                        "This is a synthetic grouping; press N to create a named category.",
+                        true,
+                    );
+                } else {
+                    self.set_status(
+                        "Turn to Home, a Campaign, a Category, a Principle or a Rule to edit.",
+                        true,
+                    );
+                }
             }
             KeyCode::Char('r') if self.editable() => {
                 let target = match &self.current {
@@ -1038,6 +1143,7 @@ impl App {
                     _ => None,
                 };
                 if let Some(id) = target {
+                    self.modal_max_scroll.set(None);
                     self.overlay = Overlay::Prompt(PromptState {
                         title: format!("Retire {id}"),
                         hint: "Why retire it? The reason stays in the rulebook and commit.".into(),
@@ -1045,6 +1151,11 @@ impl App {
                         input: String::new(),
                         required: true,
                     });
+                } else {
+                    self.set_status(
+                        "Open a principle or rule to retire it, or press Shift+R to reload.",
+                        false,
+                    );
                 }
             }
             _ => {}
@@ -1162,7 +1273,7 @@ impl App {
         };
         let rule_id = rule_id.clone();
         if self.page.principles.is_empty() {
-            self.set_status("No principles held yet; press n to add one.", true);
+            self.set_status("No principles held yet; press N to add one.", true);
             return;
         }
         let current = find_rule(&self.page, &rule_id)

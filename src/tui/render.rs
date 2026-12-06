@@ -25,7 +25,8 @@ use crate::proof::ProofState;
 use super::anim::{render_gate_pass_stages, render_stone_logo, ticker_slice};
 use super::book::{
     chapters, find_campaign, find_principle, find_rule, has_multiple_categories, plural,
-    principle_tally, sibling_rule, title_case, Chapter, Page, PageTarget,
+    principle_tally, sibling_rule, title_case, Chapter, Page, PageTarget, UNCATEGORIZED_ID,
+    UNLINKED_ID,
 };
 use super::theme::Theme;
 use super::{App, Overlay, PickerState, PromptState};
@@ -146,7 +147,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Overlay::Health { selected } => draw_health_overlay(frame, full, app, *selected),
         Overlay::Picker(picker) => draw_picker_overlay(frame, full, app, picker),
         Overlay::Prompt(prompt) => draw_prompt_overlay(frame, full, app, prompt),
-        Overlay::Help => draw_help_overlay(frame, full, app),
+        Overlay::Help { scroll } => draw_help_overlay(frame, full, app, *scroll),
     }
 }
 
@@ -1468,16 +1469,22 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled("─".repeat(width.saturating_sub(4)), theme.hairline()),
     ]);
 
+    let has_targets = !app.targets().is_empty();
     let mut hints: Vec<(&str, &str)> = if app.in_setup() {
-        vec![
-            ("↑↓", "Select"),
-            ("Enter", "Act"),
-            ("A", "Accept"),
-            ("Esc", "Home"),
-            ("Q", "Quit"),
-        ]
+        let mut h = vec![("↑↓", "Select")];
+        if app.editable() {
+            h.push(("Enter", "Act"));
+            h.push(("A", "Accept"));
+        }
+        h.push(("Esc", "Home"));
+        h.push(("Q", "Quit"));
+        h
     } else if matches!(app.current, Page::Contents) {
-        let mut h = vec![("↑↓", "Select"), ("Enter", "Open")];
+        let mut h = Vec::new();
+        if has_targets {
+            h.push(("↑↓", "Select"));
+            h.push(("Enter", "Open"));
+        }
         if !app.page.campaigns.is_empty() {
             h.push(("M", "Campaigns"));
         }
@@ -1530,18 +1537,42 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         Page::Changelog | Page::Retired | Page::Campaigns
     ) {
         let mut h = vec![("←", "Back")];
-        if matches!(app.current, Page::Campaigns) {
+        if matches!(app.current, Page::Campaigns) && has_targets {
+            h.push(("↑↓", "Select"));
             h.push(("Enter", "Open"));
         }
         h.push(("H", "Home"));
+        if matches!(app.current, Page::Campaigns) && app.editable() {
+            h.push(("N", "New"));
+        }
         h.push(("?", "Help"));
         h.push(("Q", "Quit"));
         h
     } else {
-        let mut h = vec![("←", "Back"), ("↑↓", "Select"), ("Enter", "Open")];
+        let mut h = vec![("←", "Back")];
+        if has_targets {
+            h.push(("↑↓", "Select"));
+            h.push(("Enter", "Open"));
+        }
+        if matches!(app.current, Page::Principle { .. }) {
+            h.push((
+                "D",
+                if app.show_details {
+                    "Hide Metadata"
+                } else {
+                    "Metadata"
+                },
+            ));
+        }
         h.push(("C", "Changelog"));
         if app.editable() {
-            h.push(("E", "Edit"));
+            let can_edit = !matches!(
+                &app.current,
+                Page::Category { id } if id == UNCATEGORIZED_ID || id == UNLINKED_ID
+            );
+            if can_edit {
+                h.push(("E", "Edit"));
+            }
             h.push(("N", "New"));
         }
         h.push(("?", "Help"));
@@ -2145,8 +2176,18 @@ fn draw_search_bar(frame: &mut Frame, header_area: Rect, app: &App, full_header:
     frame.render_widget(Paragraph::new(line), bar);
 }
 
+/// Visible body line capacity inside `draw_modal_frame` for a given area and line count.
+fn modal_body_height(area: Rect, line_count: usize) -> u16 {
+    let desired_h = (line_count as u16).saturating_add(6);
+    let max_h = area.height.saturating_sub(4).max(8).min(area.height);
+    let modal_h = desired_h.clamp(8, max_h);
+    // borders(2) + top_pad(1) + divider(1) + footer(1) = 5
+    modal_h.saturating_sub(5).max(1)
+}
+
 /// Shared modal shell: orange title, clean border, inner padding, auto-sized
 /// height, clamped scroll, and a pinned bottom footer row separated by a hairline.
+/// Returns the measured maximum vertical scroll offset for the modal body.
 #[allow(clippy::too_many_arguments)]
 fn draw_modal_frame(
     frame: &mut Frame,
@@ -2157,7 +2198,7 @@ fn draw_modal_frame(
     scroll: u16,
     max_width: u16,
     theme: &Theme,
-) {
+) -> u16 {
     let modal_w = area
         .width
         .saturating_sub(4)
@@ -2239,6 +2280,7 @@ fn draw_modal_frame(
         foot_spans.push(Span::styled(format!(" {v}"), theme.dim()));
     }
     frame.render_widget(Paragraph::new(Line::from(foot_spans)), sections[3]);
+    max_scroll
 }
 
 fn modal_inner_width(area: Rect, max_width: u16) -> usize {
@@ -2335,7 +2377,7 @@ fn draw_pending_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
     } else {
         vec![("↑↓", "Scroll"), ("Esc", "Close")]
     };
-    draw_modal_frame(
+    let max_scroll = draw_modal_frame(
         frame,
         area,
         "Pending Drafts",
@@ -2345,6 +2387,7 @@ fn draw_pending_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
         max_w,
         theme,
     );
+    app.modal_max_scroll.set(Some(max_scroll));
 }
 
 fn draw_health_overlay(frame: &mut Frame, area: Rect, app: &App, selected: usize) {
@@ -2352,6 +2395,7 @@ fn draw_health_overlay(frame: &mut Frame, area: Rect, app: &App, selected: usize
     let max_w = 88;
     let inner_w = modal_inner_width(area, max_w);
     let mut lines = Vec::new();
+    let mut selected_line: Option<usize> = None;
 
     if app.page.health.items.is_empty() {
         let msg = app
@@ -2364,6 +2408,9 @@ fn draw_health_overlay(frame: &mut Frame, area: Rect, app: &App, selected: usize
     } else {
         for (index, item) in app.page.health.items.iter().enumerate() {
             let is_sel = index == selected;
+            if is_sel {
+                selected_line = Some(lines.len());
+            }
             let cursor = if is_sel { "› " } else { "  " };
             let bang_style = if is_sel {
                 theme.accent_bold()
@@ -2435,16 +2482,28 @@ fn draw_health_overlay(frame: &mut Frame, area: Rect, app: &App, selected: usize
     }
     footer.push(("Esc", "Close"));
 
-    draw_modal_frame(
+    let body_h = modal_body_height(area, lines.len());
+    let scroll = selected_line
+        .map(|sel| {
+            let sel = sel as u16;
+            if sel.saturating_add(3) > body_h {
+                sel.saturating_add(3).saturating_sub(body_h)
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0);
+    let max_scroll = draw_modal_frame(
         frame,
         area,
         "Issues To Fix",
         lines,
         &footer,
-        0,
+        scroll,
         max_w,
         theme,
     );
+    app.modal_max_scroll.set(Some(max_scroll));
 }
 
 fn draw_picker_overlay(frame: &mut Frame, area: Rect, app: &App, picker: &PickerState) {
@@ -2452,9 +2511,13 @@ fn draw_picker_overlay(frame: &mut Frame, area: Rect, app: &App, picker: &Picker
     let max_w = 80;
     let inner_w = modal_inner_width(area, max_w);
     let mut lines = Vec::new();
+    let mut selected_line: Option<usize> = None;
 
     for (index, option) in picker.options.iter().enumerate() {
         let selected = index == picker.selected;
+        if selected {
+            selected_line = Some(lines.len());
+        }
         let label_style = if selected {
             theme.selected()
         } else {
@@ -2499,8 +2562,29 @@ fn draw_picker_overlay(frame: &mut Frame, area: Rect, app: &App, picker: &Picker
         }
     }
 
+    let body_h = modal_body_height(area, lines.len());
+    let scroll = selected_line
+        .map(|sel| {
+            let sel = sel as u16;
+            if sel.saturating_add(2) > body_h {
+                sel.saturating_add(2).saturating_sub(body_h)
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0);
     let footer = [("↑↓", "Choose"), ("Enter", "Confirm"), ("Esc", "Cancel")];
-    draw_modal_frame(frame, area, &picker.title, lines, &footer, 0, max_w, theme);
+    let max_scroll = draw_modal_frame(
+        frame,
+        area,
+        &picker.title,
+        lines,
+        &footer,
+        scroll,
+        max_w,
+        theme,
+    );
+    app.modal_max_scroll.set(Some(max_scroll));
 }
 
 fn draw_prompt_overlay(frame: &mut Frame, area: Rect, app: &App, prompt: &PromptState) {
@@ -2532,69 +2616,91 @@ fn draw_prompt_overlay(frame: &mut Frame, area: Rect, app: &App, prompt: &Prompt
     }
 
     let footer = [("Enter", "Submit"), ("Esc", "Cancel")];
-    draw_modal_frame(frame, area, &prompt.title, lines, &footer, 0, max_w, theme);
+    let max_scroll = draw_modal_frame(frame, area, &prompt.title, lines, &footer, 0, max_w, theme);
+    app.modal_max_scroll.set(Some(max_scroll));
 }
 
-fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
     let theme = &app.theme;
     let max_w = 80;
     let inner_w = modal_inner_width(area, max_w);
-    let rows = [
-        ("↑↓ / J K", "Move selection or scroll vertically"),
-        ("< > / Shift+←→", "Pan horizontally when content is wider"),
+    let sections: &[(&str, &[(&str, &str)])] = &[
         (
-            "Enter / → / 1–9",
-            "Open item or edit selected rubric criterion",
-        ),
-        ("A  ·  X", "Add / remove criterion on a rubric rule"),
-        ("← / Backspace", "Go back one level"),
-        ("H", "Jump straight to Home"),
-        ("M  ·  C", "Open Campaigns · Open Changelog"),
-        ("[  ·  ]", "Previous / Next sibling rule"),
-        (
-            "D",
-            "Toggle Metadata & CLI (priority, digest, history, commands)",
-        ),
-        (
-            "/  ·  P  ·  !",
-            "Filter list · Pending drafts · Issues modal",
-        ),
-        ("F", "Run wh check --fixtures live"),
-        (
-            "S  ·  V",
-            "Change rule strength (must/tolerate/should) · link principle",
+            "Navigation",
+            &[
+                ("↑↓ / J K", "Move selection or scroll vertically"),
+                ("Enter / →", "Open item, edit criterion, or jump with 1–9"),
+                (
+                    "← / Esc",
+                    "Go back one level or dismiss (also h / Backspace)",
+                ),
+                ("H", "Jump straight to Home (Shift+H)"),
+                ("[ ]", "Previous or next sibling rule"),
+                ("< >", "Pan horizontally (also Shift+←→)"),
+            ],
         ),
         (
-            "E  ·  N  ·  R",
-            "Edit in $EDITOR · New entry/rubric · Retire",
+            "Views & Checks",
+            &[
+                ("M / C", "Open Campaigns or Changelog"),
+                ("P / !", "Review pending drafts or open Issues modal"),
+                ("/", "Filter the current list"),
+                ("D", "Toggle metadata, history, and CLI commands"),
+                ("F", "Run fixture checks live (wh check --fixtures)"),
+            ],
         ),
         (
-            "Shift+R · Esc · Q",
-            "Reload from disk · Back/Dismiss · Quit",
+            "Editing & Rubrics",
+            &[
+                ("E", "Edit current entry in $EDITOR"),
+                ("N", "Draft a new rule, rubric, principle, or campaign"),
+                ("A / X", "Add or remove criterion on a soft rubric"),
+                ("S / V", "Change rule strength or link to a principle"),
+                (
+                    "r / Shift+R",
+                    "Retire entry (r) or reload from disk (Shift+R)",
+                ),
+                ("Q", "Quit Whetstone"),
+            ],
         ),
     ];
-    let key_w = 18usize;
-    let desc_w = inner_w.saturating_sub(key_w).max(16);
+
+    const KEY_W: usize = 16;
+    let desc_w = inner_w.saturating_sub(KEY_W).max(16);
     let mut lines = Vec::new();
-    for (keys, desc) in &rows {
-        let wrapped = wrap_words(desc, desc_w);
-        for (li, seg) in wrapped.into_iter().enumerate() {
-            if li == 0 {
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{keys:<18}"), theme.key()),
-                    Span::styled(seg, theme.fg()),
-                ]));
-            } else {
-                lines.push(Line::from(vec![
-                    Span::raw(" ".repeat(key_w)),
-                    Span::styled(seg, theme.fg()),
-                ]));
+    for (s_idx, (heading, rows)) in sections.iter().enumerate() {
+        if s_idx > 0 {
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(Span::styled(*heading, theme.bold())));
+        for (keys, desc) in *rows {
+            let wrapped = wrap_words(desc, desc_w);
+            for (li, seg) in wrapped.into_iter().enumerate() {
+                if li == 0 {
+                    lines.push(Line::from(vec![
+                        Span::styled(pad_right(keys, KEY_W), theme.key()),
+                        Span::styled(seg, theme.fg()),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::raw(" ".repeat(KEY_W)),
+                        Span::styled(seg, theme.fg()),
+                    ]));
+                }
             }
         }
     }
 
-    let footer = [("Esc", "Close"), ("?", "Close")];
-    draw_modal_frame(frame, area, "Keymap", lines, &footer, 0, max_w, theme);
+    let scrollable = lines.len() > modal_body_height(area, lines.len()) as usize;
+    let mut footer: Vec<(&str, &str)> = Vec::new();
+    if scrollable {
+        footer.push(("↑↓", "Scroll"));
+    }
+    footer.push(("Esc", "Close"));
+    footer.push(("?", "Close"));
+
+    let max_scroll = draw_modal_frame(frame, area, "Keymap", lines, &footer, scroll, max_w, theme);
+    app.modal_max_scroll.set(Some(max_scroll));
 }
 
 fn proof_parts(rule: &RuleView, theme: &Theme) -> (&'static str, &'static str, Style) {

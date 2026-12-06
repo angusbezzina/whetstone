@@ -244,10 +244,15 @@ pub fn category_for_principle(view: &PageView, principle_id: &str) -> String {
     UNCATEGORIZED_ID.into()
 }
 
-/// Resolve the exact `Page` for any record id (campaign, principle, or rule).
+/// Resolve the exact `Page` for any record id (campaign, category, principle, or rule).
 pub fn page_for_record(view: &PageView, record_id: &str) -> Option<Page> {
     if find_campaign(view, record_id).is_some() {
         return Some(Page::Campaign {
+            id: record_id.to_string(),
+        });
+    }
+    if view.categories.iter().any(|c| c.id == record_id) {
+        return Some(Page::Category {
             id: record_id.to_string(),
         });
     }

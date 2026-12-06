@@ -18,9 +18,9 @@ use whetstone::domain::ActorKind;
 use whetstone::service::{ChangeKind, ChangeRequest, CommandService, ServiceRequest, ServiceState};
 use whetstone::tui::anim::Animator;
 use whetstone::tui::book::Page;
-use whetstone::tui::editor::{template_for_new, NewRecordKind};
+use whetstone::tui::editor::{template_for_edit, template_for_new, NewRecordKind};
 use whetstone::tui::theme::Theme;
-use whetstone::tui::{App, Overlay};
+use whetstone::tui::{App, Overlay, PromptKind, StepAction};
 
 fn git(root: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -914,4 +914,372 @@ fn rubric_preview_loop_and_length_bounds_and_static_export_hold() {
         html.contains("Is each function name a verb phrase?"),
         "{html}"
     );
+}
+
+#[test]
+fn footer_shortcuts_accept_uppercase_and_lowercase_across_pages_and_modals() {
+    let repo = rich_repo();
+    let page = whetstone::service::load_page(repo.path()).expect("load page");
+    let mut app = App::from_page(
+        repo.path().to_path_buf(),
+        page,
+        false,
+        ActorKind::Person,
+        Theme::monochrome(),
+        Animator::settled(),
+    );
+
+    // Home: Q/q quit, E/e edit, N/n new picker, M/m campaigns, C/c changelog, ? help.
+    assert_eq!(app.handle_key(key(KeyCode::Char('Q'))), StepAction::Quit);
+    assert_eq!(app.handle_key(key(KeyCode::Char('q'))), StepAction::Quit);
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Char('E'))),
+        StepAction::LaunchEditor { .. }
+    ));
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Char('e'))),
+        StepAction::LaunchEditor { .. }
+    ));
+
+    // N / n opens New picker; Q / q closes Picker.
+    app.handle_key(key(KeyCode::Char('N')));
+    assert!(matches!(app.overlay, Overlay::Picker(_)));
+    app.handle_key(key(KeyCode::Char('Q')));
+    assert_eq!(app.overlay, Overlay::None);
+    app.handle_key(key(KeyCode::Char('n')));
+    assert!(matches!(app.overlay, Overlay::Picker(_)));
+    app.handle_key(key(KeyCode::Char('q')));
+    assert_eq!(app.overlay, Overlay::None);
+
+    // M / m opens Campaigns, H returns Home, C / c opens Changelog, h goes back to Home.
+    app.handle_key(key(KeyCode::Char('M')));
+    assert_eq!(app.current, Page::Campaigns);
+    app.handle_key(key(KeyCode::Char('H')));
+    assert_eq!(app.current, Page::Contents);
+    app.handle_key(key(KeyCode::Char('C')));
+    assert_eq!(app.current, Page::Changelog);
+    app.handle_key(key(KeyCode::Char('h')));
+    assert_eq!(app.current, Page::Contents);
+
+    // Principle page: D Metadata shown in footer and D / d toggles details.
+    app.turn_to(
+        Page::Principle {
+            category_id: "clarity".into(),
+            id: "principle.clean-code".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    let prin_before = render_text(&app, 104, 36);
+    assert!(
+        prin_before.contains("D Metadata"),
+        "Principle footer must show D Metadata:\n{prin_before}"
+    );
+    assert!(!app.show_details);
+    app.handle_key(key(KeyCode::Char('D')));
+    assert!(app.show_details);
+    let prin_after = render_text(&app, 104, 44);
+    assert!(
+        prin_after.contains("D Hide Metadata"),
+        "Principle footer must flip to Hide Metadata:\n{prin_after}"
+    );
+    assert!(
+        prin_after.contains("principle.clean-code"),
+        "Principle metadata block must render after D:\n{prin_after}"
+    );
+    app.handle_key(key(KeyCode::Char('d')));
+    assert!(!app.show_details);
+
+    // Hard Rule page: D/d, F/f, S/s, V/v, E/e, r (Retire) vs R (Reload), h (Back) vs H (Home).
+    app.turn_to(
+        Page::Rule {
+            category_id: "clarity".into(),
+            principle_id: Some("principle.clean-code".into()),
+            id: "rule.no-dbg".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    app.handle_key(key(KeyCode::Char('D')));
+    assert!(app.show_details);
+    app.handle_key(key(KeyCode::Char('d')));
+    assert!(!app.show_details);
+
+    // F and f run fixtures and populate a status banner.
+    app.status = None;
+    app.handle_key(key(KeyCode::Char('F')));
+    assert!(app.status.is_some(), "F should run fixtures and set status");
+    app.status = None;
+    app.handle_key(key(KeyCode::Char('f')));
+    assert!(app.status.is_some(), "f should run fixtures and set status");
+
+    // S and s open Strength picker.
+    app.handle_key(key(KeyCode::Char('S')));
+    assert!(matches!(app.overlay, Overlay::Picker(_)));
+    app.handle_key(key(KeyCode::Char('Q')));
+    assert_eq!(app.overlay, Overlay::None);
+    app.handle_key(key(KeyCode::Char('s')));
+    assert!(matches!(app.overlay, Overlay::Picker(_)));
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.overlay, Overlay::None);
+
+    // V and v open Serves picker.
+    app.handle_key(key(KeyCode::Char('V')));
+    assert!(matches!(app.overlay, Overlay::Picker(_)));
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Char('v')));
+    assert!(matches!(app.overlay, Overlay::Picker(_)));
+    app.handle_key(key(KeyCode::Esc));
+
+    // E and e launch editor on Hard Rule.
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Char('E'))),
+        StepAction::LaunchEditor { .. }
+    ));
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Char('e'))),
+        StepAction::LaunchEditor { .. }
+    ));
+
+    // Intentional case-sensitive pair: r opens Retire prompt, R reloads from disk.
+    app.handle_key(key(KeyCode::Char('r')));
+    assert!(matches!(
+        app.overlay,
+        Overlay::Prompt(ref p) if matches!(p.kind, PromptKind::RetireReason { .. })
+    ));
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Char('R')));
+    assert_eq!(app.overlay, Overlay::None);
+    assert!(
+        app.status
+            .as_ref()
+            .is_some_and(|s| !s.warn && s.text.contains("Reloaded")),
+        "Shift+R should reload rulebook: {:?}",
+        app.status
+    );
+
+    // Intentional case-sensitive pair: h goes Back (to Principle), H jumps straight to Home.
+    app.handle_key(key(KeyCode::Char('h')));
+    assert!(matches!(app.current, Page::Principle { .. }));
+    app.turn_to(
+        Page::Rule {
+            category_id: "clarity".into(),
+            principle_id: Some("principle.clean-code".into()),
+            id: "rule.no-dbg".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    app.handle_key(key(KeyCode::Char('H')));
+    assert_eq!(app.current, Page::Contents);
+
+    // Soft Rubric Rule page: A adds criterion prompt, X removes criterion.
+    app.turn_to(
+        Page::Rule {
+            category_id: "clarity".into(),
+            principle_id: Some("principle.clean-code".into()),
+            id: "rule.clear-names".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    app.handle_key(key(KeyCode::Char('A')));
+    assert!(matches!(
+        app.overlay,
+        Overlay::Prompt(ref p) if matches!(p.kind, PromptKind::RubricAddCriterion { .. })
+    ));
+    for ch in "Does every error name the path?".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.active_rubric_len(), 4);
+
+    // Pending Drafts modal (while the 4th criterion is drafted): P/p opens and closes,
+    // A opens Accept prompt, W withdraws.
+    app.handle_key(key(KeyCode::Char('P')));
+    assert!(matches!(app.overlay, Overlay::Pending { .. }));
+    app.handle_key(key(KeyCode::Char('P')));
+    assert_eq!(app.overlay, Overlay::None);
+    app.handle_key(key(KeyCode::Char('p')));
+    assert!(matches!(app.overlay, Overlay::Pending { .. }));
+    app.handle_key(key(KeyCode::Char('A')));
+    assert!(matches!(
+        app.overlay,
+        Overlay::Prompt(ref p) if matches!(p.kind, PromptKind::AcceptRationale)
+    ));
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.overlay, Overlay::None);
+    app.handle_key(key(KeyCode::Char('P')));
+    assert!(matches!(app.overlay, Overlay::Pending { .. }));
+    app.handle_key(key(KeyCode::Char('W')));
+    assert!(app.page.pending.is_none());
+    assert_eq!(app.overlay, Overlay::None);
+    assert_eq!(app.active_rubric_len(), 3);
+
+    // Verify X removes an added criterion cleanly.
+    app.handle_key(key(KeyCode::Char('a')));
+    for ch in "Does every error include context?".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.active_rubric_len(), 4);
+    app.handle_key(key(KeyCode::Char('X')));
+    assert_eq!(app.active_rubric_len(), 3);
+
+    // Issues modal: ! opens, Q closes; uncovered coverage item omits Enter in footer
+    // and gives clear feedback if Enter is pressed.
+    write(repo.path(), "scripts/tool.py", "def run():\n    return 1\n");
+    app.reload();
+    app.handle_key(key(KeyCode::Char('!')));
+    assert!(matches!(app.overlay, Overlay::Health { .. }));
+    let cov_idx = app
+        .page
+        .health
+        .items
+        .iter()
+        .position(|item| item.kind == "coverage" && item.records.is_empty())
+        .expect("uncovered coverage health item");
+    app.overlay = Overlay::Health { selected: cov_idx };
+    let cov_modal = render_text(&app, 104, 32);
+    let cov_lines: Vec<&str> = cov_modal.lines().collect();
+    let cov_bot = cov_lines
+        .iter()
+        .position(|l| l.contains('└'))
+        .expect("modal bottom border");
+    assert!(
+        !cov_lines[cov_bot - 1].contains("Enter"),
+        "Coverage item without records should omit Enter in modal footer:\n{cov_modal}"
+    );
+    app.status = None;
+    app.handle_key(key(KeyCode::Enter));
+    assert!(
+        app.status.as_ref().is_some_and(|s| s.text.contains("Fix:")),
+        "Enter on uncovered coverage item should show Fix feedback: {:?}",
+        app.status
+    );
+    app.handle_key(key(KeyCode::Char('Q')));
+    assert_eq!(app.overlay, Overlay::None);
+}
+
+#[test]
+fn edit_works_on_home_without_purpose_and_on_implicit_category_and_setup_handles_caps() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path();
+    git(root, &["init", "--quiet"]);
+    git(root, &["config", "user.name", "Owner"]);
+    git(root, &["config", "user.email", "owner@example.test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    write(root, "src/lib.rs", "pub fn ok() -> u8 { 1 }\n");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+
+    // Fresh repo starts in Setup mode with no purpose set.
+    let page = whetstone::service::load_page(root).expect("load page");
+    let mut app = App::from_page(
+        root.to_path_buf(),
+        page,
+        false,
+        ActorKind::Person,
+        Theme::monochrome(),
+        Animator::settled(),
+    );
+    assert!(app.in_setup());
+
+    // Setup handles uppercase Q, uppercase A (clear feedback when no pending draft), and Esc to Home.
+    assert_eq!(app.handle_key(key(KeyCode::Char('Q'))), StepAction::Quit);
+    app.handle_key(key(KeyCode::Char('A')));
+    assert!(
+        app.status
+            .as_ref()
+            .is_some_and(|s| s.warn && s.text.contains("Draft a purpose")),
+        "A on Setup with no draft should explain what is needed: {:?}",
+        app.status
+    );
+    app.handle_key(key(KeyCode::Esc)); // clears status
+    app.handle_key(key(KeyCode::Esc)); // dismisses setup -> Home
+    assert!(!app.in_setup());
+    assert_eq!(app.current, Page::Contents);
+    assert!(app.page.purpose.is_none() && app.page.mission.is_none());
+
+    // Pressing E on Home with no purpose returns the purpose template instead of failing.
+    let action = app.handle_key(key(KeyCode::Char('E')));
+    let StepAction::LaunchEditor { initial } = action else {
+        panic!("Expected LaunchEditor on Home without purpose, got {action:?}");
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&initial).expect("valid json");
+    assert_eq!(parsed["kind"], "purpose");
+
+    // Pressing E on an implicit category (not yet in page.categories) returns a pre-populated template.
+    let implicit_page = Page::Category {
+        id: "security".into(),
+    };
+    let cat_template =
+        template_for_edit(&app.page, &implicit_page).expect("implicit category template");
+    let cat_json: serde_json::Value = serde_json::from_str(&cat_template).expect("valid json");
+    assert_eq!(cat_json["kind"], "category");
+    assert_eq!(cat_json["record_id"], "security");
+}
+
+#[test]
+fn redesigned_keymap_has_three_sections_clean_columns_and_scrolls_on_short_screen() {
+    let repo = rich_repo();
+    let page = whetstone::service::load_page(repo.path()).expect("load page");
+    let mut app = App::from_page(
+        repo.path().to_path_buf(),
+        page,
+        false,
+        ActorKind::Person,
+        Theme::monochrome(),
+        Animator::settled(),
+    );
+
+    app.handle_key(key(KeyCode::Char('?')));
+    assert_eq!(app.overlay, Overlay::Help { scroll: 0 });
+
+    // Full-height render: all 3 section headings visible, zero key/description collisions.
+    let full = render_text(&app, 104, 40);
+    assert!(full.contains("Keymap"), "{full}");
+    assert!(full.contains("Navigation"), "{full}");
+    assert!(full.contains("Views & Checks"), "{full}");
+    assert!(full.contains("Editing & Rubrics"), "{full}");
+    // Verify at least 3 spaces after the widest key label ("r / Shift+R").
+    assert!(
+        full.contains("r / Shift+R     Retire entry"),
+        "Expected >= 3 spaces between key column and description:\n{full}"
+    );
+    assert!(
+        full.contains("H               Jump straight to Home"),
+        "Expected uniform 16-char key column:\n{full}"
+    );
+
+    // Short screen (80x20): Keymap overflows vertically, shows `↑↓ Scroll` in modal footer,
+    // and Down/Up scroll smoothly within clamped bounds.
+    let top_short = render_text(&app, 80, 20);
+    assert!(
+        top_short.contains("↑↓ Scroll"),
+        "Short Keymap footer should show scroll hint:\n{top_short}"
+    );
+    assert!(
+        top_short.contains("Navigation"),
+        "Top of short Keymap shows Navigation:\n{top_short}"
+    );
+    let max_scroll = app
+        .modal_max_scroll
+        .get()
+        .expect("modal_max_scroll recorded");
+    assert!(max_scroll > 0, "Expected short Keymap to be scrollable");
+
+    for _ in 0..(max_scroll + 5) {
+        app.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(
+        app.overlay,
+        Overlay::Help { scroll: max_scroll },
+        "Keymap scroll must clamp cleanly to max_scroll"
+    );
+    let bottom_short = render_text(&app, 80, 20);
+    assert!(
+        bottom_short.contains("Quit Whetstone"),
+        "Bottom of scrolled Keymap should reveal final row:\n{bottom_short}"
+    );
+
+    // Q closes Keymap cleanly.
+    app.handle_key(key(KeyCode::Char('Q')));
+    assert_eq!(app.overlay, Overlay::None);
 }
