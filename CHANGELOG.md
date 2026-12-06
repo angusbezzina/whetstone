@@ -9,6 +9,57 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-05
+
+### Added
+
+- Interactive terminal dashboard (`wh dash`, built with `ratatui`), working
+  locally and over SSH/tmux. It reads `PageView` directly and writes only
+  through `wh change`:
+  - **Hierarchy navigation:** Home cover showing the purpose, active campaigns
+    with live `count -> target` measures, and categorized principles (`@owner`,
+    rule/proof tallies), drilling down into Category, Principle, Single Rule,
+    Campaigns, and Changelog pages.
+  - **Single Rule page:** Structured spec view with enforcement strength and
+    right-aligned gate stages (`Commit · Push · CI`) or `Host Rubric (N
+    criteria)`, plain-English check labels (`Rust AST query`, `Formatter`,
+    `Linter`, `Test suite`, `Script`, `Command`) with wrapped queries and
+    commands, scope/exclusions, `Test Cases` (`✗ Flag` / `✓ Pass` with live
+    `F Test` results), and toggleable `D Metadata` (priority, sweep class,
+    digest, history, and exact `wh` commands).
+  - **Inline editing & rubrics:** Editing the Mission/Purpose on Home (`E`),
+    principles, hard rules, soft rubrics, categories, and campaigns—and
+    drafting new entries (`N`)—opens a structured inline bordered form inside
+    the Whetstone interface with labeled wrapped fields, cursor editing, clear
+    `Enter Save Draft` and `Esc Back to Dash` controls, and optional `Ctrl+O`
+    `$EDITOR` handoff. Soft rubric rules also show their scope and numbered
+    criteria (`Pass`, `Flag`, `Unsure`) on the Single Rule page and support
+    adding (`A`), editing (`Enter`), and removing (`X`) criteria inline.
+  - **Modals & responsive layout:** Actionable `Issues To Fix` (`!`), `Pending
+    Drafts` (`P` with Accept/Withdraw), live filter (`/`), strength and
+    principle pickers (`S`/`V`), retiring (`r`) and reloading (`Shift+R`),
+    and a scrollable three-section `Keymap` (`?`), with wrapping and
+    horizontal panning (`<`/`>`, `Shift+←/→`) for narrow terminals.
+- Length bounds on rubric fields (`scope` up to 200 chars; criterion question,
+  unsure note and example reason up to 300 chars; example input up to 1500
+  chars) and rubric guidance in `wh change --from-diff` when no mechanical
+  enforcer fits.
+
+### Changed
+
+- `wh dash --export <dir>` now writes a redesigned pure-Rust, zero-JavaScript
+  static HTML page displaying the purpose, campaigns and measures, categories
+  and owners, principles (including `yields to`), hard rules and soft rubrics,
+  and changelog in a light/dark accessible layout.
+- Guided onboarding (`wh init`) now runs inside the Rust TUI instead of opening
+  a browser.
+
+### Removed
+
+- The React/Vite/Tailwind web dashboard (`web/`, `assets/dashboard/`), local
+  HTTP/CSRF dashboard server (`src/dashboard.rs`, `src/dashboard_service.rs`),
+  and the `wh dash --no-open` and `--bootstrap-file` flags.
+
 ## [0.20.0] - 2026-12-04
 
 ### Added
