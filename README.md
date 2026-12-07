@@ -1,10 +1,10 @@
 <div align="center">
   <img src="assets/logo.svg" alt="Whetstone" width="84" height="84" />
   <h1>Whetstone</h1>
-  <p><strong>A repository's rulebook for humans and coding agents.</strong></p>
+  <p><strong>Ensure your team and their agents make decisions as you would — without you in the room.</strong></p>
 </div>
 
-Whetstone turns your repository's engineering standards into one committed file — `whetstone/rulebook.json` — enforced at Git hooks and CI with clear rationales that both people and coding agents can act on. It keeps no database, calls no model, and enforces the same rules no matter which human or AI tool wrote the code.
+Whetstone turns your repository's purpose, principles, and standards into one committed rulebook — `whetstone/rulebook.json` — enforced mechanically at Git hooks and CI alongside rubrics for judgment calls. It keeps no database, calls no model, and holds the same bar no matter which teammate or coding agent wrote the code.
 
 ## Contents
 
@@ -20,16 +20,16 @@ Whetstone turns your repository's engineering standards into one committed file 
 
 ## Why Whetstone
 
-Teams using coding agents run into a gap between prose guidelines and bare linters:
+Scaling your judgment across a team and their coding agents breaks down between prose docs and bare linters:
 
-| Approach | Enforced automatically? | Explains *why* & links to principles? | Structured for agents & CI? |
+| Approach | Enforced automatically? | Captures your *why* & trade-offs? | Structured for agents & CI? |
 | --- | --- | --- | --- |
-| `AGENTS.md` / docs | No — agents can ignore or forget it | Yes | No |
+| `AGENTS.md` / docs | No — easily ignored or forgotten | Yes | No |
 | Raw linters & formatters | Yes | No — bare errors without context | Partially |
-| **Whetstone** | **Yes** (pre-commit, pre-push, CI) | **Yes** (purpose → principles → rules) | **Yes** (typed JSON envelope & `findings.json`) |
+| **Whetstone** | **Yes** (pre-commit, pre-push, CI) | **Yes** (purpose → principles → rules & rubrics) | **Yes** (typed JSON envelope & `findings.json`) |
 
-- **One committed file.** `whetstone/rulebook.json` ([schema](references/rulebook.schema.json)) is the single source of truth. Revisions are Git commits, the decision log is Git history, and rule changes go through normal pull requests.
-- **Same gates for every tool.** Pre-commit, pre-push, and the required `whetstone/policy` CI check run wherever code is committed or pushed — across humans, editors, and coding agents alike.
+- **Codified judgment, one committed file.** `whetstone/rulebook.json` ([schema](references/rulebook.schema.json)) holds your purpose, principles (including which yields to which), mechanical rules, and soft rubrics. Revisions are Git commits, the decision log is Git history, and changes go through normal pull requests.
+- **Same bar for every contributor and tool.** Pre-commit, pre-push, and the required `whetstone/policy` CI check run wherever code is committed or pushed — across teammates, editors, and coding agents alike.
 - **Zero store, zero model calls.** Whetstone requires only `git`. It holds no external database and never invokes an LLM; hosts (CI, GitHub Actions, or coding agents) read its typed outputs directly.
 
 ---
