@@ -22,7 +22,7 @@ pub enum TurnDir {
 
 const GLINT_CYCLE_SECS: f32 = 3.4;
 const GLINT_SWEEP_SECS: f32 = 0.9;
-const LEVITATION_CYCLE_SECS: f32 = 3.0;
+const LEVITATION_CYCLE_SECS: f32 = 1.8;
 const LOGO_ROWS: usize = 5;
 const LOGO_SUB_ROWS: usize = LOGO_ROWS * 2;
 const LOGO_COLS: usize = 7;
@@ -117,12 +117,7 @@ impl Animator {
         // Wake briefly to 30fps around each levitation step transition so the
         // diamond rises and settles on beat without burning idle CPU.
         let lev_t = elapsed % LEVITATION_CYCLE_SECS;
-        const BEATS: [f32; 4] = [
-            LEVITATION_CYCLE_SECS / 6.0,
-            LEVITATION_CYCLE_SECS / 3.0,
-            LEVITATION_CYCLE_SECS * 2.0 / 3.0,
-            LEVITATION_CYCLE_SECS * 5.0 / 6.0,
-        ];
+        const BEATS: [f32; 2] = [LEVITATION_CYCLE_SECS * 0.25, LEVITATION_CYCLE_SECS * 0.75];
         BEATS.iter().any(|&beat| (lev_t - beat).abs() < 0.14)
     }
 
@@ -169,17 +164,17 @@ fn lerp_rgb(from: (u8, u8, u8), to: (u8, u8, u8), t: f32) -> Color {
     )
 }
 
-/// Vertical sub-pixel offset (`0..=2`) of the levitating orange diamond inside
+/// Vertical sub-pixel offset (`1..=2`) of the levitating orange diamond inside
 /// the 10-subpixel (5-row) canvas. `2` is the resting pose closest to the
 /// stationary V-chevron floor (and the deterministic `settled()` pose); `1` is
-/// mid-float; `0` is peak levitation.
+/// the subtle 1-subpixel hover peak.
 fn diamond_levitation_offset(elapsed: f32, animated: bool) -> usize {
     if !animated {
         return 2;
     }
     let phase = elapsed.rem_euclid(LEVITATION_CYCLE_SECS) / LEVITATION_CYCLE_SECS;
     let lift = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
-    let step = (lift * 2.0).round().clamp(0.0, 2.0) as usize;
+    let step = lift.round().clamp(0.0, 1.0) as usize;
     2 - step
 }
 
@@ -411,33 +406,26 @@ mod tests {
             }
         }
 
-        // Verify the smooth 3-step levitation cycle (rest -> mid -> peak -> mid -> rest).
+        // Verify the subtle 1-subpixel levitation cycle (rest -> hover -> rest).
         assert_eq!(diamond_levitation_offset(0.0, true), 2);
-        assert_eq!(diamond_levitation_offset(0.75, true), 1);
-        assert_eq!(diamond_levitation_offset(1.5, true), 0);
-        assert_eq!(diamond_levitation_offset(2.25, true), 1);
-        assert_eq!(diamond_levitation_offset(3.0, true), 2);
+        assert_eq!(
+            diamond_levitation_offset(LEVITATION_CYCLE_SECS * 0.5, true),
+            1
+        );
+        assert_eq!(diamond_levitation_offset(LEVITATION_CYCLE_SECS, true), 2);
 
         let color_theme = Theme { color: true };
         let rest = render_stone_logo_at(0.0, true, &color_theme);
-        let mid = render_stone_logo_at(0.75, true, &color_theme);
-        let peak = render_stone_logo_at(1.5, true, &color_theme);
+        let peak = render_stone_logo_at(LEVITATION_CYCLE_SECS * 0.5, true, &color_theme);
         assert_eq!(rest.len(), LOGO_ROWS);
-        assert_eq!(mid.len(), LOGO_ROWS);
         assert_eq!(peak.len(), LOGO_ROWS);
 
         let rest_g = line_glyphs(&rest);
-        let mid_g = line_glyphs(&mid);
         let peak_g = line_glyphs(&peak);
         assert_ne!(
-            rest_g, mid_g,
-            "Diamond must lift between rest and mid-float"
+            rest_g, peak_g,
+            "Diamond must lift by 1 sub-pixel at hover peak"
         );
-        assert_ne!(
-            mid_g, peak_g,
-            "Diamond must lift between mid-float and peak"
-        );
-        assert_ne!(rest_g, peak_g, "Diamond must lift between rest and peak");
 
         // Floor spans stay identical across every sampled phase and never put Color::Reset in bg.
         for step in 0..=30 {
