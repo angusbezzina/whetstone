@@ -1772,8 +1772,9 @@ pub fn run(project_dir: &Path, read_only: bool, actor: ActorKind) -> i32 {
         if let Err(error) = terminal.draw(|frame| app.draw(frame)) {
             break Err(error.to_string());
         }
+        let has_logo = app.current == Page::Contents || app.page.setup.is_some();
         let has_ticker = app.current == Page::Contents && !app.page.campaigns.is_empty();
-        match event::poll(app.anim.poll_interval(has_ticker)) {
+        match event::poll(app.anim.poll_interval(has_ticker, has_logo)) {
             Ok(true) => match event::read() {
                 Ok(Event::Key(key)) => match app.handle_key(key) {
                     StepAction::Continue => {}
