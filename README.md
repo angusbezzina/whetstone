@@ -4,16 +4,38 @@
   <p><strong>A repository's rulebook for humans and coding agents.</strong></p>
 </div>
 
-Whetstone sits between `AGENTS.md` (prose an agent may read, and nothing enforces) and a linter (enforced, with no rationale and nothing an agent can act on). One committed file — `whetstone/rulebook.json` — holds your repository's purpose, principles, and rules, backed by mechanical Git and CI gates, host-judged soft rubrics, a portable agent Skill, and a terminal dashboard. Every command answers in one typed JSON envelope, and sweeps emit `findings.json` for any host to work.
+Whetstone turns your repository's engineering standards into one committed file — `whetstone/rulebook.json` — enforced at Git hooks and CI with clear rationales that both people and coding agents can act on. It keeps no database, calls no model, and enforces the same rules no matter which human or AI tool wrote the code.
 
-- **One committed file.** `whetstone/rulebook.json` ([schema](references/rulebook.schema.json)) stores the purpose, campaigns, categories/owners, principles, and rules. A revision is a Git commit, the decision log is Git history, and a rule change is a pull request.
-- **Enforced with rationale.** Every rule declares its strength (`must`, `tolerate`, or `should`), its validation (mechanical enforcer or soft rubric), and the principle it serves.
-- **Gates where every tool passes.** Pre-commit, pre-push, and the required `whetstone/policy` CI check run the same rules regardless of which human or agent wrote the code.
-- **Zero-store, host-agnostic.** Whetstone keeps no database and calls no model. Hosts — an agent session, the reusable GitHub Action, or a maintenance controller — read the rulebook, the command envelope, and `findings.json`.
+## Contents
+
+- [Why Whetstone](#why-whetstone)
+- [Quick start](#quick-start)
+- [The five commands](#the-five-commands)
+- [How rules work](#how-rules-work)
+- [Dashboard and exports](#dashboard-and-exports)
+- [Gates, sweeps, and CI](#gates-sweeps-and-ci)
+- [Agent Skill (recommended)](#agent-skill-recommended)
+- [Documentation and contributing](#documentation-and-contributing)
 
 ---
 
-## Quick start (< 5 minutes)
+## Why Whetstone
+
+Teams using coding agents run into a gap between prose guidelines and bare linters:
+
+| Approach | Enforced automatically? | Explains *why* & links to principles? | Structured for agents & CI? |
+| --- | --- | --- | --- |
+| `AGENTS.md` / docs | No — agents can ignore or forget it | Yes | No |
+| Raw linters & formatters | Yes | No — bare errors without context | Partially |
+| **Whetstone** | **Yes** (pre-commit, pre-push, CI) | **Yes** (purpose → principles → rules) | **Yes** (typed JSON envelope & `findings.json`) |
+
+- **One committed file.** `whetstone/rulebook.json` ([schema](references/rulebook.schema.json)) is the single source of truth. Revisions are Git commits, the decision log is Git history, and rule changes go through normal pull requests.
+- **Same gates for every tool.** Pre-commit, pre-push, and the required `whetstone/policy` CI check run wherever code is committed or pushed — across humans, editors, and coding agents alike.
+- **Zero store, zero model calls.** Whetstone requires only `git`. It holds no external database and never invokes an LLM; hosts (CI, GitHub Actions, or coding agents) read its typed outputs directly.
+
+---
+
+## Quick start
 
 ### 1. Install
 
@@ -24,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/angusbezzina/whetstone/main/install
 wh --help   # lists init, dash, change, check, and explain
 ```
 
-Or build from source:
+Or build from source (Rust 1.80+):
 
 ```bash
 cargo build --release
@@ -33,98 +55,69 @@ cp target/release/whetstone ~/.local/bin/whetstone
 ln -sf ~/.local/bin/whetstone ~/.local/bin/wh
 ```
 
-> Releases before v0.13.0 are an earlier product. If `wh --help` lists commands like `extract`, `pack`, or `mcp`, an older binary is ahead on your `PATH` (`which -a wh`).
+> Releases before v0.13.0 are an earlier product. If `wh --help` lists commands other than the five below, check `which -a wh`.
 
-### 2. Commit your first rulebook
+### 2. Commit and wire your first rulebook
 
 ```bash
-wh init                     # guided terminal onboarding (or --no-open / --json)
-wh init --action agree --purpose "What this project exists to do." \
+# Guided terminal setup (or run the non-interactive commands below)
+wh init
+
+# Non-interactive equivalent
+wh init --action agree \
+  --purpose "What this project exists to do." \
   --principle starting --starter all
 wh change --accept --rationale "Adopt the first rulebook."
-wh init --action setup      # wire pre-commit/pre-push hooks, CI workflow, and AGENTS.md contract
+
+# Wire Git pre-commit/pre-push hooks, CI workflow, and AGENTS.md contract block
+wh init --action setup
 ```
 
-- **Principles:** `--principle starting` selects the starter set from the built-in packs (`pstack` and `mattpocock`). Pick individual principles with `--principle <pack>/<id>`, write your own with `--custom-principle`, or add repo packs under `whetstone/principles/<name>.json` ([schema](references/principle-pack-v1.schema.json)).
-- **Drafts & wiring:** `--action agree` writes drafts to the working tree; `wh change --accept` commits `whetstone/rulebook.json` and only it. `--action setup` (`--action wire --hooks --ci`) installs chaining Git hooks, scaffolds `.github/workflows/whetstone.yml` and `whetstone/checks/`, and writes a `<= 25`-line contract between `whetstone:agent-contract` markers in `AGENTS.md`. Every init action accepts `--dry-run`.
-
-### 3. Add the portable Skill (optional, recommended for coding agents)
-
-For passive compliance, the `AGENTS.md` contract block is enough — an agent needs only a shell. For conversational onboarding, rule and rubric authoring, verbatim rulebook display, feedback loops, and rule audits across Claude Code, Codex, Cursor, Antigravity, or Gemini CLI, copy [`skills/whetstone/`](skills/whetstone/SKILL.md) into your host's skills directory (for example `~/.agents/skills/whetstone/` or `.claude/skills/whetstone/`).
+`--action agree` drafts `whetstone/rulebook.json` using built-in principle packs (`pstack`, `mattpocock`, or custom `--custom-principle` / `whetstone/principles/*.json`). `wh change --accept` commits only the rulebook. `--action setup` installs chaining Git hooks, scaffolds `.github/workflows/whetstone.yml` and `whetstone/checks/`, and adds a short `AGENTS.md` contract block. Every init action supports `--dry-run`.
 
 ---
 
-## How it works: three layers over one file
-
-### 1. `wh` CLI — five commands, one envelope
+## The five commands
 
 | Command | Purpose |
 | --- | --- |
-| `wh init` | Inspect the repo, draft purpose, principles, and starter rules, and wire Git hooks and CI. |
-| `wh dash` | Open the interactive terminal dashboard, print Markdown/TSV/JSON, or export static HTML. |
-| `wh change` | Draft edits, retire rules, preview/probe changes, import/export packs, and accept or withdraw drafts. |
-| `wh check` | Run rules at pre-commit, pre-push, CI, sweep, `--fixtures`, or `--history N`. |
-| `wh explain` | Explain any rule, finding fingerprint, principle, campaign, `purpose`, or `--for <paths>` brief. |
+| `wh init` | Inspect the repo, draft purpose/principles/starter rules, and wire hooks and CI. |
+| `wh dash` | Open the interactive terminal dashboard, print Markdown/TSV/JSON, or export HTML. |
+| `wh change` | Draft, edit, preview, probe, import/export, retire, accept, or withdraw rulebook changes. |
+| `wh check` | Run gates (`--staged`, `--base`, `--ci`), `--sweep`, `--fixtures`, or `--history N`. |
+| `wh explain` | Explain any rule, finding, principle, campaign, `purpose`, or `--for <paths>` pre-edit brief. |
 
-Bare `wh` is read-only: inside a repository with a rulebook it prints the map (purpose, campaigns, principles by category, rules and proof, health fixes, and pending drafts). Every command accepts `--json` and returns `whetstone.command-response.v1` ([schema](references/command-response-v1.schema.json)) without prompting — and emits that envelope automatically whenever stdout is piped. Exit codes map to envelope states: `0` success, `1` violated, `2` bad argument, `3` unknown, `4` unavailable, `5` needs decision (preview), `6` needs input, `7` stale, `8` conflict.
-
-### 2. Portable Skill — conversational authoring & judging
-
-[`skills/whetstone/SKILL.md`](skills/whetstone/SKILL.md) teaches agent hosts how to operate `wh`: request pre-edit briefs (`wh explain --for <paths>`), display the hierarchy verbatim (`wh dash --format markdown`), draft and prove rules, judge soft rubrics with reasoning before verdict, fold false positives and escaped bugs back as append-only regressions, and run rule-effectiveness audits. Agents draft via `wh change` and leave acceptance (`wh change --accept` or `wh dash`) to a person.
-
-### 3. `wh dash` (TUI) & `--export` (HTML) — deterministic human viewers
-
-`wh dash` opens a calm `ratatui` terminal dashboard that works identically locally or over SSH/tmux. It reads the same `PageView` projection bare `wh` prints and writes only through `wh change` (interactive TUI form expansion is frozen in favor of the CLI and Skill).
-
-- **Navigate:** `1`–`9`, `Enter`/`→`, `←`/`Backspace`, and `[`/`]` move across Home, Categories, Principles, and Rules (hard checks with stage indicators and examples, or soft rubrics with criteria; `d` toggles metadata).
-- **Act:** `p` pending diffs (`a` accept / `w` withdraw), `!` issues to fix, `f` live `wh check --fixtures`, `s` strength, `v` link principle, `r` retire, `e` inline edit (`Ctrl+O` for `$EDITOR`), `n` new draft, `m` campaigns, `c` changelog, `/` filter, `?` help. Pass `--read-only` to disable edit actions.
-- **Non-interactive projections:**
-  - `wh dash --format markdown` (add `--detail` for examples and rubric anchors) — deterministic, lossless Markdown for agents, PR comments, and CI summaries.
-  - `wh dash --trail` — decision log as TSV (`ts`, `phase`, `decision`, `why`, `evidence`, `result`).
-  - `wh dash --json` — rulebook state, revision, and changelog (narrow with `--search <text>`, `--as-of <UTC>`, `--page-size <1-200>`).
-  - `wh dash --export <dir>` — standalone, zero-JS static HTML page for browsers or GitHub Pages (`WHETSTONE_PAGES=on`).
+Running bare `wh` inside a repository prints a read-only map of your rulebook. Every command accepts `--json` (and emits JSON automatically when piped), returning one typed `whetstone.command-response.v1` envelope ([schema](references/command-response-v1.schema.json)) with machine-readable exit codes and never prompting.
 
 ---
 
-## Rule shapes & proving
+## How rules work
+
+Every rule lives under a clear chain — **Purpose → Campaigns → Principles (in Categories) → Rules** — so every check traces back to a reason.
 
 ### Strengths
 
 | Strength | Behavior |
 | --- | --- |
 | `must` | Blocks pre-commit, pre-push, and CI gates (`FAIL`). |
-| `tolerate` | Holds a whole-tree count of existing breaks. Blocks at pre-push and CI only if the count rises; `wh change --accept` refuses a raised count, and reaching `0` promotes the rule to `must`. Sweeps file one finding with `count`, `tolerated`, and `sites`. |
-| `should` | Reports as `WARN`, never blocks gates, and emits findings during `wh check --sweep`. |
+| `tolerate` | Tracks an existing debt count across the tree. Fails pre-push/CI only if breaks rise; automatically promotes to `must` at `0`. |
+| `should` | Reports warnings without blocking gates and emits findings during `wh check --sweep`. |
 
-### Validation: hard enforcers vs. soft rubrics
+### Enforcers
 
 | Kind | Enforcer | How it runs |
 | --- | --- | --- |
-| **Hard** | `formatter` / `lint` (`--code`) / `test` | Runs your native formatter, linter code, or test command. |
+| **Hard** | `formatter` / `lint` (`--code`) / `test` | Delegates to your repository's native formatter, linter, or test command. |
 | **Hard** | `ast` (`--language`) | Tree-sitter query (`@match`) for type-independent syntax native tools miss ([signal strategies](references/signal-strategies.md)). |
-| **Hard** | `validator` | Script under `whetstone/checks/` (no shell; receives `WH_MODE`, `WH_RULE`, `WH_PATHS`, `WH_BASE`; exits `0` pass, `69` unknown, other fail; emits `path:line message` or `path: message`). Full contract in `whetstone/checks/README.md`. |
-| **Soft** | `rubric` | `should`-only; 3–7 yes/no/unsure criteria with pass/flag examples. Surfaced in `data.judgement` for a host to judge; proof is `judged_by_host` and it never passes or blocks in Whetstone. |
+| **Hard** | `validator` | Executable script under `whetstone/checks/` emitting `path:line message` (contract in `whetstone/checks/README.md`). |
+| **Soft** | `rubric` | `should`-only; 3–7 yes/no/unsure criteria with pass/flag examples surfaced for a host to judge (`judged_by_host`, never blocks in `wh`). |
 
-### Hierarchy, scope & sweep fields
+### Drafting, proving, and iterating
 
-Rules sit under `purpose` (`mission` in pre-v0.20.0 rulebooks still reads as `purpose`), `campaigns` (`--measure`), `categories` (`--owner`), and `principles` (`--serves`, `--yields-to`). Whetstone tracks the principle-to-rule chain across `wh check`, `wh dash`, and `wh explain`; a principle served by rules cannot be retired while served, and `wh change --require-served true` refuses `wh change --accept` on any gap.
-
-| Rule field | Values | Default when absent |
-| --- | --- | --- |
-| `paths` | Globs or prefixes in scope | Whole repository |
-| `exclude` | Globs or prefixes excluded in every mode (`--exclude none` for `[]`) | `["**/generated/**"]` |
-| `mode` | `tree` or `change` (`change` runs only against a base; sweeps count without filing) | `tree` |
-| `batch` | `by-file` or `by-crate` (one sweep finding with `sites`) | One finding per flag |
-| `sweep` | `discuss`, `confirm_first`, `draft_pr`, or `merge` (only a person widens; `merge` requires a proven mechanical rule, else downgrades to `draft_pr`) | `discuss` |
-| `sweep_priority` | `0` (most urgent) to `4` | `2` |
-| `sweep_unsure` | `paths`/`exclude`/`matching` + `reason` where flags are doubtful | Every flag is sure |
-
-### Drafting, probing & starting points
-
-Every added or re-aimed rule is **probed** against the repository before writing (`data.probes`); broken queries, unknown lint codes, missing scripts, or empty scopes are refused unless `--allow-unvalidated` is passed. Add `--preview` to inspect any change without writing, or pass `--definition <json>` for a single compact object.
+Every rule drafted with `wh change` is **probed** against the repository before writing so broken queries, missing tools, or empty scopes fail fast. Rules prove themselves with runnable `--flag-example` and `--pass-example` fixtures:
 
 ```bash
-# Hard rule (AST) serving a principle
+# Draft a proven AST rule serving a principle (add --preview to test without writing)
 wh change --kind rule --record-id rule.no-dbg --serves principle.clean-code \
   --content "Source has no dbg! macro." --rationale "Debug output is unfinished work." \
   --strength must --path 'src/**' \
@@ -132,107 +125,88 @@ wh change --kind rule --record-id rule.no-dbg --serves principle.clean-code \
   --flag-example 'fn f() { dbg!(1); }' --flag-path src/lib.rs \
   --pass-example 'fn f() {}' --pass-path src/lib.rs
 
-# Soft rubric (should only, 3–7 criteria)
-wh change --kind rule --record-id rule.names --strength should \
-  --content "Names say what things do." --rationale "Readers." --rubric-scope "the diff" \
-  --criterion "Is each function name a verb phrase?" --criterion-pass 1='fn load()' --criterion-flag 1='fn data()' \
-  --criterion "Is each name free of abbreviations?" --criterion-pass 2=count --criterion-flag 2=cnt \
-  --criterion "Does each name match its use?" --criterion-pass 3=total --criterion-flag 3=x
-
-# Tolerance, hierarchy, edits, and lifecycle
-wh change --kind rule --record-id rule.no-dbg --tolerate 12
-wh change --kind campaign --record-id campaign.no-debug --content "Zero dbg! calls." --rationale "Noise." --measure rule.no-dbg=0
-wh change --kind category --record-id security --owner @security-team
-wh change --kind principle --record-id principle.safe --category security --campaign campaign.no-debug \
-  --yields-to principle.ship --yields-reason "A release outranks polish."
-wh change --retire rule.no-dbg --rationale "Covered by clippy::dbg_macro."
-wh change --accept --rationale "Why these edits."   # or: wh change --withdraw
-```
-
-You can also seed rules from templates (`import-boundary`, `forbidden-api`, `naming`, `script`), prose, diffs, recurring findings, or rule packs ([schema](references/rule-pack-v2.schema.json)):
-
-```bash
-wh change --template list
-wh change --template import-boundary --param language=rust --param from='src/handlers/**' --param forbidden=storage --preview
-wh change --from-file CONTRIBUTING.md           # deterministic; never guesses with a model
-wh change --from-diff HEAD                      # before->flag, after->pass (commit, a..b, or patch)
-wh change --from-finding <fingerprint>          # promote a recurring finding
-wh change --export-pack rules.pack.json         # --only, --keep-paths/--include-paths, --with-file, or --principles
-wh change --import-pack rules.pack.json --preview   # reads only; runs/writes nothing
-wh change --import-pack rust                    # built-in: rust, typescript, python (or file/https URL)
-wh change --import-pack rules.pack.json --allow-commands  # person-only consent for external commands/files
-```
-
-### Proving rules (`--fixtures`) & append-only regressions
-
-`wh check --fixtures` (with optional `--rule <id>`) runs each rule's examples against its own enforcer — in-memory for AST rules (paths outside `paths` must pass, proving scope too), or in scratch copies under `.git/whetstone/` for command fixtures (`--flag-fixture` / `--pass-fixture`, conventionally `whetstone/fixtures/<rule>/<name>/`). `wh check --ci --base` automatically runs fixtures for every rule touched by the change.
-
-| Proof | Meaning |
-| --- | --- |
-| `proven` | At least one flag and one pass example ran, and every example matched expectation. |
-| `failing` | An example's actual verdict differed from expected. |
-| `no_evidence` | No runnable example, or only one kind (`flag` or `pass`). |
-| `unknown` | Enforcer could not reach a verdict (parse error, missing tool, exit `69`, timeout). |
-| `not_run` | Command fixtures exist but have not run for this rule digest. |
-| `judged_by_host` | Soft rubric rule — evaluated by a host, never proven mechanically. |
-
-When a rule cries wolf, misses a bug, or triggers a rubric disagreement, **append** the real case instead of replacing prior examples:
-
-```bash
-# Hard rule false positive -> lock in valid code, then tighten query or --exclude
+# Prove examples, backtest over Git history, and append regressions over time
+wh check --fixtures
+wh check --rule rule.no-dbg --history 50
 wh change --kind rule --record-id rule.no-dbg \
-  --add-pass-example 'fn doc() {}' --pass-path src/lib.rs --pass-reason "Valid usage" --preview
-
-# Hard rule escaped bug -> append before/after hunks from a commit, range, or patch
+  --add-pass-example 'fn doc() {}' --pass-path src/lib.rs --preview
 wh change --from-diff HEAD --append-examples --kind rule --record-id rule.no-dbg --preview
-
-# Soft rubric disagreement -> append a boundary anchor to criterion N
-wh change --kind rule --record-id rule.names \
-  --add-criterion-pass '1=fn parse_url() — verb phrase' \
-  --add-criterion-flag '2=fn cfg_mgr() — cryptic abbreviation' --preview
 ```
 
-### Over-time diagnostics (`wh explain` & `--history N`)
-
-```bash
-wh explain rule.no-dbg                    # enforcer, proof, chain, commits, and trajectory (scope rot, suppressions, narrowing churn)
-wh explain --for src/main.rs src/lib.rs   # pre-edit brief: every rule & rubric covering these files
-wh check --rule rule.no-dbg --history 50  # replay AST or whetstone/checks/ rules over last N commits (1–200)
-wh change --kind rule --record-id rule.no-dbg --path 'src/**' --preview --history 50
-```
-
-`--history N` replays content-pure AST and script rules across Git history without touching the working tree, measuring scope activity, historical flag rate, and fix-churn before promoting a rule to `must`.
+You can also seed rules from built-in templates (`wh change --template list`), prose (`--from-file CONTRIBUTING.md`), diffs (`--from-diff HEAD`), findings (`--from-finding <fingerprint>`), or shareable rule packs (`--import-pack rust|typescript|python|<path-or-url>` and `--export-pack`; [schema](references/rule-pack-v2.schema.json)). See [CLI patterns](skills/whetstone/references/cli-patterns.md) for the full recipe reference.
 
 ---
 
-## Gates, sweeps & GitHub Action
+## Dashboard and exports
 
-```bash
-wh check                                        # working tree (drafts included)
-wh check --staged                               # pre-commit: AST & script rules on staged files (checked whole)
-wh check --base origin/main                     # pre-push: changes since base (+ whole-tree tolerate counts)
-wh check --ci --base "$BASE" --format annotations  # required CI check (committed rulebook only, GitHub annotations)
-wh check --rule rule.no-dbg                     # single rule
-wh check --dry-run                              # show rules and exact commands without running
-wh check --sweep > findings.json                # rules below must -> findings array
-```
+`wh dash` opens a keyboard-driven terminal dashboard (`ratatui`) that works identically locally or over SSH/tmux. Browse the hierarchy, inspect proof and over-time trajectory (`wh explain <rule>`), run fixtures, review pending diffs, and accept or withdraw drafts — press `?` for shortcuts or pass `--read-only` to disable edits.
 
-- **Fail-closed:** Unknown or unavailable evidence (bad query, missing tool, timeout, uncommitted edits under `--ci`) is never a pass. Every failure prints its repair route and recheck command.
-- **Sweeps (`findings.json`):** One finding per flag (or per batch with `sites`, or one per `tolerate` rule with `count`/`tolerated`), carrying stable `fingerprint`, `subjectDigest`, `class`, `priority`, `title`, `responsibility`, and when present `principle`, `campaign`, `category`, `owner`, `unsure`, and `fix` (a diff ready for `git apply`). The CI workflow uploads `scan-findings` on pushes to `main` ([schema](references/findings-v1.schema.json)).
-- **Reusable GitHub Action (`action.yml`):** Works `findings.json` by class — opens a draft PR for `draft_pr`/`merge` (applying `fix` when present), an approval issue for `confirm_first`, and a discussion issue for `discuss`, parking `unsure` findings. Idempotent markers update items only when the flagged code changes. Enable the scaffolded `whetstone/work` CI job by setting repository variable `WHETSTONE_WORK=on`.
+Non-interactive projections read the exact same view model:
+
+- `wh dash --format markdown` (`--detail` for examples/rubrics) — deterministic Markdown for PR comments, CI summaries, or agents.
+- `wh dash --trail` — Git-backed decision log as TSV.
+- `wh dash --json` — structured rulebook state, revision, and changelog.
+- `wh dash --export <dir>` — standalone, zero-JS static HTML page for browsers or GitHub Pages (`WHETSTONE_PAGES=on`).
 
 ---
 
-## Contributing & docs map
+## Gates, sweeps, and CI
 
-Read [AGENTS.md](AGENTS.md) before changing Whetstone. The three gates documented there (`cargo clippy`, `cargo nextest` + doc tests, and `scripts/self-check.sh`) run in `.githooks/pre-push` and CI and must pass before every push.
+```bash
+wh check                                           # working tree (includes uncommitted drafts)
+wh check --staged                                  # pre-commit: AST & script rules on staged files
+wh check --base origin/main                        # pre-push: changes since base + tolerate counts
+wh check --ci --base "$BASE" --format annotations  # CI gate: committed rulebook only + GitHub annotations
+wh check --sweep > findings.json                   # emit findings for rules below must
+```
+
+- **Fail-closed:** Unknown or unavailable evidence (broken query, missing tool, timeout, uncommitted rulebook edits under `--ci`) never passes. Failures include repair instructions and the exact recheck command.
+- **Sweeps (`findings.json`):** Emits stable `fingerprint`, `subjectDigest`, `class` (`discuss`, `confirm_first`, `draft_pr`, `merge`), `priority`, rationale, principle/category/owner metadata, and optional `fix` diffs ([schema](references/findings-v1.schema.json)).
+- **Reusable GitHub Action ([`action.yml`](action.yml)):** Consumes `findings.json` according to each rule's sweep class — opening draft PRs, approval issues, or discussion issues idempotently. Enable the scaffolded `whetstone/work` job by setting repository variable `WHETSTONE_WORK=on`.
+
+---
+
+## Agent Skill (recommended)
+
+**Implementing the Skill is completely optional.** The short `AGENTS.md` contract block installed by `wh init --action setup` plus Whetstone's Git and CI gates already enforce your rulebook for any coding agent that runs shell commands.
+
+However, if you work with coding agents regularly (Claude Code, Codex, Cursor, Antigravity, Gemini CLI, etc.), we **recommend** installing the portable Whetstone Skill ([`skills/whetstone/SKILL.md`](skills/whetstone/SKILL.md)). It teaches your agent how to collaborate with `wh` directly:
+
+- **Pre-edit briefs:** Checks `wh explain --for <paths>` before touching code so the agent follows rules on the first pass.
+- **Verbatim rulebook views:** Displays `wh dash --format markdown` without hallucinating or paraphrasing your hierarchy.
+- **Guided authoring & soft rubrics:** Drafts proven mechanical rules (`--preview`) and judges soft rubric criteria with explicit reasoning before verdict.
+- **Feedback loops & audits:** Turns false positives or escaped bugs into append-only regression examples and audits rule effectiveness over Git history (`--history N`, suppressions, and scope rot).
+- **Human governance:** Agents only draft edits via `wh change`; accepting changes into Git remains a human decision.
+
+### Installing the Skill
+
+Copy [`skills/whetstone/`](skills/whetstone/SKILL.md) into your host's skills directory (project-level such as `.agents/skills/whetstone`, or user-level such as `~/.claude/skills/whetstone`):
+
+```bash
+DEST=.agents/skills/whetstone   # or ~/.claude/skills/whetstone
+BASE=https://raw.githubusercontent.com/angusbezzina/whetstone/main/skills/whetstone
+mkdir -p "$DEST/references"
+curl -fsSL "$BASE/SKILL.md" -o "$DEST/SKILL.md"
+curl -fsSL "$BASE/references/cli-patterns.md" -o "$DEST/references/cli-patterns.md"
+curl -fsSL "$BASE/references/effectiveness-and-calibration.md" -o "$DEST/references/effectiveness-and-calibration.md"
+```
+
+See [`skills/whetstone/SKILL.md`](skills/whetstone/SKILL.md), [`cli-patterns.md`](skills/whetstone/references/cli-patterns.md), and [`effectiveness-and-calibration.md`](skills/whetstone/references/effectiveness-and-calibration.md) for the full workflows.
+
+---
+
+## Documentation and contributing
+
+Read [AGENTS.md](AGENTS.md) before contributing. All changes must pass the three pre-push and CI gates (`cargo clippy`, `cargo nextest` + doc tests, and `scripts/self-check.sh`).
 
 | Topic | Location |
 | --- | --- |
-| Contributor workflow, gates & invariants | [AGENTS.md](AGENTS.md) |
-| Fixed product decisions & what was removed | [planning/direction.md](planning/direction.md) |
-| Whetstone vs. host ownership & contracts | [planning/skill-cli-boundary.md](planning/skill-cli-boundary.md) |
-| Portable agent Skill & CLI recipes | [skills/whetstone/SKILL.md](skills/whetstone/SKILL.md) |
-| Dashboard product & design spec | [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md) |
-| Schemas (`rulebook`, `command-response`, `findings`, packs, rubrics) & signal strategies | [references/](references) |
+| Contributor workflow, gates, and invariants | [AGENTS.md](AGENTS.md) |
+| Fixed product decisions and direction | [planning/direction.md](planning/direction.md) |
+| Whetstone vs. host ownership and contracts | [planning/skill-cli-boundary.md](planning/skill-cli-boundary.md) |
+| Dashboard product and design specs | [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md) |
+| Schemas (`rulebook`, `envelope`, `findings`, packs) and signal strategies | [references/](references) |
+| Portable Agent Skill and CLI recipes | [skills/whetstone/SKILL.md](skills/whetstone/SKILL.md) |
 | Release history | [CHANGELOG.md](CHANGELOG.md) |
+
+Licensed under the MIT license (see [Cargo.toml](Cargo.toml)).
