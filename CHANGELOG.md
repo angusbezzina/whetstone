@@ -7,6 +7,22 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This log starts with the rebuilt product. Release notes for the previous
 product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.md`.
 
+## [0.23.1] - 2026-12-07
+
+### Changed
+
+- **Whetstone's own rulebook carries its owner's judgment:** the purpose is
+  the README's goal, with one campaign, the owner's principles `simple` and
+  `versatile`, the three trade-offs `planning/direction.md` settles, a must
+  rule against a network client or database crate in `src/`, and a
+  four-criterion rubric for the command surface and the contracts. The `wh`
+  binary behaves as in 0.23.0.
+
+### Fixed
+
+- The build passes clippy on the current stable toolchain (a `format!` with
+  no arguments in `wh change --from-diff`), so CI on main is green again.
+
 ## [0.23.0] - 2026-12-07
 
 ### Added
