@@ -1,8 +1,7 @@
 //! Terminal motion engine for `wh dash`:
-//! - 5-row × 7-column classic isometric diamond Whetstone mark rendered with
-//!   eighth-block (`▁▂▃▄▅▆▇█`, `▀`, `▔`) sub-cell levitation and the exact
-//!   synchronized `3.2s` ease-in-out levitation + top-face-only `#ffd2ae`
-//!   honing glint from `assets/logo.svg` above a stationary ink V-chevron floor
+//! - 5-row × 7-column isometric diamond Whetstone logo in true-color
+//!   half-blocks (`▀`, `▄`, `█`) with gentle vertical levitation above a
+//!   stationary ink V-chevron floor and a calm specular honing glint
 //! - Continuous full-circle revolving campaign ticker
 //! - `outExpo` hairline plotting and `Commit -> Push -> CI` gate-pass sweep
 //! - Deterministic `settled()` state for `TestBackend` snapshots & `NO_COLOR`
@@ -21,10 +20,11 @@ pub enum TurnDir {
     Back,
 }
 
-/// Matches `assets/logo.svg`: synchronized `3.2s ease-in-out` cycle for both
-/// vertical levitation and top-face honing glint (`18%..54%`).
-const LOGO_CYCLE_SECS: f32 = 3.2;
+const GLINT_CYCLE_SECS: f32 = 3.4;
+const GLINT_SWEEP_SECS: f32 = 0.9;
+const LEVITATION_CYCLE_SECS: f32 = 1.8;
 const LOGO_ROWS: usize = 5;
+const LOGO_SUB_ROWS: usize = LOGO_ROWS * 2;
 const LOGO_COLS: usize = 7;
 
 /// Self-contained animation clock for the TUI.
@@ -99,8 +99,9 @@ impl Animator {
         self.started.elapsed().as_secs_f32()
     }
 
-    /// Whether a fast 30fps tick is needed right now (active turn/sweep or
-    /// active glint window); stays low-CPU on sub-pages without the logo.
+    /// Whether a fast 30fps tick is needed right now (active turn/sweep,
+    /// active honing glint window, or approaching a levitation step); stays
+    /// low-CPU at rest.
     pub fn needs_fast_tick(&self) -> bool {
         if self.frozen.is_some() {
             return false;
@@ -108,15 +109,21 @@ impl Animator {
         if self.gate_pass_progress() < 1.0 {
             return true;
         }
-        let phase = self.elapsed_secs().rem_euclid(LOGO_CYCLE_SECS) / LOGO_CYCLE_SECS;
-        (0.16..=0.56).contains(&phase)
+        let elapsed = self.elapsed_secs();
+        // Glint sweeps across the diamond for 0.9s out of every 3.4s cycle.
+        if (elapsed % GLINT_CYCLE_SECS) < (GLINT_SWEEP_SECS + 0.1) {
+            return true;
+        }
+        // Wake briefly to 30fps around each levitation step transition so the
+        // diamond rises and settles on beat without burning idle CPU.
+        let lev_t = elapsed % LEVITATION_CYCLE_SECS;
+        const BEATS: [f32; 2] = [LEVITATION_CYCLE_SECS * 0.25, LEVITATION_CYCLE_SECS * 0.75];
+        BEATS.iter().any(|&beat| (lev_t - beat).abs() < 0.14)
     }
 
     /// Suggested poll interval for the terminal event loop.
-    /// Runs at a steady 30fps when the levitating Home/Setup logo is visible so
-    /// eighth-block sub-cell transitions glide without cadence jitter.
-    pub fn poll_interval(&self, has_ticker: bool, has_logo: bool) -> Duration {
-        if self.frozen.is_none() && (has_logo || self.needs_fast_tick()) {
+    pub fn poll_interval(&self, has_ticker: bool) -> Duration {
+        if self.needs_fast_tick() {
             Duration::from_millis(33)
         } else if has_ticker {
             Duration::from_millis(120)
@@ -157,190 +164,121 @@ fn lerp_rgb(from: (u8, u8, u8), to: (u8, u8, u8), t: f32) -> Color {
     )
 }
 
-/// Normalized cycle phase `0.0..1.0` matching `assets/logo.svg`'s 3.2s loop.
-fn logo_phase(elapsed: f32, animated: bool) -> f32 {
+/// Vertical sub-pixel offset (`1..=2`) of the levitating orange diamond inside
+/// the 10-subpixel (5-row) canvas. `2` is the resting pose closest to the
+/// stationary V-chevron floor (and the deterministic `settled()` pose); `1` is
+/// the subtle 1-subpixel hover peak.
+fn diamond_levitation_offset(elapsed: f32, animated: bool) -> usize {
     if !animated {
-        return 0.0;
+        return 2;
     }
-    elapsed.rem_euclid(LOGO_CYCLE_SECS) / LOGO_CYCLE_SECS
-}
-
-/// Vertical levitation lift in eighth-cell units (`0..=4`, i.e., `0` to `1/2` cell),
-/// matching `assets/logo.svg`'s `3.2s ease-in-out` curve (`0% -> 50% peak -> 100% rest`).
-fn diamond_lift_eighths(phase: f32) -> usize {
+    let phase = elapsed.rem_euclid(LEVITATION_CYCLE_SECS) / LEVITATION_CYCLE_SECS;
     let lift = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
-    (lift * 4.0).round().clamp(0.0, 4.0) as usize
+    let step = lift.round().clamp(0.0, 1.0) as usize;
+    2 - step
 }
 
-/// Top-face-only honing glint `(beam_x, opacity)` over the 7-column diamond,
-/// matching `assets/logo.svg`'s exact `18%..54%` synchronized keyframe window:
-/// - `0%..18%`: silent (`None`)
-/// - `18%..54%`: smooth `ease-in-out` left-to-right sweep (`-1.5 -> 8.5`),
-///   opacity ramps `0 -> 1` on `18%..24%`, holds `1.0` on `24%..46%`,
-///   and ramps `1 -> 0` on `46%..54%`
-/// - `54%..100%`: silent (`None`)
-fn svg_glint(phase: f32) -> Option<(f32, f32)> {
-    if !(0.18..=0.54).contains(&phase) {
-        return None;
+/// Compose the 10-subpixel × 7-column logo canvas for a diamond vertical
+/// offset (`0..=2`). The V-chevron floor (`B`) stays fixed at sub-pixel rows
+/// `7..=9`, while the 6-subpixel diamond (`T`/`L`/`R`) floats cleanly across
+/// rows `0..=5`, `1..=6`, and `2..=7` with zero `B`/orange cell-pair overlap.
+fn compose_stone_grid(offset: usize) -> [[u8; LOGO_COLS]; LOGO_SUB_ROWS] {
+    const DIAMOND: [&[u8; LOGO_COLS]; 6] = [
+        b"...T...", b"..TTT..", b".TTTTT.", b".LLRRR.", b"..LRR..", b"...R...",
+    ];
+    const FLOOR: [&[u8; LOGO_COLS]; 3] = [b"B.....B", b".BB.BB.", b"..BBB.."];
+
+    let mut grid = [[b'.'; LOGO_COLS]; LOGO_SUB_ROWS];
+    for (idx, row) in FLOOR.iter().enumerate() {
+        grid[7 + idx] = **row;
     }
-    let u = ((phase - 0.18) / (0.54 - 0.18)).clamp(0.0, 1.0);
-    let eased = 0.5 - 0.5 * (u * std::f32::consts::PI).cos();
-    let beam_x = -1.5 + eased * 10.0;
-    let opacity = if phase < 0.24 {
-        (phase - 0.18) / (0.24 - 0.18)
-    } else if phase <= 0.46 {
-        1.0
-    } else {
-        (0.54 - phase) / (0.54 - 0.46)
-    };
-    Some((beam_x, opacity.clamp(0.0, 1.0)))
+    let clamped = offset.min(2);
+    for (idx, row) in DIAMOND.iter().enumerate() {
+        for (col, &px) in row.iter().enumerate() {
+            if px != b'.' {
+                grid[clamped + idx][col] = px;
+            }
+        }
+    }
+    grid
 }
 
-/// Lower block glyph for `h` filled eighths (`0..=8`) anchored to the bottom of a cell.
-fn lower_block(h: usize) -> &'static str {
-    const GLYPHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-    GLYPHS[h.min(8)]
-}
-
-/// 5-row × 7-column classic isometric diamond Whetstone mark rendered with
-/// eighth-block (`▁▂▃▄▅▆▇█`, `▀`, `▔`) sub-cell levitation and the exact
-/// synchronized `3.2s` levitation + top-face-only `#ffd2ae` glint from
-/// `assets/logo.svg` above a stationary ink V-chevron floor:
-/// - Top face `#e66c3a` with clipped `#ffd2ae` (0.55 peak) honing glint
-/// - Left bevel `#c2410c` (no glint)
-/// - Right bevel `#d95f2d` (no glint)
-/// - Stationary V-chevron floor in `Color::Reset` (auto-adapts to dark & light terminals)
+/// 5-row × 7-column isometric diamond Whetstone mark rendered in paired
+/// true-color half-blocks (`▀`, `▄`, `█`), faithful to the original 3-tone
+/// orange diamond floating gently above a stationary ink V-chevron floor:
+/// - `T`: top face `#e66c3a` with travelling honing glint `#ffd2ae`
+/// - `L`: left bevel `#c2410c`
+/// - `R`: right bevel `#d95f2d`
+/// - `B`: stationary V-chevron base in `Color::Reset` (auto-adapts to dark & light terminals)
 pub fn render_stone_logo(anim: &Animator, theme: &Theme) -> Vec<Line<'static>> {
     render_stone_logo_at(anim.elapsed_secs(), anim.frozen.is_none(), theme)
 }
 
 fn render_stone_logo_at(elapsed: f32, animated: bool, theme: &Theme) -> Vec<Line<'static>> {
-    const TOP_RGB: (u8, u8, u8) = (230, 108, 58); // #e66c3a
-    const LEFT_RGB: (u8, u8, u8) = (194, 65, 12); // #c2410c
-    const RIGHT_RGB: (u8, u8, u8) = (217, 95, 45); // #d95f2d
-    const GLINT_RGB: (u8, u8, u8) = (255, 210, 174); // #ffd2ae
+    let offset = diamond_levitation_offset(elapsed, animated);
+    let pixels = compose_stone_grid(offset);
 
-    let phase = logo_phase(elapsed, animated);
-    let lift = diamond_lift_eighths(phase);
-    let glint = svg_glint(phase);
-
-    // Glint is clipped strictly to the top face (`#e66c3a`), matching `assets/logo.svg`.
-    let top_color_at = |col: usize, local_row: f32| -> Color {
-        if !theme.color {
-            return Color::Reset;
+    let glint_x = if !animated {
+        None
+    } else {
+        let cycle = elapsed.rem_euclid(GLINT_CYCLE_SECS);
+        if cycle < GLINT_SWEEP_SECS {
+            Some(-1.5 + (cycle / GLINT_SWEEP_SECS) * 12.0)
+        } else {
+            None
         }
-        let shimmer = glint
-            .map(|(gx, opacity)| {
-                let diag = col as f32 + local_row * 0.55;
+    };
+
+    let pixel_color = |ch: u8, col: usize, row: usize| -> Option<Color> {
+        if ch == b'.' {
+            return None;
+        }
+        if !theme.color {
+            return Some(Color::Reset);
+        }
+        if ch == b'B' {
+            return Some(Color::Reset);
+        }
+        let base = match ch {
+            b'T' => (230, 108, 58), // #e66c3a
+            b'L' => (194, 65, 12),  // #c2410c
+            _ => (217, 95, 45),     // #d95f2d
+        };
+        let glint = (255, 210, 174);
+        let local_row = row.saturating_sub(offset);
+        let shimmer = glint_x
+            .map(|gx| {
+                let diag = col as f32 + (local_row as f32 * 0.7);
                 let dist = (diag - gx).abs();
-                if dist < 1.9 {
-                    let u = 1.0 - (dist / 1.9);
-                    // Peak opacity 0.55 matches `stop-opacity="0.55"` in `assets/logo.svg`.
-                    0.55 * opacity * (0.5 - 0.5 * (u * std::f32::consts::PI).cos())
+                if dist < 2.1 {
+                    let u = 1.0 - (dist / 2.1);
+                    u * u * if ch == b'T' { 0.85 } else { 0.45 }
                 } else {
                     0.0
                 }
             })
             .unwrap_or(0.0);
-        lerp_rgb(TOP_RGB, GLINT_RGB, shimmer)
+        Some(lerp_rgb(base, glint, shimmer))
     };
 
-    let bevel_color = |bevel_ch: u8| -> Color {
-        if !theme.color {
-            return Color::Reset;
-        }
-        let rgb = if bevel_ch == b'L' {
-            LEFT_RGB
-        } else {
-            RIGHT_RGB
-        };
-        Color::Rgb(rgb.0, rgb.1, rgb.2)
-    };
-
-    // Classic stationary 7-column V-chevron floor (`Color::Reset`, zero diamond overlap):
-    // Row 3: cols 0 & 6 = `▄` (wings); Row 4: ` ▀█▄█▀ ` (base).
-    let floor_cell = |row: usize, col: usize| -> Option<&'static str> {
-        match (row, col) {
-            (3, 0) | (3, 6) => Some("▄"),
-            (4, 1) | (4, 5) => Some("▀"),
-            (4, 2) | (4, 4) => Some("█"),
-            (4, 3) => Some("▄"),
-            _ => None,
-        }
-    };
-
-    // Classic 7-column diamond vertical extent at rest (`lift = 0`) in 1/8th-cell units (`0..40`).
-    // Equator between top face (`T`) and bevel (`L` / `R`) sits cleanly at `eq_y = 20 - lift`
-    // across all 5 diamond columns so the bevel line stays razor-straight on every frame.
-    let diamond_col = |col: usize| -> Option<(usize, usize, u8)> {
-        match col {
-            1 => Some((16, 24, b'L')),
-            2 => Some((12, 28, b'L')),
-            3 => Some((8, 32, b'R')),
-            4 => Some((12, 28, b'R')),
-            5 => Some((16, 24, b'R')),
-            _ => None,
-        }
-    };
-
-    let eq_y = 20 - lift;
     let mut lines = Vec::with_capacity(LOGO_ROWS);
-
-    for row in 0..LOGO_ROWS {
-        let cell_top = row * 8;
-        let cell_bot = cell_top + 8;
+    for pair in 0..LOGO_ROWS {
+        let top_row = pair * 2;
+        let bot_row = top_row + 1;
         let mut spans = Vec::with_capacity(LOGO_COLS);
-
-        for col in 0..LOGO_COLS {
-            if let Some(glyph) = floor_cell(row, col) {
-                spans.push(Span::styled(glyph, Style::default().fg(Color::Reset)));
-                continue;
-            }
-            let Some((rest_top, rest_bot, bevel_ch)) = diamond_col(col) else {
-                spans.push(Span::raw(" "));
-                continue;
-            };
-            let top_y = rest_top - lift;
-            let bot_y = rest_bot - lift;
-            if bot_y <= cell_top || top_y >= cell_bot {
-                spans.push(Span::raw(" "));
-                continue;
-            }
-
-            let local_row = ((cell_top.max(top_y) + lift).saturating_sub(8)) as f32 / 4.0;
-            let t_col = top_color_at(col, local_row);
-            let b_col = bevel_color(bevel_ch);
-
-            let span = if top_y > cell_top && bot_y >= cell_bot {
-                // Top crown rising smoothly into empty cell from below: exact 1/8th block.
-                let h = cell_bot - top_y;
-                Span::styled(lower_block(h), Style::default().fg(t_col))
-            } else if top_y <= cell_top && bot_y >= cell_bot {
-                // Full interior cell: split cleanly at exact 1/8th-cell equator.
-                if cell_bot <= eq_y {
-                    Span::styled("█", Style::default().fg(t_col))
-                } else if cell_top >= eq_y {
-                    Span::styled("█", Style::default().fg(b_col))
-                } else if !theme.color {
-                    Span::styled("█", Style::default().fg(Color::Reset))
-                } else {
-                    let h_bot = cell_bot - eq_y;
-                    Span::styled(lower_block(h_bot), Style::default().fg(b_col).bg(t_col))
-                }
-            } else {
-                // Bottom edge lifting out of cell (`top_y <= cell_top && bot_y < cell_bot`).
-                let h = bot_y - cell_top;
-                if cell_top < eq_y && bot_y > eq_y && h >= 6 && theme.color {
-                    // Keep side wings' (cols 1 & 5) equator flush with cols 2..=4 (`cell_bot - eq_y`).
-                    let h_bot = (cell_bot - eq_y).min(7);
-                    Span::styled(lower_block(h_bot), Style::default().fg(b_col).bg(t_col))
-                } else if h >= 7 {
-                    Span::styled("█", Style::default().fg(b_col))
-                } else if h >= 3 {
-                    Span::styled("▀", Style::default().fg(b_col))
-                } else {
-                    Span::styled("▔", Style::default().fg(b_col))
-                }
+        for (col, (&top_ch, &bot_ch)) in pixels[top_row]
+            .iter()
+            .zip(pixels[bot_row].iter())
+            .enumerate()
+        {
+            let top = pixel_color(top_ch, col, top_row);
+            let bot = pixel_color(bot_ch, col, bot_row);
+            let span = match (top, bot) {
+                (None, None) => Span::raw(" "),
+                (Some(t), None) => Span::styled("▀", Style::default().fg(t)),
+                (None, Some(b)) => Span::styled("▄", Style::default().fg(b)),
+                (Some(t), Some(b)) if t == b => Span::styled("█", Style::default().fg(t)),
+                (Some(t), Some(b)) => Span::styled("▀", Style::default().fg(t).bg(b)),
             };
             spans.push(span);
         }
@@ -431,58 +369,90 @@ mod tests {
 
     #[test]
     fn levitation_floor_stays_stationary_and_never_collides_with_diamond() {
-        // Synchronized 3.2s SVG cycle: lift peaks at 4 eighths at 50%, glint active strictly on 18%..54%.
-        assert_eq!(diamond_lift_eighths(0.0), 0);
-        assert_eq!(diamond_lift_eighths(0.25), 2);
-        assert_eq!(diamond_lift_eighths(0.5), 4);
-        assert_eq!(diamond_lift_eighths(0.75), 2);
-        assert_eq!(diamond_lift_eighths(1.0), 0);
-        assert!(svg_glint(0.10).is_none());
-        assert!(svg_glint(0.35).is_some());
-        assert!(svg_glint(0.60).is_none());
+        let floor_positions = |grid: &[[u8; LOGO_COLS]; LOGO_SUB_ROWS]| -> Vec<(usize, usize)> {
+            let mut out = Vec::new();
+            for (r, row) in grid.iter().enumerate() {
+                for (c, &px) in row.iter().enumerate() {
+                    if px == b'B' {
+                        out.push((r, c));
+                    }
+                }
+            }
+            out
+        };
+
+        let baseline_floor = floor_positions(&compose_stone_grid(2));
+        assert!(!baseline_floor.is_empty());
+
+        for offset in 0..=2 {
+            let grid = compose_stone_grid(offset);
+            assert_eq!(
+                floor_positions(&grid),
+                baseline_floor,
+                "V-chevron floor moved at offset {offset}"
+            );
+            for pair in 0..LOGO_ROWS {
+                let top_row = pair * 2;
+                let bot_row = top_row + 1;
+                for (col, (&top, &bot)) in
+                    grid[top_row].iter().zip(grid[bot_row].iter()).enumerate()
+                {
+                    let is_orange = |ch: u8| matches!(ch, b'T' | b'L' | b'R');
+                    assert!(
+                        !((top == b'B' && is_orange(bot)) || (bot == b'B' && is_orange(top))),
+                        "Floor `B` collided with orange diamond in cell (pair={pair}, col={col}) at offset={offset}: ({top:?}, {bot:?})"
+                    );
+                }
+            }
+        }
+
+        // Verify the subtle 1-subpixel levitation cycle (rest -> hover -> rest).
+        assert_eq!(diamond_levitation_offset(0.0, true), 2);
+        assert_eq!(
+            diamond_levitation_offset(LEVITATION_CYCLE_SECS * 0.5, true),
+            1
+        );
+        assert_eq!(diamond_levitation_offset(LEVITATION_CYCLE_SECS, true), 2);
 
         let color_theme = Theme { color: true };
-        let mut distinct_frames = std::collections::BTreeSet::new();
         let rest = render_stone_logo_at(0.0, true, &color_theme);
+        let peak = render_stone_logo_at(LEVITATION_CYCLE_SECS * 0.5, true, &color_theme);
         assert_eq!(rest.len(), LOGO_ROWS);
+        assert_eq!(peak.len(), LOGO_ROWS);
 
-        // Sample across the full 3.2s cycle: stationary V-chevron floor,
-        // zero bg(Color::Reset), flush bevel equator, and 5 smooth eighth-block poses.
-        for step in 0..=64 {
-            let t = step as f32 * (LOGO_CYCLE_SECS / 64.0);
+        let rest_g = line_glyphs(&rest);
+        let peak_g = line_glyphs(&peak);
+        assert_ne!(
+            rest_g, peak_g,
+            "Diamond must lift by 1 sub-pixel at hover peak"
+        );
+
+        // Floor spans stay identical across every sampled phase and never put Color::Reset in bg.
+        for step in 0..=30 {
+            let t = step as f32 * 0.1;
             let frame = render_stone_logo_at(t, true, &color_theme);
-            distinct_frames.insert(line_glyphs(&frame));
             assert_eq!(
                 frame[4], rest[4],
-                "Bottom V-chevron row must stay stationary at t={t:.2}"
+                "Bottom V-chevron row must stay stationary at t={t:.1}"
             );
             assert_eq!(
                 frame[3].spans[0], rest[3].spans[0],
-                "Left V-chevron wing must stay stationary at t={t:.2}"
+                "Left V-chevron wing must stay stationary at t={t:.1}"
             );
             assert_eq!(
                 frame[3].spans[6], rest[3].spans[6],
-                "Right V-chevron wing must stay stationary at t={t:.2}"
+                "Right V-chevron wing must stay stationary at t={t:.1}"
             );
-            // Left and right bevels stay fixed RGB (never washed out by top-face glint).
-            assert_eq!(frame[2].spans[1].style.fg, Some(Color::Rgb(194, 65, 12)));
-            assert_eq!(frame[2].spans[5].style.fg, Some(Color::Rgb(217, 95, 45)));
             for (row_idx, line) in frame.iter().enumerate() {
                 for (col_idx, span) in line.spans.iter().enumerate() {
                     assert_ne!(
                         span.style.bg,
                         Some(Color::Reset),
-                        "bg(Color::Reset) breaks terminal transparency at t={t:.2} ({row_idx}, {col_idx})"
+                        "bg(Color::Reset) breaks terminal transparency at t={t:.1} ({row_idx}, {col_idx})"
                     );
                 }
             }
         }
-        assert_eq!(
-            distinct_frames.len(),
-            5,
-            "Expected 5 smooth eighth-block levitation poses (0..=4 eighths), got {}",
-            distinct_frames.len()
-        );
     }
 
     #[test]
