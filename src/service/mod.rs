@@ -117,6 +117,10 @@ pub struct DashRequest {
     pub page_size: usize,
     /// Include the show-me-your-work TSV decision trail as `data.trail`.
     pub trail: bool,
+    /// Include the deterministic lossless Markdown projection as `data.markdown`.
+    pub markdown: bool,
+    /// Expand examples and rubric criterion anchors inside `data.markdown`.
+    pub detail: bool,
 }
 
 impl DashRequest {
@@ -128,6 +132,8 @@ impl DashRequest {
             as_of: None,
             page_size: 100,
             trail: false,
+            markdown: false,
+            detail: false,
         }
     }
 }
@@ -204,6 +210,13 @@ impl HierarchyFields {
     }
 }
 
+/// A single example to append onto an existing soft rubric's criterion `N` (1-based).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CriterionExampleAppend {
+    pub criterion: usize,
+    pub example: RuleExample,
+}
+
 /// A rule's fields given one by one (`wh change --strength ... --ast ...`,
 /// or the page's rule form): a new rule needs a strength and an enforcer;
 /// an edit to an existing rule changes only the fields given.
@@ -225,6 +238,10 @@ pub struct RuleFields {
     pub sweep_unsure: Option<Vec<crate::domain::SweepUnsure>>,
     /// The rule's examples, replacing the ones it has.
     pub examples: Option<Vec<RuleExample>>,
+    /// Examples to append onto an existing hard rule without replacing prior ones.
+    pub add_examples: Option<Vec<RuleExample>>,
+    /// Examples to append onto specific criteria of an existing soft rubric.
+    pub add_criterion_examples: Option<Vec<CriterionExampleAppend>>,
 }
 
 impl RuleFields {
@@ -319,6 +336,9 @@ pub struct ChangeRequest {
     /// range (`a..b`) or a patch file; each hunk's before is a flag example
     /// and its after a pass example.
     pub from_diff: Option<String>,
+    /// With `from_diff`: append the extracted examples onto an existing rule
+    /// instead of replacing its examples.
+    pub append_examples: bool,
     /// Draft a rule from a template (`list` lists them), with `params`.
     pub template: Option<String>,
     /// With `template`: its parameters as `name=value`.
@@ -386,6 +406,8 @@ pub struct ChangeRequest {
     pub allow_commands: bool,
     /// Draft the rulebook's strict mode (`require_served`) on or off.
     pub require_served: Option<bool>,
+    /// With `preview`: replay the candidate rule across the last `N` commits on HEAD.
+    pub history: Option<usize>,
 }
 
 /// Which in-force rules a check runs.
@@ -424,6 +446,9 @@ pub struct CheckRequest {
     /// Run the selected rules' fixtures (their examples) instead of the
     /// tree.
     pub fixtures: bool,
+    /// Replay the selected rule(s) across the last `N` commits on HEAD
+    /// (content-pure AST and `whetstone/checks/` scripts only).
+    pub history: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

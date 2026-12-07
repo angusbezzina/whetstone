@@ -107,6 +107,15 @@ enum Command {
         /// from disk or GitHub Pages without installing Whetstone.
         #[arg(long, conflicts_with = "trail")]
         export: Option<PathBuf>,
+        /// Emit a deterministic, lossless non-interactive view of the rulebook
+        /// (e.g. `markdown` for agent output, PR comments, and CI summaries).
+        /// Always prints the requested format even when stdout is piped.
+        #[arg(long, value_enum, conflicts_with_all = ["trail", "export"])]
+        format: Option<DashFormatArg>,
+        /// With `--format markdown`: expand hard-rule examples and every soft
+        /// rubric criterion's pass/flag examples.
+        #[arg(long, requires = "format")]
+        detail: bool,
     },
 
     /// Draft a change to whetstone/rulebook.json, retire a rule, or accept
@@ -133,6 +142,11 @@ enum Command {
         /// Show the exact effect without writing or committing anything.
         #[arg(long, visible_alias = "dry-run", help_heading = "Drafts")]
         preview: bool,
+        /// With `--preview`: replay a candidate AST or `whetstone/checks/` script
+        /// rule across the last `N` commits on HEAD (1 to 200) without touching
+        /// the working tree.
+        #[arg(long, value_name = "N", value_parser = parse_history_limit, requires = "preview", help_heading = "Drafts")]
+        history: Option<usize>,
         /// Accept the drafted edits: commit whetstone/rulebook.json, and only it.
         #[arg(long, conflicts_with_all = ["withdraw", "retire", "kind", "content", "definition"], help_heading = "Drafts")]
         accept: bool,
@@ -320,6 +334,12 @@ enum Command {
         /// proven, failing, no_evidence or unknown. With --rule, only those.
         #[arg(long, conflicts_with_all = ["sweep", "staged", "changed", "base", "ci", "hook"])]
         fixtures: bool,
+        /// Replay fast, content-pure rules (AST and `whetstone/checks/` scripts)
+        /// across the last `N` commits on HEAD (1 to 200) without touching the
+        /// working tree to measure scope activity, historical flag rate, and
+        /// match survival vs. fix-churn.
+        #[arg(long, value_name = "N", value_parser = parse_history_limit, conflicts_with_all = ["sweep", "staged", "changed", "base", "ci", "hook", "fixtures"])]
+        history: Option<usize>,
     },
 
     /// Explain a finding, a rule, a principle, a campaign or the purpose:
@@ -393,6 +413,11 @@ impl From<InitActionArg> for InitAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum DashFormatArg {
+    Markdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum CheckHookArg {
     PreCommit,
     PrePush,
@@ -432,6 +457,17 @@ fn parse_page_size(value: &str) -> Result<usize, String> {
         Ok(parsed)
     } else {
         Err("page size must be an integer from 1 through 200".into())
+    }
+}
+
+fn parse_history_limit(value: &str) -> Result<usize, String> {
+    let parsed = value
+        .parse::<usize>()
+        .map_err(|_| "history commit count must be an integer from 1 through 200".to_string())?;
+    if (1..=200).contains(&parsed) {
+        Ok(parsed)
+    } else {
+        Err("history commit count must be an integer from 1 through 200".into())
     }
 }
 
@@ -498,13 +534,16 @@ pub fn run() -> i32 {
             read_only,
             trail,
             export,
+            format,
+            detail,
         }) => {
             if let Some(dir) = export {
                 let response = crate::service::export::export(&project_dir, request_id, &dir);
                 emit_response(&response, machine);
                 return response.state.exit_code();
             }
-            if machine || trail {
+            let markdown = format == Some(DashFormatArg::Markdown);
+            if machine || trail || markdown {
                 let response = service.execute(ServiceRequest::Dash(DashRequest {
                     project_dir,
                     request_id,
@@ -512,7 +551,20 @@ pub fn run() -> i32 {
                     as_of,
                     page_size,
                     trail,
+                    markdown,
+                    detail,
                 }));
+                if markdown && !explicit_json {
+                    match response
+                        .data
+                        .get("markdown")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        Some(md) => print!("{md}"),
+                        None => eprintln!("{}", response.summary),
+                    }
+                    return response.state.exit_code();
+                }
                 if trail && !explicit_json {
                     match response
                         .data
@@ -538,6 +590,7 @@ pub fn run() -> i32 {
             definition,
             rationale,
             preview,
+            history,
             accept,
             withdraw,
             retire,
@@ -562,11 +615,12 @@ pub fn run() -> i32 {
             mut rule_flags,
             hierarchy_flags,
         }) => {
-            let (template, params, from_diff) = rule_flags.take_template();
+            let (template, params, from_diff, append_examples) = rule_flags.take_template();
             service.execute(ServiceRequest::Change(ChangeRequest {
                 template,
                 params,
                 from_diff,
+                append_examples,
                 project_dir,
                 request_id,
                 kind: kind.map(Into::into),
@@ -613,6 +667,7 @@ pub fn run() -> i32 {
                 map_paths,
                 allow_commands,
                 require_served,
+                history,
             }))
         }
         Some(Command::Check {
@@ -630,6 +685,7 @@ pub fn run() -> i32 {
             hook,
             pushed,
             fixtures,
+            history,
         }) => {
             match format {
                 Some(CheckFormatArg::Findings | CheckFormatArg::Json) if !sweep => {
@@ -664,6 +720,7 @@ pub fn run() -> i32 {
                 base,
                 pushed,
                 fixtures,
+                history,
             };
             let findings = sweep && format != Some(CheckFormatArg::Json);
             match hook {

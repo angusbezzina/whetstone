@@ -519,6 +519,18 @@ fn check(data: &Value) -> String {
             out.push_str(&fixture_lines(&gate["fixtures"]));
         }
     }
+    for entry in list(&data["history"]) {
+        for sample in list(&entry["samples"]).iter().take(10) {
+            let _ = writeln!(
+                out,
+                "  {} [{}] ({} finding(s)) {}",
+                text(sample, "commit"),
+                text(sample, "outcome"),
+                sample["findings"].as_u64().unwrap_or_default(),
+                text(sample, "subject")
+            );
+        }
+    }
     if let (Some(root), Some(run)) = (data["evidence_root"].as_str(), data["run_id"].as_str()) {
         let _ = writeln!(out, "Evidence: {root}/{run}");
     }

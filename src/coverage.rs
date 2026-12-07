@@ -7,7 +7,7 @@
 //! language when the rule names no paths, and a script or any other command
 //! every file it covers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -92,6 +92,24 @@ pub fn reads(rule: &Rule, path: &str) -> bool {
     }
 }
 
+/// Whether `rule`'s scope covers `path`: its checker reads the file (or for a
+/// soft rubric, which no checker reads, whether its paths/exclusions apply).
+pub fn in_scope(rule: &Rule, path: &str) -> bool {
+    if rule.enforcer.is_rubric() {
+        rule.applies_to(path)
+    } else {
+        reads(rule, path)
+    }
+}
+
+/// Count how many non-generated repository files are currently in scope for `rule`.
+pub fn files_in_scope_in_fileset(rule: &Rule, files: &crate::gates::FileSet) -> usize {
+    files
+        .paths()
+        .filter(|path| !crate::wire::is_generated(path) && in_scope(rule, path))
+        .count()
+}
+
 /// Uncovered parts of the repository and rules that read nothing.
 pub fn coverage(project_root: &Path, book: &Rulebook) -> Value {
     let files = crate::gates::FileSet::repository(project_root)
@@ -105,13 +123,18 @@ pub fn coverage(project_root: &Path, book: &Rulebook) -> Value {
         .unwrap_or_default();
     let mut groups = BTreeMap::<(String, &'static str), Vec<String>>::new();
     let mut covered = 0usize;
-    let mut reads_any = BTreeSet::new();
+    let mut in_scope_counts = BTreeMap::<&str, usize>::new();
+    for entry in &book.rules {
+        in_scope_counts.insert(entry.id.as_str(), 0);
+    }
     for path in &files {
         let mut read = false;
         for entry in &book.rules {
+            if in_scope(&entry.rule, path) {
+                *in_scope_counts.entry(entry.id.as_str()).or_insert(0) += 1;
+            }
             if reads(&entry.rule, path) {
                 read = true;
-                reads_any.insert(entry.id.as_str());
             }
         }
         if read {
@@ -141,7 +164,7 @@ pub fn coverage(project_root: &Path, book: &Rulebook) -> Value {
     let dead = book
         .rules
         .iter()
-        .filter(|entry| !reads_any.contains(entry.id.as_str()))
+        .filter(|entry| in_scope_counts.get(entry.id.as_str()).copied().unwrap_or(0) == 0)
         .map(|entry| {
             json!({
                 "rule": entry.id.as_str(),
@@ -151,7 +174,7 @@ pub fn coverage(project_root: &Path, book: &Rulebook) -> Value {
                 "why": if entry.rule.paths.is_empty() {
                     "its enforcer reads no file of a kind this repository has"
                 } else {
-                    "its paths match no file in the repository"
+                    "its paths match no file in the repository (scope rot)"
                 },
             })
         })
@@ -161,6 +184,7 @@ pub fn coverage(project_root: &Path, book: &Rulebook) -> Value {
         "covered": covered,
         "uncovered": uncovered,
         "dead_rules": dead,
+        "files_in_scope": in_scope_counts,
     })
 }
 

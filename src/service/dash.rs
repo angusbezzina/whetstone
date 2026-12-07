@@ -60,9 +60,12 @@ pub(super) fn dash(request: DashRequest) -> ServiceResponse {
         Err(RulebookError::Missing) => Ok(None),
         Err(error) => Err(error),
     };
-    let current = match &book {
+    let (current, markdown_text) = match &book {
         Ok(book) => {
-            let view = current(&layout, book.as_ref(), &log);
+            let (view, coverage) = build_view(&layout, book.as_ref(), &log);
+            let md = request
+                .markdown
+                .then(|| crate::projection::markdown::render(&view, request.detail));
             if !book
                 .as_ref()
                 .is_some_and(|book| !book.purpose.statement.trim().is_empty())
@@ -76,7 +79,7 @@ pub(super) fn dash(request: DashRequest) -> ServiceResponse {
                     .blocking_questions
                     .push("What should the project's rules be?".into());
             }
-            Some(view)
+            (Some(serialize_current(&view, coverage)), md)
         }
         Err(error) => {
             response.state = ServiceState::Unknown;
@@ -87,7 +90,7 @@ pub(super) fn dash(request: DashRequest) -> ServiceResponse {
                 locator: RULEBOOK_PATH.into(),
                 digest: None,
             });
-            None
+            (None, None)
         }
     };
     response.data = json!({
@@ -119,12 +122,18 @@ pub(super) fn dash(request: DashRequest) -> ServiceResponse {
             Err(_) => format!("{TRAIL_HEADER}\n"),
         });
     }
+    if let Some(md) = markdown_text {
+        response.data["markdown"] = json!(md);
+    }
     response
 }
 
 /// Every commit that touched the rulebook, newest first, with what it
-/// changed against the version before it.
-fn history(root: &std::path::Path, log: &[RulebookCommit]) -> Vec<page::HistoryEntry> {
+/// changed against the version before it, plus the parsed JSON snapshot per commit.
+fn history_and_versions(
+    root: &std::path::Path,
+    log: &[RulebookCommit],
+) -> (Vec<page::HistoryEntry>, Vec<Option<Value>>) {
     let commits = log
         .iter()
         .map(|commit| commit.commit.as_str())
@@ -134,7 +143,8 @@ fn history(root: &std::path::Path, log: &[RulebookCommit]) -> Vec<page::HistoryE
         .into_iter()
         .map(|text| text.and_then(|text| serde_json::from_str::<Value>(&text).ok()))
         .collect::<Vec<_>>();
-    log.iter()
+    let entries = log
+        .iter()
         .enumerate()
         .map(|(index, commit)| {
             let after = versions[index].as_ref();
@@ -157,7 +167,8 @@ fn history(root: &std::path::Path, log: &[RulebookCommit]) -> Vec<page::HistoryE
                 readable: after.is_some(),
             }
         })
-        .collect()
+        .collect();
+    (entries, versions)
 }
 
 /// The checked-out branch, `None` on a detached HEAD or outside Git.
@@ -272,9 +283,9 @@ fn build_view(
     log: &Result<Vec<RulebookCommit>, String>,
 ) -> (page::PageView, Option<Value>) {
     let root = layout.project_root();
-    let history = match log {
-        Ok(log) => history(root, log),
-        Err(_) => Vec::new(),
+    let (history, versions) = match log {
+        Ok(log) => history_and_versions(root, log),
+        Err(_) => (Vec::new(), Vec::new()),
     };
     let head = committed(root).and_then(Result::ok);
     let message = match book {
@@ -295,6 +306,21 @@ fn build_view(
         _ => None,
     };
     let coverage = book.map(|book| crate::coverage::coverage(root, book));
+    let trajectories = match (book, log) {
+        (Some(book), Ok(log)) => {
+            let files = crate::gates::FileSet::repository(root)
+                .unwrap_or_default()
+                .retain(|path| !crate::wire::is_generated(path));
+            crate::projection::trajectory::compute_all(book, log, &versions, &files)
+        }
+        (Some(book), Err(_)) => {
+            let files = crate::gates::FileSet::repository(root)
+                .unwrap_or_default()
+                .retain(|path| !crate::wire::is_generated(path));
+            crate::projection::trajectory::compute_all(book, &[], &[], &files)
+        }
+        (None, _) => std::collections::BTreeMap::new(),
+    };
     let view = page::page_view(
         book,
         page::PageInput {
@@ -311,9 +337,20 @@ fn build_view(
             catalogue: crate::catalogue::catalogue(root),
             history,
             proofs: proofs(layout, book),
+            trajectories,
         },
     );
     (view, coverage)
+}
+
+fn serialize_current(view: &page::PageView, coverage: Option<Value>) -> Value {
+    let mut value = serde_json::to_value(view).unwrap_or(Value::Null);
+    // The full coverage stays in the envelope for agents; the page shows
+    // only its problems, in the health strip.
+    if let (Some(coverage), Some(object)) = (coverage, value.as_object_mut()) {
+        object.insert("coverage".into(), coverage);
+    }
+    value
 }
 
 /// The rulebook as the page and the terminal map show it (`data.current`):
@@ -324,11 +361,5 @@ pub(crate) fn current(
     log: &Result<Vec<RulebookCommit>, String>,
 ) -> Value {
     let (view, coverage) = build_view(layout, book, log);
-    let mut value = serde_json::to_value(&view).unwrap_or(Value::Null);
-    // The full coverage stays in the envelope for agents; the page shows
-    // only its problems, in the health strip.
-    if let (Some(coverage), Some(object)) = (coverage, value.as_object_mut()) {
-        object.insert("coverage".into(), coverage);
-    }
-    value
+    serialize_current(&view, coverage)
 }

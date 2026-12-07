@@ -139,6 +139,28 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         Ok(decisions) => decisions,
         Err(error) => return unknown_response("explain", request_id, error),
     };
+    let trajectory = {
+        let log = rulebook_log(root).unwrap_or_default();
+        let commits: Vec<&str> = log.iter().map(|c| c.commit.as_str()).collect();
+        let versions: Vec<Option<Value>> = super::rulebook_texts(root, &commits)
+            .unwrap_or_else(|_| vec![None; commits.len()])
+            .into_iter()
+            .map(|text| text.and_then(|t| serde_json::from_str::<Value>(&t).ok()))
+            .collect();
+        let files = crate::gates::FileSet::repository(root)
+            .unwrap_or_default()
+            .retain(|path| !crate::wire::is_generated(path));
+        let in_scope = crate::coverage::files_in_scope_in_fileset(rule, &files);
+        let suppressions = crate::suppressions::count_in_fileset(rule, &files);
+        crate::projection::trajectory::RuleTrajectory::compute(
+            &rule_id,
+            rule,
+            &log,
+            &versions,
+            in_scope,
+            suppressions,
+        )
+    };
     let lifecycle = lifecycle(root, entry);
     let principle = principle_of(&book, rule);
     let proof = crate::proof::read(&layout, &entry.id, rule, entry.digest.as_str());
@@ -167,8 +189,20 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "source": rule.source,
         "campaign": rule.campaign,
         "proof": proof,
+        "files_in_scope": trajectory.files_in_scope,
+        "scope_rot": trajectory.scope_rot,
+        "suppression_count": trajectory.suppression_count,
+        "trajectory": trajectory,
     });
     let chain = chain(&book, rule);
+    let trajectory_text = if trajectory.scope_rot {
+        format!(
+            "Trajectory: {}\nWarning: scope rot — no files match this rule's paths. Fix: wh change --kind rule --record-id {rule_id} --path <glob> (or wh change --retire {rule_id} --rationale \"<why>\")\n",
+            trajectory.summary_line()
+        )
+    } else {
+        format!("Trajectory: {}\n", trajectory.summary_line())
+    };
     let text = render_text(
         &rule_id,
         rule,
@@ -177,6 +211,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         principle.as_ref(),
         &decisions,
     ) + &proof_text(&proof)
+        + &trajectory_text
         + &chain_text(&chain);
     let mut response = ServiceResponse::new(
         request_id,
@@ -199,6 +234,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "target": target,
         "resolved": resolved,
         "rule": rule_json,
+        "trajectory": trajectory,
         "chain": chain,
         "principle": principle,
         "decisions": decisions,

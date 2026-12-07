@@ -74,6 +74,9 @@ pub fn change_command(request: &ChangeRequest) -> Option<String> {
     }
     if let Some(spec) = &request.from_diff {
         flag("from-diff", Some(spec));
+        if request.append_examples {
+            flag("append-examples", None);
+        }
     }
     if let Some(name) = &request.template {
         flag("template", Some(name));
@@ -102,6 +105,10 @@ pub fn change_command(request: &ChangeRequest) -> Option<String> {
     }
     if request.preview {
         args.push("--preview".into());
+        if let Some(limit) = request.history {
+            args.push("--history".into());
+            args.push(limit.to_string());
+        }
     }
     Some(args.join(" "))
 }
@@ -258,14 +265,36 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
         Some(_) => return None,
     }
     if let Some(examples) = &fields.examples {
-        example_flags(examples, args)?;
+        example_flags(examples, args, false)?;
+    }
+    if let Some(added) = &fields.add_examples {
+        example_flags(added, args, true)?;
+    }
+    if let Some(criterion_added) = &fields.add_criterion_examples {
+        for item in criterion_added {
+            let (kind, default) = match item.example.expected {
+                ExampleVerdict::Pass => ("add-criterion-pass", "The answer is yes."),
+                ExampleVerdict::Flag => ("add-criterion-flag", "The answer is no."),
+            };
+            let value = if item.example.reason == default {
+                format!("{}={}", item.criterion, item.example.input)
+            } else {
+                format!(
+                    "{}={} — {}",
+                    item.criterion, item.example.input, item.example.reason
+                )
+            };
+            args.push(format!("--{kind}"));
+            args.push(quote(&value));
+        }
     }
     Some(())
 }
 
 /// Examples as flags, kind by kind: the inputs, then each one's path and
 /// reason in the same order. Fixture examples follow the inputs.
-fn example_flags(examples: &[RuleExample], args: &mut Vec<String>) -> Option<()> {
+fn example_flags(examples: &[RuleExample], args: &mut Vec<String>, append: bool) -> Option<()> {
+    let prefix = if append { "add-" } else { "" };
     for (verdict, kind) in [
         (ExampleVerdict::Flag, "flag"),
         (ExampleVerdict::Pass, "pass"),
@@ -294,7 +323,7 @@ fn example_flags(examples: &[RuleExample], args: &mut Vec<String>) -> Option<()>
             return None;
         }
         for example in &inputs {
-            args.push(format!("--{kind}-example"));
+            args.push(format!("--{prefix}{kind}-example"));
             args.push(quote(&example.input));
         }
         for example in &inputs {

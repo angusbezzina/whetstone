@@ -318,6 +318,22 @@ fn from_diff(
     } else {
         String::new()
     };
+    let existing_rule = request.record_id.as_deref().and_then(|id| {
+        rulebook::load(root)
+            .ok()?
+            .rules
+            .into_iter()
+            .find(|entry| entry.id.as_str() == id)
+    });
+    if request.append_examples && existing_rule.is_none() {
+        let missing = request.record_id.as_deref().unwrap_or("<rule-id>");
+        return ask(
+            request_id,
+            format!(
+                "--append-examples requires an existing rule in the rulebook, and `{missing}` was not found. Create the rule first or drop --append-examples."
+            ),
+        );
+    }
     let has_enforcer = request.definition.is_some()
         || request
             .rule
@@ -326,15 +342,13 @@ fn from_diff(
     let mut response = if let Some(name) = request.template.as_deref() {
         let without = ChangeRequest {
             from_diff: None,
+            append_examples: false,
             ..request.clone()
         };
         template(root, request_id, name, &without, examples.clone())
     } else if has_enforcer
-        || request.kind == Some(ChangeKind::Rule)
-            && request.record_id.as_deref().is_some_and(|id| {
-                rulebook::load(root)
-                    .is_ok_and(|book| book.rules.iter().any(|entry| entry.id.as_str() == id))
-            })
+        || request.append_examples
+        || (request.kind == Some(ChangeKind::Rule) && existing_rule.is_some())
     {
         let mut fields = request.rule.as_deref().cloned().unwrap_or_default();
         let is_rubric = fields
@@ -344,14 +358,28 @@ fn from_diff(
             || matches!(
                 request.definition.as_deref(),
                 Some(ChangeDefinition::Rule { enforcer, .. }) if enforcer.is_rubric()
-            );
-        if fields.examples.is_none() && !is_rubric {
+            )
+            || existing_rule
+                .as_ref()
+                .is_some_and(|entry| entry.rule.enforcer.is_rubric());
+        if request.append_examples {
+            if is_rubric {
+                return ask(
+                    request_id,
+                    "Cannot use --from-diff --append-examples on a soft rubric rule because rubric examples belong to a specific criterion; use --add-criterion-flag N=<input> and --add-criterion-pass N=<input>.",
+                );
+            }
+            let mut merged = fields.add_examples.take().unwrap_or_default();
+            merged.extend(examples.clone());
+            fields.add_examples = Some(merged);
+        } else if fields.examples.is_none() && !is_rubric {
             fields.examples = Some(examples.clone());
         }
         let drafted = ChangeRequest {
             kind: Some(ChangeKind::Rule),
             rule: Some(Box::new(fields)),
             from_diff: None,
+            append_examples: false,
             ..request.clone()
         };
         edit(root, request_id, &drafted)
@@ -1018,6 +1046,27 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             .record_id
             .as_deref()
             .is_some_and(|id| held(id.trim()));
+    if kind == ChangeKind::Rule && !kept {
+        if let Some(fields) = request.rule.as_deref() {
+            let label = request.record_id.as_deref().unwrap_or("<rule>");
+            if fields.add_examples.is_some() {
+                return ask(
+                    request_id,
+                    format!(
+                        "Cannot append examples because rule `{label}` does not exist in the rulebook. Create the rule first or use --flag-example / --pass-example."
+                    ),
+                );
+            }
+            if fields.add_criterion_examples.is_some() {
+                return ask(
+                    request_id,
+                    format!(
+                        "Cannot append criterion examples because rubric rule `{label}` does not exist in the rulebook."
+                    ),
+                );
+            }
+        }
+    }
     let missing = [
         (
             "--record-id",
@@ -1261,6 +1310,25 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             "probes": probes_json(&probes),
         }),
     );
+    if request.preview {
+        if let (Some(limit), ChangeKind::Rule) = (request.history, kind) {
+            if let Some(entry) = written.rules.iter().find(|entry| entry.id.as_str() == id) {
+                match super::check::history::replay_rule(root, &entry.id, &entry.rule, limit) {
+                    Ok(report) => {
+                        response
+                            .summary
+                            .push_str(&format!("\nHistory: {}", report.summary_line()));
+                        response.data["history"] = json!(report);
+                    }
+                    Err(error) => {
+                        response
+                            .summary
+                            .push_str(&format!("\nHistory replay failed: {error}"));
+                    }
+                }
+            }
+        }
+    }
     response
 }
 
@@ -1576,8 +1644,65 @@ fn rule_of(
         Some(None) => None,
         None => current.and_then(|rule| rule.campaign.clone()),
     };
-    let enforcer = fields.enforcer.clone().unwrap_or(enforcer);
-    let examples = fields.examples.clone().unwrap_or(examples);
+    let record_label = request.record_id.as_deref().unwrap_or("<rule>");
+    if fields.add_examples.is_some() && current.is_none() {
+        return Err(format!(
+            "Cannot append examples because rule `{record_label}` does not exist in the rulebook. Create the rule first or use --flag-example / --pass-example."
+        ));
+    }
+    if fields.add_criterion_examples.is_some() && current.is_none() {
+        return Err(format!(
+            "Cannot append criterion examples because rubric rule `{record_label}` does not exist in the rulebook."
+        ));
+    }
+    let mut enforcer = fields.enforcer.clone().unwrap_or(enforcer);
+    let mut examples = fields.examples.clone().unwrap_or(examples);
+    if let Some(added) = &fields.add_examples {
+        if enforcer.is_rubric() {
+            return Err(format!(
+                "Cannot use --add-flag-example or --add-pass-example on soft rubric `{record_label}`; use --add-criterion-flag N=<input> or --add-criterion-pass N=<input>."
+            ));
+        }
+        let total = examples.len() + added.len();
+        if total > crate::domain::MAX_RULE_EXAMPLES {
+            return Err(format!(
+                "Appending {} example(s) to `{record_label}` would result in {total} examples, exceeding the limit of {} examples per rule. Replace or trim older examples first.",
+                added.len(),
+                crate::domain::MAX_RULE_EXAMPLES
+            ));
+        }
+        examples.extend(added.iter().cloned());
+    }
+    if let Some(criterion_added) = &fields.add_criterion_examples {
+        let crate::domain::Enforcer::Rubric { criteria, .. } = &mut enforcer else {
+            return Err(format!(
+                "Rule `{record_label}` is not a soft rubric; use --add-flag-example or --add-pass-example instead."
+            ));
+        };
+        let count = criteria.len();
+        for item in criterion_added {
+            if item.criterion == 0 || item.criterion > count {
+                let flag = match item.example.expected {
+                    crate::domain::ExampleVerdict::Pass => "add-criterion-pass",
+                    crate::domain::ExampleVerdict::Flag => "add-criterion-flag",
+                };
+                return Err(format!(
+                    "--{flag}: criterion {} is out of range for `{record_label}` (has {count} criteria, numbered 1 to {count}).",
+                    item.criterion
+                ));
+            }
+            let target = &mut criteria[item.criterion - 1];
+            let total = target.examples.len() + 1;
+            if total > crate::domain::MAX_RULE_EXAMPLES {
+                return Err(format!(
+                    "Appending an example to criterion {} of `{record_label}` would result in {total} examples, exceeding the limit of {} examples per criterion.",
+                    item.criterion,
+                    crate::domain::MAX_RULE_EXAMPLES
+                ));
+            }
+            target.examples.push(item.example.clone());
+        }
+    }
     let paths = fields.paths.clone().unwrap_or(paths);
     let exclude = fields.exclude.clone().map_or(exclude, Some);
     let mode = fields.mode.unwrap_or(mode);

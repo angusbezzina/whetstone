@@ -18,6 +18,7 @@ pub mod rulebook;
 pub mod scripts;
 pub mod service;
 pub mod starter;
+pub mod suppressions;
 pub mod templates;
 pub mod tui;
 pub mod wire;

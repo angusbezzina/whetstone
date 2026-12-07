@@ -121,6 +121,44 @@
         "evidence": { "type": "string", "description": "For a command rule: the evidence file under .git/whetstone/." }
       }
     },
+    "gate_outcome": {
+      "type": "object",
+      "description": "One mechanical gate execution in wh check's data.gates[].",
+      "required": ["id", "name", "strength", "mechanism", "command", "state", "summary", "failures", "evidence", "elapsed_ms", "duration_ms", "files_in_scope", "finding_count"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "strength": { "enum": ["must", "should", "tolerate"] },
+        "mechanism": { "type": "string" },
+        "command": { "type": "string" },
+        "state": { "enum": ["pass", "fail", "unknown"] },
+        "summary": { "type": "string" },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["location", "message"],
+            "properties": {
+              "location": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        },
+        "omitted": { "type": "integer", "minimum": 0 },
+        "count": { "type": "integer", "minimum": 0 },
+        "tolerated": { "type": "integer", "minimum": 0 },
+        "evidence": { "type": "array" },
+        "exit_code": { "type": ["integer", "null"] },
+        "elapsed_ms": { "type": "integer", "minimum": 0 },
+        "duration_ms": { "type": "integer", "minimum": 0, "description": "Wall-clock execution time of this rule's gate in milliseconds." },
+        "files_in_scope": { "type": "integer", "minimum": 0, "description": "Repository files matching this rule's paths/exclude globs." },
+        "finding_count": { "type": "integer", "minimum": 0, "description": "Total findings emitted by this rule in this run." },
+        "suppression_count": { "type": "integer", "minimum": 0, "description": "Exact-code inline suppression count in scope for lint rules." },
+        "suppression_delta": { "type": "integer", "description": "Change in exact-code inline suppressions relative to --base for lint rules." },
+        "program": { "type": ["string", "null"] },
+        "program_digest": { "type": ["string", "null"] }
+      }
+    },
     "fixture_gate": {
       "type": "object",
       "required": ["id", "strength", "state", "proof", "summary", "location", "fixtures"],

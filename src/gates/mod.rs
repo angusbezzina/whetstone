@@ -407,6 +407,18 @@ pub struct GateOutcome {
     pub evidence: Vec<EvidenceRef>,
     pub exit_code: Option<i32>,
     pub elapsed_ms: u64,
+    /// Wall-clock execution time of this rule's gate in milliseconds.
+    pub duration_ms: u64,
+    /// Number of repository files currently matching this rule's scope (`paths` / `exclude`).
+    pub files_in_scope: usize,
+    /// Total findings emitted by this rule in this check run.
+    pub finding_count: usize,
+    /// Exact-code inline suppression count in scope (for `Enforcer::Lint` rules).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suppression_count: Option<usize>,
+    /// Change in exact-code inline suppressions relative to `--base` (for `Enforcer::Lint` rules).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suppression_delta: Option<i64>,
     pub program: Option<String>,
     pub program_digest: Option<String>,
 }
@@ -435,6 +447,11 @@ impl GateOutcome {
             evidence: Vec::new(),
             exit_code: None,
             elapsed_ms: 0,
+            duration_ms: 0,
+            files_in_scope: 0,
+            finding_count: 0,
+            suppression_count: None,
+            suppression_delta: None,
             program: None,
             program_digest: None,
         }

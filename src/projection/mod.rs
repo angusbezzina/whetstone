@@ -7,8 +7,10 @@
 //! accepted.
 
 pub mod diff;
+pub mod markdown;
 pub mod pack;
 pub mod page;
+pub mod trajectory;
 
 use serde::Serialize;
 use serde_json::{json, Value};

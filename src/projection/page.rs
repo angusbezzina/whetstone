@@ -408,6 +408,9 @@ pub struct RuleView {
     /// run as the page is read; a command rule's come from its last
     /// evidence and are `not_run` without it.
     pub proof: Option<crate::proof::FixtureReport>,
+    /// Git-derived over-time movement and live scope / inline suppression facts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trajectory: Option<super::trajectory::RuleTrajectory>,
     /// `explain`, `fixtures` and `retire`: the terminal's way to do what the
     /// row offers.
     pub commands: Commands,
@@ -519,6 +522,8 @@ pub struct PageInput<'a> {
     pub history: Vec<HistoryEntry>,
     /// Each rule's proof, by rule id, read without running a command.
     pub proofs: std::collections::BTreeMap<String, crate::proof::FixtureReport>,
+    /// Each rule's Git-derived trajectory and live scope/suppression counts, by rule id.
+    pub trajectories: std::collections::BTreeMap<String, super::trajectory::RuleTrajectory>,
 }
 
 /// How a rule is checked, in plain words.
@@ -694,13 +699,17 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
                 kind: "coverage",
                 tone: "warn",
                 text: format!(
-                    "{} no files in this repository.",
+                    "{} no files in this repository (scope rot).",
                     plural(dead.len(), "rule matches", "rules match")
                 ),
                 fix: dead
                     .first()
                     .and_then(|rule| rule["rule"].as_str())
-                    .map(|id| format!("wh explain {id}")),
+                    .map(|id| {
+                        format!(
+                            "wh change --kind rule --record-id {id} --path <glob>  (or wh change --retire {id} --rationale \"<why>\")"
+                        )
+                    }),
                 detail: dead
                     .iter()
                     .map(|rule| {
@@ -1236,6 +1245,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 history: events(id),
                 edit: rule_edit(id, rule),
                 proof: input.proofs.get(id).cloned(),
+                trajectory: input.trajectories.get(id).cloned(),
                 commands: Commands::from([
                     ("explain", format!("wh explain {id}")),
                     ("fixtures", crate::proof::rerun_command(id)),

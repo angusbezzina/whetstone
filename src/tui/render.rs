@@ -1346,6 +1346,25 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
             Span::styled(r.digest[..r.digest.len().min(16)].to_string(), theme.dim()),
         ]));
 
+        if let Some(trajectory) = &r.trajectory {
+            let style = if trajectory.scope_rot {
+                theme.warn()
+            } else {
+                theme.fg()
+            };
+            push_wrapped_styled_prefix(
+                &mut lines,
+                &trajectory.summary_line(),
+                value_w,
+                Span::styled(
+                    format!("  {}", pad_right("Trajectory", LABEL_W)),
+                    theme.dim(),
+                ),
+                Span::raw(hang_pad.clone()),
+                style,
+            );
+        }
+
         if !r.history.is_empty() {
             for (idx, event) in r.history.iter().take(3).enumerate() {
                 let label = if idx == 0 {

@@ -26,6 +26,7 @@ use super::{
 
 pub(crate) mod findings;
 mod fixes;
+pub(crate) mod history;
 mod proofs;
 mod report;
 
@@ -205,6 +206,19 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         }
         return response;
     }
+    if let Some(limit) = request.history {
+        let mut replaying = selection.rules;
+        replaying.extend(selection.judgement);
+        replaying.sort_by(|left, right| left.id.cmp(&right.id));
+        if replaying.is_empty() {
+            return unknown_response(
+                "check",
+                request_id,
+                "No rule is selected for history replay.".into(),
+            );
+        }
+        return history::history_response(request_id, &project, &replaying, limit);
+    }
     if request.fixtures {
         let Some(layout) = layout.as_ref() else {
             return unknown_response(
@@ -278,21 +292,18 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             GateMode::Changed => crate::gates::RunMode::Changed,
             GateMode::All => crate::gates::RunMode::All,
         };
-        // A tolerate rule counts the whole tree whatever the check looks
-        // at: its count is the tree's, held against the one it tolerates.
-        let tree = selection
-            .rules
-            .iter()
-            .any(|selected| selected.rule.strength == Strength::Tolerate)
-            .then(|| match request.gate_mode {
-                GateMode::All | GateMode::Sweep => None,
-                _ => Some(
-                    FileSet::repository(&project)
-                        .unwrap_or_default()
-                        .retain(|path| !crate::wire::is_generated(path)),
-                ),
-            })
-            .flatten();
+        // Walk the repository file list once to compute accurate per-gate
+        // `files_in_scope`, lint `suppression_count`, and tolerate counts with
+        // zero redundant filesystem walks.
+        let repo_files = match request.gate_mode {
+            GateMode::All | GateMode::Sweep => None,
+            _ => Some(
+                FileSet::repository(&project)
+                    .unwrap_or_default()
+                    .retain(|path| !crate::wire::is_generated(path)),
+            ),
+        };
+        let tree_files: &FileSet = repo_files.as_ref().unwrap_or(&files);
         for selected in &selection.rules {
             let tolerated = selected
                 .rule
@@ -303,7 +314,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                 run_dir: &run_dir,
                 run_id: &run_id,
                 timeout,
-                files: match (&tree, tolerated) {
+                files: match (&repo_files, tolerated) {
                     (Some(tree), Some(_)) => tree,
                     _ => &files,
                 },
@@ -319,9 +330,28 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                 },
                 base: request.base.as_deref(),
             };
+            let started = std::time::Instant::now();
             let mut outcome = crate::gates::run_gate(&context, &selected.id, &selected.rule);
+            let elapsed = started.elapsed().as_millis() as u64;
             if let Some(tolerated) = tolerated {
                 outcome = outcome.tolerated(tolerated, request.gate_mode == GateMode::Sweep);
+            }
+            outcome.duration_ms = outcome.elapsed_ms.max(elapsed);
+            outcome.files_in_scope =
+                crate::coverage::files_in_scope_in_fileset(&selected.rule, tree_files);
+            outcome.finding_count = outcome
+                .count
+                .unwrap_or_else(|| outcome.failures.len() + outcome.omitted);
+            outcome.suppression_count =
+                crate::suppressions::count_in_fileset(&selected.rule, tree_files);
+            if let (Some(current), Some(base)) =
+                (outcome.suppression_count, request.base.as_deref())
+            {
+                if let Some(before) =
+                    crate::suppressions::count_at_revision(&project, base, &selected.rule)
+                {
+                    outcome.suppression_delta = Some(current as i64 - before as i64);
+                }
             }
             results.push(gate_result(selected, &rulebook.revision, &outcome, &run_id));
             outcomes.push(outcome);

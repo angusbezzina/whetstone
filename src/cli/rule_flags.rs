@@ -10,7 +10,7 @@ use crate::domain::{
     CampaignStatus, Criterion, Enforcer, ExampleVerdict, Measure, RecordId, RuleExample, RuleMode,
     Strength, SweepClass, SweepUnsure, YieldsTo,
 };
-use crate::service::{BatchField, HierarchyFields, RuleFields};
+use crate::service::{BatchField, CriterionExampleAppend, HierarchyFields, RuleFields};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(super) enum StrengthArg {
@@ -235,6 +235,26 @@ pub(super) struct RuleFlags {
         help_heading = "Rubric"
     )]
     criterion_unsure: Vec<String>,
+    /// Append a pass example onto criterion N of an existing soft rubric, as
+    /// `N=<input>` or `N=<input> — <reason>` (repeatable). Preserves existing
+    /// criteria and examples.
+    #[arg(
+        long = "add-criterion-pass",
+        value_name = "N=TEXT",
+        conflicts_with = "rubric_scope",
+        help_heading = "Rubric"
+    )]
+    add_criterion_passes: Vec<String>,
+    /// Append a flag example onto criterion N of an existing soft rubric, as
+    /// `N=<input>` or `N=<input> — <reason>` (repeatable). Preserves existing
+    /// criteria and examples.
+    #[arg(
+        long = "add-criterion-flag",
+        value_name = "N=TEXT",
+        conflicts_with = "rubric_scope",
+        help_heading = "Rubric"
+    )]
+    add_criterion_flags: Vec<String>,
     /// A path or glob the rule applies to (repeatable); none means every
     /// file.
     #[arg(long = "path", value_name = "GLOB", help_heading = "Rule shape")]
@@ -332,6 +352,34 @@ pub(super) struct RuleFlags {
         help_heading = "Templates"
     )]
     pub(super) params: Vec<String>,
+    /// Append an input an existing hard rule must flag (text or @file;
+    /// repeatable) without replacing prior examples. Pairs with --flag-path
+    /// and --flag-reason.
+    #[arg(
+        long = "add-flag-example",
+        value_name = "TEXT|@FILE",
+        conflicts_with_all = ["flag_examples", "pass_examples"],
+        help_heading = "Examples"
+    )]
+    add_flag_examples: Vec<String>,
+    /// Append an input an existing hard rule must pass (text or @file;
+    /// repeatable) without replacing prior examples. Pairs with --pass-path
+    /// and --pass-reason.
+    #[arg(
+        long = "add-pass-example",
+        value_name = "TEXT|@FILE",
+        conflicts_with_all = ["flag_examples", "pass_examples"],
+        help_heading = "Examples"
+    )]
+    add_pass_examples: Vec<String>,
+    /// With --from-diff: append extracted before/after hunks onto an existing
+    /// rule's examples instead of replacing them.
+    #[arg(
+        long = "append-examples",
+        requires = "from_diff",
+        help_heading = "Examples"
+    )]
+    pub(super) append_examples: bool,
     /// For a command rule: a directory the command must pass (repeatable).
     #[arg(long = "pass-fixture", value_name = "DIR", help_heading = "Examples")]
     pass_fixtures: Vec<String>,
@@ -455,13 +503,54 @@ fn rubric(
     Ok(Enforcer::Rubric { scope, criteria })
 }
 
+/// Parse `N=<input>` or `N=<input> — <reason>` for appending onto an existing rubric's criterion N.
+fn parse_criterion_append(
+    value: &str,
+    verdict: ExampleVerdict,
+    flag: &str,
+    default_reason: &str,
+    explicit_reason: Option<&String>,
+) -> Result<CriterionExampleAppend, String> {
+    let (number, rest) = value.split_once('=').ok_or_else(|| {
+        format!("--{flag} {value}: give it as N=<text> or N=<text> — <reason>, N the criterion's 1-based number.")
+    })?;
+    let criterion = number
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|n| *n >= 1)
+        .ok_or_else(|| {
+            format!("--{flag} {value}: N must be a 1-based criterion number (1, 2, ...).")
+        })?;
+    let (raw_input, inline_reason) = match rest.split_once(" — ") {
+        Some((input, reason)) => (input.trim(), Some(reason.trim().to_string())),
+        None => (rest, None),
+    };
+    let input = text_or_file(raw_input)?;
+    let reason = explicit_reason
+        .cloned()
+        .or(inline_reason)
+        .unwrap_or_else(|| default_reason.to_string());
+    Ok(CriterionExampleAppend {
+        criterion,
+        example: RuleExample {
+            input,
+            expected: verdict,
+            reason,
+            path: None,
+            fixture: None,
+        },
+    })
+}
+
 impl RuleFlags {
-    /// The template and its parameters, taken out of the flags.
-    pub(super) fn take_template(&mut self) -> (Option<String>, Vec<String>, Option<String>) {
+    /// The template, its parameters, `from_diff`, and `append_examples`, taken out of the flags.
+    pub(super) fn take_template(&mut self) -> (Option<String>, Vec<String>, Option<String>, bool) {
         (
             self.template.take(),
             std::mem::take(&mut self.params),
             self.from_diff.take(),
+            std::mem::take(&mut self.append_examples),
         )
     }
 
@@ -493,20 +582,60 @@ impl RuleFlags {
             self.validator
                 .map(|command| Enforcer::Validator { command })
         };
-        let mut all = examples(
-            ExampleVerdict::Flag,
-            &self.flag_examples,
-            &self.flag_paths,
-            &self.flag_reasons,
-            &self.flag_fixtures,
-        )?;
-        all.extend(examples(
-            ExampleVerdict::Pass,
-            &self.pass_examples,
-            &self.pass_paths,
-            &self.pass_reasons,
-            &self.pass_fixtures,
-        )?);
+        let is_append_hard =
+            !self.add_flag_examples.is_empty() || !self.add_pass_examples.is_empty();
+        let (replace_examples, add_examples) = if is_append_hard {
+            let mut added = examples(
+                ExampleVerdict::Flag,
+                &self.add_flag_examples,
+                &self.flag_paths,
+                &self.flag_reasons,
+                &self.flag_fixtures,
+            )?;
+            added.extend(examples(
+                ExampleVerdict::Pass,
+                &self.add_pass_examples,
+                &self.pass_paths,
+                &self.pass_reasons,
+                &self.pass_fixtures,
+            )?);
+            (None, (!added.is_empty()).then_some(added))
+        } else {
+            let mut all = examples(
+                ExampleVerdict::Flag,
+                &self.flag_examples,
+                &self.flag_paths,
+                &self.flag_reasons,
+                &self.flag_fixtures,
+            )?;
+            all.extend(examples(
+                ExampleVerdict::Pass,
+                &self.pass_examples,
+                &self.pass_paths,
+                &self.pass_reasons,
+                &self.pass_fixtures,
+            )?);
+            ((!all.is_empty()).then_some(all), None)
+        };
+        let mut add_criterion_examples = Vec::new();
+        for (idx, value) in self.add_criterion_flags.iter().enumerate() {
+            add_criterion_examples.push(parse_criterion_append(
+                value,
+                ExampleVerdict::Flag,
+                "add-criterion-flag",
+                "The answer is no.",
+                self.flag_reasons.get(idx),
+            )?);
+        }
+        for (idx, value) in self.add_criterion_passes.iter().enumerate() {
+            add_criterion_examples.push(parse_criterion_append(
+                value,
+                ExampleVerdict::Pass,
+                "add-criterion-pass",
+                "The answer is yes.",
+                self.pass_reasons.get(idx),
+            )?);
+        }
         let unsure = (!self.unsure_paths.is_empty() || self.unsure_matching.is_some()).then(|| {
             vec![SweepUnsure {
                 paths: self.unsure_paths.clone(),
@@ -546,7 +675,10 @@ impl RuleFlags {
             }),
             sweep_priority: self.sweep_priority,
             sweep_unsure: unsure,
-            examples: (!all.is_empty()).then_some(all),
+            examples: replace_examples,
+            add_examples,
+            add_criterion_examples: (!add_criterion_examples.is_empty())
+                .then_some(add_criterion_examples),
         };
         Ok((!fields.is_empty()).then_some(fields))
     }
