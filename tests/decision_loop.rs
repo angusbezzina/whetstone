@@ -1,7 +1,9 @@
-//! The decision brief (`wh explain --for <paths>` and `--base <ref>`, as
-//! JSON and as `--format markdown`): the covering rules, and only the
-//! principles, trade-offs and campaigns they lead to; a bounded fallback
-//! for paths no rule reads.
+//! The decision loop: the brief before a change (`wh explain --for <paths>`
+//! and `--base <ref>`, as JSON and as `--format markdown`), which holds the
+//! covering rules and only the principles, trade-offs and campaigns they
+//! lead to, with a bounded fallback for paths no rule reads; the judgement a
+//! passed check still owes; and turning a reviewer's correction into the
+//! rulebook (`wh change --from-diff`).
 
 #![cfg(unix)]
 
@@ -569,4 +571,222 @@ fn a_check_a_rubric_covers_names_the_judgement_owed_and_the_brief_command() {
         .as_array()
         .expect("actions")
         .contains(&json!("wh explain --for src/main.rs --format markdown")));
+}
+
+/// A branch whose one commit corrects `src/main.rs`, as a reviewer would.
+fn corrected(repo: &Repo) {
+    repo.git(&["checkout", "--quiet", "-b", "review"]);
+    repo.write(
+        "src/main.rs",
+        "fn main() {\n    dbg!(1);\n    let total = 2;\n}\n",
+    );
+    repo.git(&["commit", "--quiet", "-am", "Correct the name"]);
+}
+
+fn rubric_examples(repo: &Repo, criterion: usize) -> Vec<Value> {
+    let book: Value =
+        serde_json::from_slice(&fs::read(repo.root.join(RULEBOOK)).expect("read")).expect("JSON");
+    let rule = book["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .find(|rule| rule["id"] == "rule.small-functions")
+        .expect("rubric")
+        .clone();
+    rule["enforcer"]["criteria"][criterion - 1]["examples"]
+        .as_array()
+        .expect("examples")
+        .clone()
+}
+
+#[test]
+fn a_correction_finds_the_rules_that_already_read_its_files() {
+    let repo = Repo::new(&book());
+    corrected(&repo);
+    let found = repo.wh(&["change", "--from-diff", "HEAD"]);
+    assert_eq!(found["state"], "needs_input", "{found}");
+    let matching = &found["data"]["matching_rules"];
+    assert_eq!(ids(matching), ["rule.no-dbg", "rule.small-functions"]);
+    assert_eq!(matching[0]["validation"], "hard");
+    assert_eq!(matching[1]["validation"], "soft");
+    assert_eq!(
+        matching[1]["criteria"].as_array().expect("criteria").len(),
+        3
+    );
+    let actions = found["permitted_actions"]
+        .as_array()
+        .expect("actions")
+        .iter()
+        .map(|action| action.as_str().expect("text").to_string())
+        .collect::<Vec<_>>();
+    assert!(actions.contains(&"wh change --from-diff HEAD --append-examples --kind rule --record-id rule.no-dbg --preview".to_string()), "{actions:?}");
+    assert!(actions.contains(&"wh change --from-diff HEAD --append-criterion <N> --kind rule --record-id rule.small-functions --rationale <why it flags> --preview".to_string()), "{actions:?}");
+    // One pointer for a trade-off, to the principle the rubric serves.
+    let pointers = actions
+        .iter()
+        .filter(|action| action.starts_with("if the correction is a trade-off"))
+        .collect::<Vec<_>>();
+    assert_eq!(pointers.len(), 1, "{actions:?}");
+    assert!(pointers[0].contains("--record-id principle.clear"));
+    assert!(pointers[0].ends_with("--yields-to <principle id> --yields-reason <why> --preview"));
+    // Drafting a new rule is still offered.
+    assert!(actions
+        .iter()
+        .any(|action| action.contains("--record-id rule.<name>")));
+}
+
+#[test]
+fn append_criterion_anchors_a_rubric_with_the_changed_lines_and_the_reason() {
+    let repo = Repo::new(&book());
+    corrected(&repo);
+    let before = rubric_examples(&repo, 3);
+    let preview = repo.wh(&[
+        "change",
+        "--from-diff",
+        "HEAD",
+        "--append-criterion",
+        "3",
+        "--kind",
+        "rule",
+        "--record-id",
+        "rule.small-functions",
+        "--rationale",
+        "A bare number says nothing; name what it holds.",
+        "--preview",
+    ]);
+    assert_eq!(preview["state"], "needs_decision", "{preview}");
+    assert_eq!(preview["data"]["from_diff"]["criterion"], 3);
+    assert_eq!(
+        rubric_examples(&repo, 3),
+        before,
+        "a preview writes nothing"
+    );
+
+    let written = repo.wh(&[
+        "change",
+        "--from-diff",
+        "HEAD",
+        "--append-criterion",
+        "3",
+        "--kind",
+        "rule",
+        "--record-id",
+        "rule.small-functions",
+        "--rationale",
+        "A bare number says nothing; name what it holds.",
+    ]);
+    assert_eq!(written["state"], "success", "{written}");
+    let after = rubric_examples(&repo, 3);
+    assert_eq!(
+        &after[..before.len()],
+        &before[..],
+        "earlier anchors are kept"
+    );
+    let added = &after[before.len()..];
+    assert_eq!(added.len(), 1, "{added:?}");
+    // Only the changed lines: the hunk added one line and removed none.
+    assert_eq!(added[0]["input"], "    let total = 2;\n");
+    assert_eq!(added[0]["expected"], "pass");
+    assert!(added[0]["reason"]
+        .as_str()
+        .expect("reason")
+        .starts_with("A bare number says nothing; name what it holds. (after, HEAD"));
+    // Other criteria are untouched.
+    assert_eq!(rubric_examples(&repo, 1).len(), 2);
+}
+
+#[test]
+fn append_criterion_refuses_what_it_cannot_anchor() {
+    let repo = Repo::new(&book());
+    corrected(&repo);
+    let ask = |args: &[&str]| {
+        let mut all = vec!["change", "--from-diff", "HEAD", "--kind", "rule"];
+        all.extend_from_slice(args);
+        let response = repo.wh(&all);
+        assert_eq!(response["state"], "needs_input", "{response}");
+        response["blocking_questions"][0]
+            .as_str()
+            .expect("question")
+            .to_string()
+    };
+    assert!(ask(&[
+        "--append-criterion",
+        "4",
+        "--record-id",
+        "rule.small-functions",
+        "--rationale",
+        "why"
+    ])
+    .contains("numbered 1 to 3"));
+    assert!(ask(&[
+        "--append-criterion",
+        "1",
+        "--record-id",
+        "rule.small-functions"
+    ])
+    .contains("--rationale"));
+    assert!(ask(&[
+        "--append-criterion",
+        "1",
+        "--record-id",
+        "rule.no-dbg",
+        "--rationale",
+        "why"
+    ])
+    .contains("--append-examples"));
+    assert!(ask(&[
+        "--append-criterion",
+        "1",
+        "--record-id",
+        "rule.missing",
+        "--rationale",
+        "why"
+    ])
+    .contains("not a rule"));
+    let both = repo.run(&[
+        "change",
+        "--from-diff",
+        "HEAD",
+        "--append-criterion",
+        "1",
+        "--append-examples",
+        "--kind",
+        "rule",
+        "--record-id",
+        "rule.small-functions",
+    ]);
+    assert_eq!(both.status.code(), Some(2), "the flags conflict");
+}
+
+#[test]
+fn append_criterion_refuses_a_hunk_too_long_for_an_anchor() {
+    let repo = Repo::new(&book());
+    repo.git(&["checkout", "--quiet", "-b", "long"]);
+    repo.write(
+        "src/main.rs",
+        &format!(
+            "fn main() {{\n    dbg!(1);\n    let _ = \"{}\";\n}}\n",
+            "x".repeat(1600)
+        ),
+    );
+    repo.git(&["commit", "--quiet", "-am", "Long"]);
+    let response = repo.wh(&[
+        "change",
+        "--from-diff",
+        "HEAD",
+        "--append-criterion",
+        "1",
+        "--kind",
+        "rule",
+        "--record-id",
+        "rule.small-functions",
+        "--rationale",
+        "why",
+        "--preview",
+    ]);
+    assert_eq!(response["state"], "needs_input", "{response}");
+    assert!(response["blocking_questions"][0]
+        .as_str()
+        .expect("question")
+        .contains("over 1500 characters"));
 }

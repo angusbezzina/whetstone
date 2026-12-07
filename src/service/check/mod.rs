@@ -575,7 +575,10 @@ fn attach_judgement(
 /// changed paths the rubrics cover.
 fn judgement_command(request: &CheckRequest, selection: &Selection) -> String {
     if let Some(base) = request.base.as_deref() {
-        return format!("wh explain --base {} --format markdown", shell_word(base));
+        return format!(
+            "wh explain --base {} --format markdown",
+            crate::service::command_line::quote(base)
+        );
     }
     let paths = selection
         .changed_paths
@@ -586,25 +589,12 @@ fn judgement_command(request: &CheckRequest, selection: &Selection) -> String {
                 .iter()
                 .any(|selected| covers(&selected.rule, path))
         })
-        .map(|path| shell_word(path))
+        .map(|path| crate::service::command_line::quote(path))
         .collect::<Vec<_>>();
     if paths.is_empty() {
         "wh explain --for <paths> --format markdown".into()
     } else {
         format!("wh explain --for {} --format markdown", paths.join(" "))
-    }
-}
-
-/// A word as a shell reads it: as is when it is plain, else single-quoted.
-fn shell_word(word: &str) -> String {
-    if !word.is_empty()
-        && word
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "/._-+@:=,".contains(character))
-    {
-        word.to_string()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
     }
 }
 

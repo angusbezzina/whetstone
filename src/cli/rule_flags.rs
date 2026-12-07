@@ -380,6 +380,18 @@ pub(super) struct RuleFlags {
         help_heading = "Examples"
     )]
     pub(super) append_examples: bool,
+    /// With --from-diff: append the diff's changed lines onto criterion N
+    /// (1-based) of an existing soft rubric, the before as a flag anchor and
+    /// the after as a pass anchor. Needs --record-id and --rationale (the
+    /// reviewer's reason).
+    #[arg(
+        long = "append-criterion",
+        value_name = "N",
+        requires = "from_diff",
+        conflicts_with = "append_examples",
+        help_heading = "Examples"
+    )]
+    pub(super) append_criterion: Option<usize>,
     /// For a command rule: a directory the command must pass (repeatable).
     #[arg(long = "pass-fixture", value_name = "DIR", help_heading = "Examples")]
     pass_fixtures: Vec<String>,
@@ -543,15 +555,26 @@ fn parse_criterion_append(
     })
 }
 
+/// The flags that steer a change rather than describe a rule.
+pub(super) struct TakenFlags {
+    pub(super) template: Option<String>,
+    pub(super) params: Vec<String>,
+    pub(super) from_diff: Option<String>,
+    pub(super) append_examples: bool,
+    pub(super) append_criterion: Option<usize>,
+}
+
 impl RuleFlags {
-    /// The template, its parameters, `from_diff`, and `append_examples`, taken out of the flags.
-    pub(super) fn take_template(&mut self) -> (Option<String>, Vec<String>, Option<String>, bool) {
-        (
-            self.template.take(),
-            std::mem::take(&mut self.params),
-            self.from_diff.take(),
-            std::mem::take(&mut self.append_examples),
-        )
+    /// The template, its parameters, `from_diff`, `append_examples` and
+    /// `append_criterion`, taken out of the flags.
+    pub(super) fn take_template(&mut self) -> TakenFlags {
+        TakenFlags {
+            template: self.template.take(),
+            params: std::mem::take(&mut self.params),
+            from_diff: self.from_diff.take(),
+            append_examples: std::mem::take(&mut self.append_examples),
+            append_criterion: self.append_criterion.take(),
+        }
     }
 
     /// The rule fields these flags give, or none.

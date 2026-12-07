@@ -291,6 +291,9 @@ fn from_diff(
             ),
         );
     }
+    if let Some(criterion) = request.append_criterion {
+        return append_criterion(root, request_id, spec, request, &hunks, criterion);
+    }
     let left_out = hunks.len().saturating_sub(MAX_DIFF_HUNKS);
     let mut examples = Vec::new();
     for hunk in hunks.iter().take(MAX_DIFF_HUNKS) {
@@ -410,7 +413,18 @@ fn from_diff(
             format!("wh change --from-diff {spec} --template <name> --param ... --record-id {id} --preview (wh change --template list)"),
             format!("only if no mechanical enforcer fits: use the before/after hunks to seed 3-7 --criterion pass/flag examples with --rubric-scope 'the diff' --strength should --preview"),
         ];
+        let (matching, follow_ups) = matching_rules(root, spec, &paths);
+        if !matching.is_empty() {
+            response.summary.push_str(&format!(
+                " {} rule(s) already read these files: tighten one before drafting another (data.matching_rules).",
+                matching.len()
+            ));
+        }
+        let mut actions = follow_ups;
+        actions.append(&mut response.permitted_actions);
+        response.permitted_actions = actions;
         response.data = json!({
+            "matching_rules": matching,
             "needs_enforcer": [{
                 "prose": format!("What {spec} corrected."),
                 "strength": "should",
@@ -418,7 +432,7 @@ fn from_diff(
                 "suggested_record_id": id,
                 "examples": examples,
                 "templates": crate::templates::list(),
-                "next": response.permitted_actions[0],
+                "next": format!("wh change --from-diff {spec} --kind rule --record-id {id} --content <what must hold> --rationale <why> --strength should --ast <query> --language <language> --preview"),
             }],
             "left_out": left_out,
             "written": false,
@@ -434,6 +448,187 @@ fn from_diff(
         response.summary.push_str(&note);
     }
     response
+}
+
+/// `--from-diff <spec> --append-criterion N`: the changed lines of each hunk
+/// (no context) appended to criterion N of an existing rubric rule, the
+/// removed lines as a flag anchor and the added ones as a pass anchor, each
+/// with the reviewer's reason.
+fn append_criterion(
+    root: &Path,
+    request_id: String,
+    spec: &str,
+    request: &ChangeRequest,
+    hunks: &[Hunk],
+    criterion: usize,
+) -> ServiceResponse {
+    use crate::domain::{ExampleVerdict, RuleExample};
+    let Some(id) = request.record_id.as_deref() else {
+        return ask(
+            request_id,
+            "--append-criterion appends to an existing rubric rule: name it with --record-id <rule id>.",
+        );
+    };
+    let Some(reason) = request
+        .rationale
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+    else {
+        return ask(
+            request_id,
+            "--append-criterion needs the reviewer's reason: --rationale <why the before flags and the after passes>.",
+        );
+    };
+    let existing = rulebook::load(root)
+        .ok()
+        .and_then(|book| book.rules.into_iter().find(|entry| entry.id.as_str() == id));
+    let criteria = match existing.as_ref().map(|entry| &entry.rule.enforcer) {
+        Some(crate::domain::Enforcer::Rubric { criteria, .. }) => criteria.len(),
+        Some(_) => {
+            return ask(
+                request_id,
+                format!("{id} is a hard rule, not a rubric: use --append-examples to add the diff to its examples."),
+            )
+        }
+        None => {
+            return ask(
+                request_id,
+                format!("--append-criterion needs an existing rubric rule, and {id} is not a rule in {RULEBOOK_PATH}."),
+            )
+        }
+    };
+    if criterion == 0 || criterion > criteria {
+        return ask(
+            request_id,
+            format!("{id} has {criteria} criteria, numbered 1 to {criteria}; --append-criterion {criterion} names none of them (wh explain {id})."),
+        );
+    }
+    let mut appended = Vec::new();
+    for hunk in hunks.iter().take(MAX_DIFF_HUNKS) {
+        for (lines, expected, side) in [
+            (&hunk.removed, ExampleVerdict::Flag, "before"),
+            (&hunk.added, ExampleVerdict::Pass, "after"),
+        ] {
+            if lines.trim().is_empty() {
+                continue;
+            }
+            if lines.chars().count() > 1500 {
+                return ask(
+                    request_id,
+                    format!("A {side} hunk of {} in {spec} is over 1500 characters, the most a rubric anchor holds; give a smaller commit or patch that holds only the corrected lines.", hunk.path),
+                );
+            }
+            appended.push(super::CriterionExampleAppend {
+                criterion,
+                example: RuleExample {
+                    input: lines.clone(),
+                    expected,
+                    reason: format!("{reason} ({side}, {spec}, {})", hunk.path),
+                    path: None,
+                    fixture: None,
+                },
+            });
+        }
+    }
+    if appended.is_empty() {
+        return ask(
+            request_id,
+            format!("{spec} removes and adds no line to anchor criterion {criterion} with."),
+        );
+    }
+    let count = appended.len();
+    let mut fields = request.rule.as_deref().cloned().unwrap_or_default();
+    let mut merged = fields.add_criterion_examples.take().unwrap_or_default();
+    merged.extend(appended);
+    fields.add_criterion_examples = Some(merged);
+    let drafted = ChangeRequest {
+        kind: Some(ChangeKind::Rule),
+        rule: Some(Box::new(fields)),
+        rationale: None,
+        from_diff: None,
+        append_criterion: None,
+        ..request.clone()
+    };
+    let mut response = edit(root, request_id, &drafted);
+    if response.data.is_null() {
+        response.data = json!({});
+    }
+    response.data["from_diff"] = json!({
+        "source": spec,
+        "criterion": criterion,
+        "examples": count,
+        "left_out": hunks.len().saturating_sub(MAX_DIFF_HUNKS),
+    });
+    response
+}
+
+/// The rules that already read a diff's files, and the exact command that
+/// tightens each: a hard rule takes the diff as examples, a rubric as a
+/// criterion's anchors; and, for a correction that is a trade-off rather
+/// than a pattern, the change that adds a `yields_to` to a principle those
+/// rules serve.
+fn matching_rules(root: &Path, spec: &str, paths: &[String]) -> (Vec<Value>, Vec<String>) {
+    use super::command_line::quote;
+    let Ok(book) = rulebook::load(root) else {
+        return (Vec::new(), Vec::new());
+    };
+    let covering = super::check::rules_covering(&book, paths);
+    let mut actions = Vec::new();
+    let matching = covering
+        .iter()
+        .map(|(entry, covered)| {
+            let id = entry.id.as_str();
+            let rule = &entry.rule;
+            let mut value = json!({
+                "id": id,
+                "statement": rule.statement,
+                "strength": rule.strength.label(),
+                "validation": if rule.enforcer.is_rubric() { "soft" } else { "hard" },
+                "covers": covered,
+                "principle": book.principle_for(rule).map(|principle| principle.id.as_str()),
+            });
+            if let crate::domain::Enforcer::Rubric { criteria, .. } = &rule.enforcer {
+                value["criteria"] = json!(criteria
+                    .iter()
+                    .map(|criterion| criterion.question.clone())
+                    .collect::<Vec<_>>());
+                actions.push(format!(
+                    "wh change --from-diff {spec} --append-criterion <N> --kind rule --record-id {id} --rationale <why it flags> --preview"
+                ));
+            } else {
+                actions.push(format!(
+                    "wh change --from-diff {spec} --append-examples --kind rule --record-id {id} --preview"
+                ));
+            }
+            value
+        })
+        .collect::<Vec<_>>();
+    // One pointer: the principle a covering rubric serves, else the first
+    // covering rule's. Its current trade-offs are restated, since the
+    // change replaces the list.
+    let principle = covering
+        .iter()
+        .filter(|(entry, _)| entry.rule.enforcer.is_rubric())
+        .chain(covering.iter())
+        .find_map(|(entry, _)| book.principle_for(&entry.rule));
+    if let Some(principle) = principle {
+        let mut command = format!(
+            "if the correction is a trade-off, not a pattern: wh change --kind principle --record-id {} --content {}",
+            principle.id.as_str(),
+            quote(&principle.principle.statement)
+        );
+        for yielded in &principle.principle.yields_to {
+            command.push_str(&format!(
+                " --yields-to {} --yields-reason {}",
+                yielded.principle.as_str(),
+                quote(&yielded.reason)
+            ));
+        }
+        command.push_str(" --yields-to <principle id> --yields-reason <why> --preview");
+        actions.push(command);
+    }
+    (matching, actions)
 }
 
 /// The unified diff a spec names: a patch file, a range, or a commit
@@ -467,8 +662,14 @@ fn diff_text(root: &Path, spec: &str) -> Result<String, String> {
 /// One hunk: the file, the lines it took out and the lines it put in.
 struct Hunk {
     path: String,
+    /// The hunk's lines before, context included.
     before: String,
+    /// The hunk's lines after, context included.
     after: String,
+    /// Only the lines the change removed.
+    removed: String,
+    /// Only the lines the change added.
+    added: String,
 }
 
 fn hunks(text: &str) -> Vec<Hunk> {
@@ -490,6 +691,8 @@ fn hunks(text: &str) -> Vec<Hunk> {
                     path: path.clone(),
                     before: String::new(),
                     after: String::new(),
+                    removed: String::new(),
+                    added: String::new(),
                 });
                 open = true;
             }
@@ -500,9 +703,13 @@ fn hunks(text: &str) -> Vec<Hunk> {
             if let Some(removed) = line.strip_prefix('-') {
                 hunk.before.push_str(removed);
                 hunk.before.push('\n');
+                hunk.removed.push_str(removed);
+                hunk.removed.push('\n');
             } else if let Some(added) = line.strip_prefix('+') {
                 hunk.after.push_str(added);
                 hunk.after.push('\n');
+                hunk.added.push_str(added);
+                hunk.added.push('\n');
             } else if let Some(context) = line.strip_prefix(' ') {
                 hunk.before.push_str(context);
                 hunk.before.push('\n');

@@ -339,6 +339,10 @@ pub struct ChangeRequest {
     /// With `from_diff`: append the extracted examples onto an existing rule
     /// instead of replacing its examples.
     pub append_examples: bool,
+    /// With `from_diff`: append the changed lines onto criterion N (1-based)
+    /// of an existing rubric rule, the before as a flag anchor and the after
+    /// as a pass anchor, with the reviewer's reason (`rationale`).
+    pub append_criterion: Option<usize>,
     /// Draft a rule from a template (`list` lists them), with `params`.
     pub template: Option<String>,
     /// With `template`: its parameters as `name=value`.

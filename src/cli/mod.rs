@@ -634,12 +634,13 @@ pub fn run() -> i32 {
             mut rule_flags,
             hierarchy_flags,
         }) => {
-            let (template, params, from_diff, append_examples) = rule_flags.take_template();
+            let taken = rule_flags.take_template();
             service.execute(ServiceRequest::Change(ChangeRequest {
-                template,
-                params,
-                from_diff,
-                append_examples,
+                template: taken.template,
+                params: taken.params,
+                from_diff: taken.from_diff,
+                append_examples: taken.append_examples,
+                append_criterion: taken.append_criterion,
                 project_dir,
                 request_id,
                 kind: kind.map(Into::into),
