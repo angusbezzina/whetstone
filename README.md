@@ -15,7 +15,6 @@ Whetstone turns your repository's engineering standards into one committed file 
 - [Dashboard and exports](#dashboard-and-exports)
 - [Gates, sweeps, and CI](#gates-sweeps-and-ci)
 - [Agent Skill (recommended)](#agent-skill-recommended)
-- [Documentation and contributing](#documentation-and-contributing)
 
 ---
 
@@ -180,33 +179,8 @@ However, if you work with coding agents regularly (Claude Code, Codex, Cursor, A
 
 ### Installing the Skill
 
-Copy [`skills/whetstone/`](skills/whetstone/SKILL.md) into your host's skills directory (project-level such as `.agents/skills/whetstone`, or user-level such as `~/.claude/skills/whetstone`):
-
 ```bash
-DEST=.agents/skills/whetstone   # or ~/.claude/skills/whetstone
-BASE=https://raw.githubusercontent.com/angusbezzina/whetstone/main/skills/whetstone
-mkdir -p "$DEST/references"
-curl -fsSL "$BASE/SKILL.md" -o "$DEST/SKILL.md"
-curl -fsSL "$BASE/references/cli-patterns.md" -o "$DEST/references/cli-patterns.md"
-curl -fsSL "$BASE/references/effectiveness-and-calibration.md" -o "$DEST/references/effectiveness-and-calibration.md"
+npx skills add angusbezzina/whetstone
 ```
 
-See [`skills/whetstone/SKILL.md`](skills/whetstone/SKILL.md), [`cli-patterns.md`](skills/whetstone/references/cli-patterns.md), and [`effectiveness-and-calibration.md`](skills/whetstone/references/effectiveness-and-calibration.md) for the full workflows.
-
----
-
-## Documentation and contributing
-
-Read [AGENTS.md](AGENTS.md) before contributing. All changes must pass the three pre-push and CI gates (`cargo clippy`, `cargo nextest` + doc tests, and `scripts/self-check.sh`).
-
-| Topic | Location |
-| --- | --- |
-| Contributor workflow, gates, and invariants | [AGENTS.md](AGENTS.md) |
-| Fixed product decisions and direction | [planning/direction.md](planning/direction.md) |
-| Whetstone vs. host ownership and contracts | [planning/skill-cli-boundary.md](planning/skill-cli-boundary.md) |
-| Dashboard product and design specs | [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md) |
-| Schemas (`rulebook`, `envelope`, `findings`, packs) and signal strategies | [references/](references) |
-| Portable Agent Skill and CLI recipes | [skills/whetstone/SKILL.md](skills/whetstone/SKILL.md) |
-| Release history | [CHANGELOG.md](CHANGELOG.md) |
-
-Licensed under the MIT license (see [Cargo.toml](Cargo.toml)).
+Or copy [`skills/whetstone/`](skills/whetstone/SKILL.md) into your host's skills directory (for example `.agents/skills/whetstone` or `~/.claude/skills/whetstone`). See [`SKILL.md`](skills/whetstone/SKILL.md), [`cli-patterns.md`](skills/whetstone/references/cli-patterns.md), and [`effectiveness-and-calibration.md`](skills/whetstone/references/effectiveness-and-calibration.md) for the full workflows.
