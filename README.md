@@ -35,9 +35,10 @@ host can work.
   `AGENTS.md`: how to check, read the envelope, repair, explain a finding and
   propose a rule. An agent that can run a shell command and read a file needs
   nothing else.
-- **Everything is done with `wh`.** The terminal is the primary surface;
-  `wh dash` is a view of the same envelope for people, and it writes only
-  through `wh change`.
+- **Three clean layers over one file.**
+  1. **`wh` CLI** — the engine, Git/CI gates, `PageView`, `--json` envelope, deterministic `--format markdown` projection, and `--export` static HTML.
+  2. **Portable Whetstone Skill** (`skills/whetstone/SKILL.md`) — the primary conversational authoring, rubric judging, feedback-loop, and audit interface across agent hosts (Claude Code, Codex, Cursor, Antigravity, Gemini CLI).
+  3. **`wh dash` (TUI) & `--export` (HTML)** — deterministic human viewers for inspecting the rulebook, reviewing pending diffs, accepting commits, and sharing static pages; interactive TUI form expansion is frozen in favor of CLI + Skill.
 
 ## Install
 
@@ -90,13 +91,16 @@ follows the state: 0 success, 1 violated, 2 a bad argument, 3 unknown,
 4 unavailable, 5 needs a decision (a preview), 6 needs input, 7 stale,
 8 conflict.
 
-**For agents.** An agent needs a shell and nothing else. It runs commands
-with `--json` and reads the envelope. It follows the contract that wiring
-writes into the repository's `AGENTS.md`. It asks `wh explain <rule id or
-fingerprint>` why a rule or a finding exists. It proposes a rule by drafting
-it with `wh change --kind rule …`, and leaves accepting to a person. A draft
-takes force only when a person runs `wh change --accept` or accepts it in
-the dashboard; on a team, that commit goes through a pull request.
+**For agents and the portable Skill.** An agent needs a shell and nothing else.
+For passive compliance in any repository, `wh init --action wire` writes a short
+`<= 25`-line contract block into `AGENTS.md`. For full conversational onboarding,
+rule/rubric authoring, verbatim hierarchy viewing (`wh dash --format markdown`),
+and false-positive/miss feedback loops across Claude Code, Codex, Cursor,
+Antigravity, or Gemini CLI, install or copy the portable Skill at
+[skills/whetstone/SKILL.md](skills/whetstone/SKILL.md) into your host's skills
+directory (for example `~/.agents/skills/whetstone/` or `.claude/skills/whetstone/`).
+Agents draft changes with `wh change` and leave accepting to a person (`wh change
+--accept` or `wh dash` → `P` → `A`); on a team, that commit goes through a pull request.
 
 ## A first rulebook
 
@@ -174,7 +178,10 @@ sweep fields `--sweep-class`, `--sweep-priority` and `--unsure-path` or
 `--flag-example` and `--pass-example` (text, or `@file`; repeatable), each
 with `--flag-path`/`--pass-path` and `--flag-reason`/`--pass-reason`, or
 `--flag-fixture`/`--pass-fixture` for a command rule. Given examples
-replace the rule's. `--definition` takes the same as one JSON object, the
+replace the rule's; to append real-world regressions without wiping prior
+examples, use `--add-flag-example`, `--add-pass-example`, `--from-diff <ref>
+--append-examples`, or `--add-criterion-pass`/`--add-criterion-flag` (for soft
+rubrics). `--definition` takes the same as one JSON object, the
 compact form an agent may prefer; a flag that says something else is
 refused.
 
@@ -460,14 +467,20 @@ Flip page by page with `1`–`9`, `Enter`/`→`, `←`/`Backspace`, and `[`/`]`:
 - **Overlays & actions:** `p` for pending diffs (`a` Accept / `w` Withdraw),
   `!` for To fix diagnostics (`Enter` turns straight to the record), `f` to
   run `wh check --fixtures` live, `s` to change strength, `v` to link a
-  principle, `r` to retire, `e` to edit in `$EDITOR`, `n` to draft a new
-  entry (including a 3-criterion rubric starter), `c` for Contents, `g` for
-  Changelog, `/` to filter, and `?` for the keymap. Before a purpose and a
-  rule are committed, `wh init` opens a short guided terminal setup ending
-  in one commit. `--read-only` opens the TUI without edit actions.
+  principle, `r` to retire, `e` for inline editing (`Ctrl+O` for `$EDITOR`),
+  `n` to draft a new entry (including a 3-criterion rubric starter), `m` for
+  Campaigns, `c` for Changelog, `/` to filter, and `?` for the keymap. Before
+  a purpose and a rule are committed, `wh init` opens a short guided terminal
+  setup ending in one commit. `--read-only` opens the TUI without edit actions.
+  Interactive TUI form expansion is frozen in favor of the CLI and portable
+  Skill (`skills/whetstone/SKILL.md`), keeping `wh dash` calm and focused on
+  human inspection and acceptance.
 
-`wh dash --trail` prints the same log as a TSV trail (ts, phase, decision,
-why, evidence, result). `wh dash --json` returns the rulebook's state, its
+`wh dash --format markdown` (add `--detail` for full examples and rubric
+anchors) prints a deterministic, lossless Markdown projection of `PageView`
+directly to stdout — even when piped — for agents, PR comments, and CI step
+summaries. `wh dash --trail` prints the decision log as a TSV trail (ts, phase,
+decision, why, evidence, result). `wh dash --json` returns the rulebook's state, its
 revision and the changelog for agents. Three flags narrow that changelog:
 `--search <text>` (subject, body, author or hash), `--as-of
 <YYYY-MM-DDTHH:MM:SSZ>` and `--page-size <1-200>`, default 100. When more

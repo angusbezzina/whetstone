@@ -100,7 +100,10 @@ repair and recheck in a loop without knowing anything else about Whetstone.
 
 Bare `wh --json` (and `wh dash --json`) carries the rulebook map in
 `data.current`: the same projection the dashboard renders, with each rule's
-proof and the `wh` command behind each action. Every `wh change` answer
+proof and the `wh` command behind each action. `wh dash --format markdown`
+(and `--detail`) renders the same `PageView` as deterministic, lossless
+Markdown even when stdout is piped, so agent Skills display the full hierarchy
+verbatim without paraphrasing JSON. Every `wh change` answer
 carries `data.command`, the command line that makes it (and
 `data.write_command` for a preview), and a rule's preview carries
 `data.fixtures` and `data.loop` (the proof, why an example fails, what the
@@ -239,11 +242,20 @@ A host that wants to work a repository's rules:
 
 Memory, tasks, scheduling and the agent itself stay in the host.
 
-Two hosts ship with Whetstone, and both use only the contracts above:
+Three hosts ship with Whetstone, and all three use only the contracts above:
 
-- **The agent contract.** `wh init --action wire` writes a short block into
-  the repository's `AGENTS.md`. It tells any agent how to check, read the
-  envelope, repair, explain a finding and propose a rule.
+- **The agent contract.** `wh init --action wire` writes a short (`<= 25`-line)
+  passive compliance block into the repository's `AGENTS.md`. It tells any
+  agent how to check, read the envelope, repair, explain a finding and propose
+  a rule.
+- **The portable Whetstone Skill** (`skills/whetstone/SKILL.md`). A static,
+  host-agnostic operator Skill over the 5-command CLI for Claude Code, Codex,
+  Cursor, Antigravity, and Gemini CLI. It handles conversational onboarding,
+  verbatim rulebook display (`wh dash --format markdown`), hard-rule proving
+  loops, soft-rubric authoring/judging, append-only false-positive/miss
+  capture, and human governance handoff—while keeping `wh dash` (TUI) and
+  `--export` (HTML) focused as deterministic human viewers with TUI form
+  expansion frozen.
 - **The reusable GitHub Action** (`action.yml`, which runs the hidden
   `wh act`). It works a sweep's `findings.json` by class:
   - a draft pull request per `draft_pr` finding, applying its `fix` when it
@@ -256,3 +268,54 @@ Two hosts ship with Whetstone, and both use only the contracts above:
   once the repository variable `WHETSTONE_WORK` is `on`. Once
   `WHETSTONE_PAGES` is `on`, it also publishes the read-only rulebook page
   (`wh dash --export`) to GitHub Pages.
+
+## Host-owned effectiveness & calibration contracts
+
+Whetstone remains 100% stateless (no database, no daemon, no model calls, and
+no blended health score; `wh act` stays frozen). To let external hosts (Messo,
+CI workflows, agent sessions) measure longitudinal **rule value** and
+**validation quality** without storing state in `wh`, two additive host-owned
+schemas live under `references/`:
+
+- **[finding-outcome-v1.schema.json](../references/finding-outcome-v1.schema.json):**
+  Keyed by `(rule, rule_digest, fingerprint, subjectDigest)`, using a 5-state
+  outcome taxonomy:
+  - `fixed` — fix merged or violation resolved;
+  - `dismissed_fp` — false positive ("rule cried wolf");
+  - `dismissed_accepted_risk` — real flag intentionally accepted as risk;
+  - `ignored_stale` — unacted or closed without resolution;
+  - `unsure_abstained` — parked via `sweep_unsure` or host abstention.
+- **[rubric-judgement-v1.schema.json](../references/rubric-judgement-v1.schema.json):**
+  Mirrors `data.judgement[]` from `wh check --json`, keyed by
+  `(rule, rule_digest, commit, judge_model)` with `criteria: [{index,
+  reasoning, answer: "yes" | "no" | "unsure"}]` enforcing reasoning-before-verdict
+  so hosts can run held-out calibration (Cohen's kappa, flag precision,
+  `unsure` rate, discriminability) whenever a rubric's digest or judge model
+  changes.
+
+### Native GitHub Forge metrics & feedback boundary
+
+Hosts that work `findings.json` on a Git forge (including repositories using
+`wh act` markers) can compute two headline metrics directly from PR/issue
+history with zero extra infrastructure:
+
+- **Fix Rate:** `merged / (merged + closed_unmerged)` — measures whether
+  developers actually accept and merge a rule's fixes (rule value).
+- **Effective False-Positive (EFP) Rate:** `(dismissed_fp + report.quiet) /
+  total_acted`, where `report.quiet` is `wh act`'s existing signal of closed
+  issues whose flagged code still triggers (a native dismissal signal).
+- **Tricorder > 10% EFP trigger:** When a rule's EFP exceeds 10%, audit,
+  narrow, or retire it rather than letting developers learn to ignore it.
+
+**Feedback boundary:** When a host records `dismissed_fp` (with `snippet`,
+`path`, and `reason`), it closes the loop by opening a draft PR running:
+
+```bash
+wh change --kind rule --record-id <rule-id> \
+  --add-pass-example '<snippet>' --pass-path <path> --pass-reason '<reason>' \
+  --preview --json
+```
+
+tightening `--exclude` or the enforcer until fixtures return to `proven`, and
+handing off `wh change --accept` to a person. `wh` never writes outcomes to disk
+and never accepts its own rulebook edits.

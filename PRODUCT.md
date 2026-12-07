@@ -54,19 +54,30 @@ project owner. In seconds they want to see:
 - what needs fixing (unwired gates, unserved principles, failing proofs);
 - what changed in the rulebook, when and by whom.
 
-The terminal is the primary surface ([CLI first](planning/direction.md#cli-first)):
-bare `wh` prints the styled rulebook map straight to stdout, and `wh dash`
-opens the interactive TUI. Every action writes through `wh change` and
-stays a draft until accepted. The dashboard is not a task tracker, a fleet
-console or a CI replacement.
+The interface is split into three clean layers:
+1. **`wh` CLI:** the engine, gates, `PageView`, `--json` envelope, deterministic
+   `wh dash --format markdown` projection, and `--export` static HTML.
+2. **Portable Whetstone Skill (`skills/whetstone/SKILL.md`):** the primary
+   conversational authoring, rubric judging, feedback-loop, and audit interface
+   across agent hosts (Claude Code, Codex, Cursor, Antigravity, Gemini CLI).
+3. **`wh dash` (TUI) & `--export` (HTML):** deterministic human viewers for
+   auditing, reviewing diffs, accepting commits, and sharing static pages.
+   TUI form expansion is frozen in favor of CLI + Skill; every TUI write goes
+   through `wh change` and stays a draft until accepted. The dashboard is not a
+   task tracker, a fleet console or a CI replacement.
 
 ## Surfaces
 
-1. **Bare `wh` (instant map):** Read-only styled tree printed to stdout
-   (plain when piped or under `NO_COLOR`): purpose, campaigns with
-   measured counts, principles by category/owner with serving rules,
-   health and pending drafts.
-2. **Interactive `wh dash` (Minimalist TUI):**
+1. **CLI projections (bare `wh` & `wh dash --format markdown`):** Read-only
+   views directly from `PageView` — bare `wh` for an instant terminal summary,
+   and `wh dash --format markdown [--detail]` for a deterministic, lossless
+   Markdown cascade (always Markdown even when piped) that agents display
+   verbatim without paraphrasing.
+2. **Portable Whetstone Skill (`skills/whetstone/SKILL.md`):** Host-agnostic
+   conversational workflows over the 5-command CLI for onboarding, hard-rule
+   proving loops, soft-rubric authoring/judging, append-only false-positive &
+   escaped-bug capture, and human acceptance handoff.
+3. **Interactive `wh dash` (Minimalist TUI — human viewer, form expansion frozen):**
    - **Single calm sheet** (max `108` cols, clean down to `80×24`) with the
      animated 4-row × 7-column square diamond logo on Home, collapsing to a
      single-line breadcrumb bar off Home, hanging-indent wrapping that keeps
@@ -99,13 +110,13 @@ console or a CI replacement.
        `Enter` to turn straight to the affected rule/principle.
      - `f` Fixtures: run `wh check --fixtures` live.
      - `s` Strength picker (`must` / `tolerate` / `should`; rubrics locked
-       to `should`), `v` Link principle, `r` Retire, `e` Edit page in
-       `$EDITOR` (auto-probed on save), `n` New record (including a
-       3-criterion soft rubric starter template).
+       to `should`), `v` Link principle, `r` Retire, `e` Inline editor
+       (`Ctrl+O` for `$EDITOR`, auto-probed on save), `n` New record
+       (including a 3-criterion soft rubric starter template).
    - **Guided Setup (`wh init`):** When no purpose and rule are committed
      yet, a short 3-step terminal screen (Purpose, Starters / Principles,
      Wire hooks & CI) ending in one commit.
-3. **Static export (`wh dash --export <dir>`):** Zero-JS, pure-Rust static
+4. **Static export (`wh dash --export <dir>`):** Zero-JS, pure-Rust static
    HTML (`<dir>/index.html`) showing the full committed trickle-down
    cascade (Purpose, Campaigns, Categories/Owners, Principles, Rules with
    hard checks and soft rubric criteria, Retired, Changelog) for readers

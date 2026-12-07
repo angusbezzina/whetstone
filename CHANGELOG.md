@@ -9,6 +9,50 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Added
+
+- **Lossless Markdown rulebook projection (`wh dash --format markdown [--detail]`):**
+  Deterministic Markdown view rendered directly from `PageView` covering Purpose,
+  Campaigns (with measures and idle markers), Categories/Owners, Principles
+  (`yields_to`, uncategorized, and unserved gaps), Rules (hard checks and soft
+  rubrics with stages, scope, proof, and trajectory), Unlinked Rules, Health &
+  Coverage Gaps, Pending Drafts, and Retired entries. Bypasses piped-JSON
+  fallback so agents always receive Markdown verbatim.
+- **Append-only regression examples (`wh change`):**
+  `--add-pass-example`, `--add-flag-example`, `--from-diff <ref> --append-examples`,
+  `--add-criterion-pass`, and `--add-criterion-flag` append real-world false
+  positives, escaped bugs, and rubric boundary cases without replacing prior
+  examples, enforcing `MAX_RULE_EXAMPLES` (32) and re-evaluating fixtures on
+  `--preview`.
+- **Portable Whetstone Skill (`skills/whetstone/SKILL.md`):**
+  Host-agnostic operator Skill over the 5-command CLI for Claude Code, Codex,
+  Cursor, Antigravity, and Gemini CLI, encoding verbatim `wh dash --format
+  markdown` display, onboarding, rule/rubric authoring, append-only feedback
+  loops, effectiveness audits, held-out soft rubric calibration, and human
+  governance handoff. Interactive TUI form expansion is frozen in favor of CLI +
+  Skill.
+- **Zero-DB over-time diagnostics & trajectory:**
+  - Per-gate `duration_ms`, `files_in_scope`, `finding_count`, exact-code inline
+    `suppression_count`, and `--base` `suppression_delta` on `wh check --json`
+    (`data.gates[]`), scanning Rust (`#[allow]`/`#[expect]`), Python (`# noqa:`),
+    and JS/TS (`eslint-disable*`/`biome-ignore`).
+  - Honest scope-rot (`files_in_scope == 0`) detection without falsely flagging
+    in-scope soft rubrics.
+  - Git-derived per-rule `RuleTrajectory` (`tolerate` burn-down,
+    `exclude`/`sweep_unsure` narrowing churn, strength promotions/demotions,
+    proof depth, live `files_in_scope`, and `suppression_count`) surfaced in
+    `wh explain`, `wh dash` (`D Metadata`), and `wh dash --format markdown`.
+- **Git history backtesting (`wh check --rule <id> --history N` & `wh change --preview --history N`):**
+  Read-only commit replay via `git cat-file --batch` for content-pure AST and
+  `whetstone/checks/` script rules, measuring scope activity, historical flag
+  rate, and match survival vs. fix-churn (with honest explanations for
+  non-replayable enforcers).
+- **Additive host-owned schemas:**
+  Published `references/finding-outcome-v1.schema.json` (5-state PR/issue
+  outcome taxonomy) and `references/rubric-judgement-v1.schema.json`
+  (reasoning-before-verdict rubric receipt) and documented Forge Fix Rate / EFP
+  and feedback-loop contracts in `planning/skill-cli-boundary.md`.
+
 ## [0.21.0] - 2026-12-05
 
 ### Added

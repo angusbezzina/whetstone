@@ -6,6 +6,13 @@
 down to `80×24`) with no broken side frames or synthetic page numbers, using
 plain text labels and strictly aligned columns across every section.
 
+**Scope boundary (3-layer split):** Conversational rule authoring, AST/rubric
+iteration, and audit workflows live in the `wh` CLI and the portable Whetstone
+Skill (`skills/whetstone/SKILL.md`), backed by `wh dash --format markdown` for
+lossless agent display. `wh dash` and `wh dash --export` remain deterministic
+human viewers for inspection, diff review, acceptance, and sharing — TUI form
+expansion is frozen.
+
 ## Screen Hierarchy
 
 1. **Header (Home vs. Sub-pages):**

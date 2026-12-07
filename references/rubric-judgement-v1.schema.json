@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/angusbezzina/whetstone/references/rubric-judgement-v1.schema.json",
+  "title": "Whetstone host soft-rubric judgement receipt (v1)",
+  "description": "Additive, host-owned schema mirroring `data.judgement[]` from `wh check --json`. Enforces reasoning-before-verdict per criterion so hosts can audit and calibrate soft rubrics on held-out diffs (Cohen's kappa, flag precision, unsure rate) without `wh` ever calling a model or storing verdicts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "schema_version",
+    "rule",
+    "rule_digest",
+    "commit",
+    "judge_model",
+    "criteria"
+  ],
+  "properties": {
+    "schema": {
+      "const": "whetstone.rubric-judgement.v1"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "rule": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The soft rubric rule id (`id` in `data.judgement[]`)."
+    },
+    "rule_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Canonical JSON sha256 digest of the rubric rule evaluated. Re-calibrate whenever `rule_digest` or `judge_model` changes."
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$",
+      "description": "Git commit SHA (or range endpoint) judged."
+    },
+    "judge_model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Exact identifier of the host model that produced this judgement."
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Optional UTC RFC 3339 timestamp when the judgement was produced."
+    },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Optional repository-relative paths covered by this judgement."
+    },
+    "calibration_set": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional label identifying a held-out calibration batch (never the rubric's own prompt examples)."
+    },
+    "criteria": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 7,
+      "description": "Per-criterion judgements in 1-based rubric order. Each item requires concrete `reasoning` before the `answer` verdict.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "index",
+          "reasoning",
+          "answer"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 7,
+            "description": "1-based criterion index matching the rubric's `criteria[]` order."
+          },
+          "reasoning": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Concrete diff evidence and reasoning produced before choosing `answer`."
+          },
+          "answer": {
+            "enum": [
+              "yes",
+              "no",
+              "unsure"
+            ],
+            "description": "`yes` (criterion holds / pass), `no` (criterion violated / flag), or `unsure` (abstain per the criterion's unsure boundary or insufficient context)."
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Optional list of `path:line` references cited by `reasoning`."
+          }
+        }
+      }
+    }
+  }
+}

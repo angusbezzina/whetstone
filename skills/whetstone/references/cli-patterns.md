@@ -1,0 +1,62 @@
+# Whetstone CLI Command Reference
+
+Exact flag patterns for `wh` (all operational calls accept `--json`).
+
+## Enforcer Patterns (`wh change --kind rule --record-id <id> ...`)
+
+- **Formatter:** `--formatter 'cargo fmt --all --check'`
+- **Lint (exact code):** `--lint 'cargo clippy --all-targets --all-features -- -D warnings' --code dead_code`
+- **AST (Rust / TypeScript / Python):**
+  ```bash
+  --ast '((macro_invocation macro: (identifier) @name) @match (#eq? @name "dbg"))' --language rust
+  ```
+- **Test:** `--test 'cargo nextest run'`
+- **Script validator (`whetstone/checks/<name>.sh`):**
+  `--validator 'sh whetstone/checks/no-raw-sql.sh'`
+  (Script reads `$WH_PATHS`, exits `0` pass, `69` unknown/no-verdict, non-zero fail; prints `path:line message`.)
+- **Soft rubric (`--strength should` only, 3–7 criteria):**
+  ```bash
+  wh change --kind rule --record-id rule.api-names \
+    --content "Public functions use clear domain verbs." \
+    --rationale "Callers should read intent without guessing." \
+    --strength should --serves principle.clarity \
+    --path 'src/**' --rubric-scope "public function signatures in the diff" \
+    --criterion "Does each name start with a verb?" \
+    --criterion-pass '1=pub fn load_config()' --criterion-flag '1=pub fn config_data()' \
+    --criterion-unsure '1=Trait impl method whose name is fixed upstream.' \
+    --criterion "Is the name free of cryptic abbreviations?" \
+    --criterion-pass '2=pub fn retry_count()' --criterion-flag '2=pub fn rty_cnt()' \
+    --criterion "Does the name match its side effects?" \
+    --criterion-pass '3=pub fn persist_state()' --criterion-flag '3=pub fn get_and_save()' \
+    --preview --json
+  ```
+
+## Templates & Prose Compilation
+
+```bash
+wh change --template list --json
+wh change --template import-boundary --param language=rust --param from='src/handlers/**' --param forbidden=storage --preview --json
+wh change --from-file CONTRIBUTING.md --json
+wh change --from-diff HEAD --json
+```
+
+## Hierarchy & Tolerance
+
+```bash
+wh change --kind purpose --content "<where we are headed>" --rationale "<why>"
+wh change --kind campaign --record-id campaign.<name> --content "<target>" --rationale "<why>" --measure rule.<id>=0
+wh change --kind category --record-id <name> --owner '@team-handle'
+wh change --kind principle --record-id principle.<name> --content "<principle>" --category <name> --campaign campaign.<name> --yields-to principle.<other> --yields-reason "<why>"
+wh change --kind rule --record-id rule.<id> --tolerate 12
+wh change --retire rule.<id> --rationale "<why retired>"
+wh change --require-served true
+```
+
+## Rule Packs (Untrusted Until Previewed)
+
+```bash
+wh change --import-pack <file-or-url-or-builtin> --preview --json   # runs nothing, writes nothing
+wh change --import-pack <file-or-url> --json                         # drafts principles + AST rules only
+# Person-only for commands/files:
+wh change --import-pack <file-or-url> --allow-commands
+```

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/angusbezzina/whetstone/references/finding-outcome-v1.schema.json",
+  "title": "Whetstone host finding outcome receipt (v1)",
+  "description": "Additive, host-owned schema for external controllers (Messo, CI workflows, agent sessions) to record longitudinal PR/issue outcomes for findings emitted by `wh check --sweep` (`findings-v1.schema.json`). Whetstone itself stores no outcomes and keeps no database; hosts own this record and feed `dismissed_fp` cases back into `wh change --add-pass-example`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "schema_version",
+    "rule",
+    "rule_digest",
+    "fingerprint",
+    "subjectDigest",
+    "outcome",
+    "recorded_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "whetstone.finding-outcome.v1"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "rule": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The rule id (`responsibility` in findings.json)."
+    },
+    "rule_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Canonical JSON sha256 digest of the rule version that produced this finding."
+    },
+    "fingerprint": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Stable finding fingerprint from findings.json."
+    },
+    "subjectDigest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Digest of the flagged content from findings.json."
+    },
+    "outcome": {
+      "enum": [
+        "fixed",
+        "dismissed_fp",
+        "dismissed_accepted_risk",
+        "ignored_stale",
+        "unsure_abstained"
+      ],
+      "description": "Five-state outcome taxonomy: `fixed` (fix merged or resolved), `dismissed_fp` (false positive — feed back into `--add-pass-example`), `dismissed_accepted_risk` (intentional exception / tolerated risk), `ignored_stale` (unacted or closed without resolution), `unsure_abstained` (parked due to `sweep_unsure` or host abstention)."
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC RFC 3339 timestamp when the host recorded this outcome."
+    },
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "description": "Optional pull request or issue URL where the outcome occurred."
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$",
+      "description": "Optional Git commit SHA that fixed or evaluated the finding."
+    },
+    "actor": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional handle of the person or host that resolved the finding."
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional repository-relative path of the flagged code (for `--pass-path`)."
+    },
+    "snippet": {
+      "type": "string",
+      "maxLength": 4000,
+      "description": "Optional code snippet from the flagged site (for feeding `dismissed_fp` back into `wh change --add-pass-example`)."
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Optional human explanation for why the finding was fixed, dismissed, or parked."
+    }
+  }
+}
