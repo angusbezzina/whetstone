@@ -7,7 +7,7 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This log starts with the rebuilt product. Release notes for the previous
 product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.md`.
 
-## [Unreleased]
+## [0.22.0] - 2026-12-07
 
 ### Added
 
@@ -55,10 +55,18 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 - **TUI & README polish:**
   Added a calm levitating animation to the orange diamond above the stationary
   V-chevron floor in both `wh dash` (`src/tui/anim.rs`) and the new
-  `assets/logo.svg` at the top of a tightened `README.md`; removed the redundant
-  inline `E Edit mission` cue next to the mission heading, renamed the Home
-  footer shortcut to `E Edit Mission`, and simplified the inline mission editor
-  title to `Edit Mission`.
+  `assets/logo.svg` at the top of `README.md`; removed the redundant inline
+  `E Edit mission` cue next to the mission heading, renamed the Home footer
+  shortcut to `E Edit Mission`, and simplified the inline mission editor title
+  to `Edit Mission`.
+
+### Changed
+
+- Tightened `README.md` with broader team-and-agent judgment framing, a
+  Contents table, and a standalone optional Agent Skill section installing via
+  `npx skills add angusbezzina/whetstone`.
+- Repository housekeeping: untracked `.beads/` and removed obsolete Rosetta
+  configs/workflows and unused dotfiles.
 
 ## [0.21.0] - 2026-12-05
 
