@@ -94,11 +94,20 @@ reasons:
   repeat less than this file says.
 - **There is no pre-commit hook.** Pre-push and CI are the gates.
 
-The rulebook holds a mission, three pstack principles and three must
-rules, each serving one of them. Each must rule carries a flag and a pass
-example: the AST rule's are source text, and the rustfmt and clippy rules'
-are small crates under `whetstone/fixtures/`. Changing any of this is the
-owner's decision. Record it here when it changes.
+The rulebook holds the owner's judgment, not only catalogue rules: the
+purpose (the README's goal); one campaign, putting the owner's review
+judgment in the rulebook; two of the owner's own principles, simple and
+versatile, beside three pstack principles, with the trade-offs
+`planning/direction.md` settles as `yields_to` (versatile yields to simple
+and to subtract-before-you-add, and minimize-reader-load to
+prove-it-works); four must rules (rustfmt, clippy's `dead_code`, an AST rule
+against `dbg!`, `todo!` and `unimplemented!`, and an AST rule against a
+network client or database crate in `src/`); and one should rubric,
+`rule.contracts-hold`, for the review corrections no enforcer can express.
+Each must rule carries a flag and a pass example: the AST rules' are source
+text, and the rustfmt and clippy rules' are small crates under
+`whetstone/fixtures/`. Changing any of this is the owner's decision. Record
+it here when it changes.
 
 ## Product invariants
 
