@@ -31,6 +31,22 @@ Exact flag patterns for `wh` (all operational calls accept `--json`).
     --preview --json
   ```
 
+## Decision Brief
+
+```bash
+wh explain --for src/api/handler.rs src/api/routes.rs --format markdown   # files in hand
+wh explain --base main --format markdown                                  # a branch or PR
+wh explain --base main --json                                             # data.rules, data.principles, data.campaigns, data.fallback
+```
+
+## Review Corrections
+
+```bash
+wh change --from-diff HEAD --json                                          # data.matching_rules and the commands that tighten each
+wh change --from-diff HEAD --append-examples --kind rule --record-id rule.<id> --preview --json
+wh change --from-diff HEAD --append-criterion 2 --kind rule --record-id rule.<rubric> --rationale "<why the before flags>" --preview --json
+```
+
 ## Templates & Prose Compilation
 
 ```bash

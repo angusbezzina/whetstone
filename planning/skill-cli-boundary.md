@@ -164,7 +164,12 @@ and `--ci` scaffolds the workflow:
    as a GitHub annotation beside the code. It enforces the committed
    rulebook and refuses an uncommitted edit to it. On a push to main, the
    scaffold (`assets/ci/whetstone.yml`) also runs the sweep and uploads
-   `findings.json` as the `scan-findings` artifact.
+   `findings.json` as the `scan-findings` artifact. On a pull request a
+   rubric covers, or that puts a principle's trade-off in play, a step
+   after the check writes the decision brief
+   (`wh explain --base <base> --format markdown`) to the job summary; it
+   needs no added permission, cannot change the status and writes nothing
+   on any other pull request. No comment is posted.
 
 The pre-push hook checks exactly what is pushed: it refuses (unknown, with
 the reason) when the pushed commit is not checked out or tracked files have
@@ -230,15 +235,25 @@ A host that wants to work a repository's rules:
 
 1. reads `whetstone/rulebook.json` for the mission, principles and rules,
    and cites a rule by its path and commit;
-2. runs `wh check --json` (or reads CI's `whetstone/policy`) and repairs
-   each must finding with the recheck command it names. When it needs the
-   why, it asks `wh explain <rule id or fingerprint>` for the rule, its
-   rationale and the principle it serves;
-3. runs or downloads the sweep's `findings.json` and acts on each finding
+2. before changing files, asks for the decision brief
+   (`wh explain --for <paths>` or `--base <ref>`, JSON or `--format
+   markdown`): the covering rules, the principles they serve with their
+   reasons and trade-offs, the campaigns they serve, the rubrics to grade
+   against and, for paths no rule reads, a bounded fallback;
+3. runs `wh check --json` (or reads CI's `whetstone/policy`) and repairs
+   each must finding with the recheck command it names, then grades the
+   rubrics a passed check names as judgement owed (the explain command is
+   in `permitted_actions`). When it needs the why, it asks
+   `wh explain <rule id or fingerprint>` for the rule, its rationale and
+   the principle it serves;
+4. runs or downloads the sweep's `findings.json` and acts on each finding
    within its class, keyed by `fingerprint` so a finding it has already
    worked is recognised on the next run;
-4. proposes a rule change as an edit to the file in a pull request, never by
-   writing anywhere else.
+5. proposes a rule change as an edit to the file in a pull request, never by
+   writing anywhere else; a reviewer's correction goes through
+   `wh change --from-diff`, which names the rules that already read the
+   files (`--append-examples` for a hard rule, `--append-criterion N` for a
+   rubric).
 
 Memory, tasks, scheduling and the agent itself stay in the host.
 
@@ -246,8 +261,9 @@ Three hosts ship with Whetstone, and all three use only the contracts above:
 
 - **The agent contract.** `wh init --action wire` writes a short (`<= 25`-line)
   passive compliance block into the repository's `AGENTS.md`. It tells any
-  agent how to check, read the envelope, repair, explain a finding and propose
-  a rule.
+  agent to read the decision brief before changing files, then how to check,
+  read the envelope, repair, grade the judgement owed, explain a finding and
+  turn a review into a rule.
 - **The portable Whetstone Skill** (`skills/whetstone/SKILL.md`). A static,
   host-agnostic operator Skill over the 5-command CLI for Claude Code, Codex,
   Cursor, Antigravity, and Gemini CLI. It handles conversational onboarding,

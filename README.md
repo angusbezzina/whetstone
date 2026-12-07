@@ -84,7 +84,7 @@ wh init --action setup
 | `wh dash` | Open the interactive terminal dashboard, print Markdown/TSV/JSON, or export HTML. |
 | `wh change` | Draft, edit, preview, probe, import/export, retire, accept, or withdraw rulebook changes. |
 | `wh check` | Run gates (`--staged`, `--base`, `--ci`), `--sweep`, `--fixtures`, or `--history N`. |
-| `wh explain` | Explain any rule, finding, principle, campaign, `purpose`, or `--for <paths>` pre-edit brief. |
+| `wh explain` | Explain any rule, finding, principle, campaign or `purpose`, or give the decision brief for a change (`--for <paths>`, `--base <ref>`, `--format markdown`). |
 
 Running bare `wh` inside a repository prints a read-only map of your rulebook. Every command accepts `--json` (and emits JSON automatically when piped), returning one typed `whetstone.command-response.v1` envelope ([schema](references/command-response-v1.schema.json)) with machine-readable exit codes and never prompting.
 
@@ -132,6 +132,19 @@ wh change --kind rule --record-id rule.no-dbg \
 wh change --from-diff HEAD --append-examples --kind rule --record-id rule.no-dbg --preview
 ```
 
+### The decision brief and review corrections
+
+Before a change, `wh explain --for <paths>` (or `--base <ref>` for a branch, `--format markdown` for a readable page) gives the rules that cover those files and only the part of the rulebook above them that they lead to: the principles they serve with their reasons, the trade-offs in play (`X yields to Y`), the campaigns they serve, the rubrics to grade the change against and, for files no rule reads, the purpose and the principles' statements. When a check passes but a rubric covers the change, it ends with `Judgement owed (not checked by wh): …` and the exact brief command, because no tool judged it.
+
+After a review, `wh change --from-diff <commit> --json` lists the rules that already read the corrected files with the command that tightens each: `--append-examples` for a hard rule, or `--append-criterion <N> --rationale <why>` to anchor a rubric criterion with the changed lines and the reviewer's reason.
+
+```bash
+wh explain --base main --format markdown
+wh change --from-diff HEAD --json
+wh change --from-diff HEAD --append-criterion 2 --kind rule --record-id rule.api-names \
+  --rationale "A noun-only name hides the side effect." --preview
+```
+
 You can also seed rules from built-in templates (`wh change --template list`), prose (`--from-file CONTRIBUTING.md`), diffs (`--from-diff HEAD`), findings (`--from-finding <fingerprint>`), or shareable rule packs (`--import-pack rust|typescript|python|<path-or-url>` and `--export-pack`; [schema](references/rule-pack-v2.schema.json)). See [CLI patterns](skills/whetstone/references/cli-patterns.md) for the full recipe reference.
 
 ---
@@ -161,6 +174,7 @@ wh check --sweep > findings.json                   # emit findings for rules bel
 
 - **Fail-closed:** Unknown or unavailable evidence (broken query, missing tool, timeout, uncommitted rulebook edits under `--ci`) never passes. Failures include repair instructions and the exact recheck command.
 - **Sweeps (`findings.json`):** Emits stable `fingerprint`, `subjectDigest`, `class` (`discuss`, `confirm_first`, `draft_pr`, `merge`), `priority`, rationale, principle/category/owner metadata, and optional `fix` diffs ([schema](references/findings-v1.schema.json)).
+- **Decision brief on pull requests:** When a rubric covers a pull request or a trade-off between principles is in play, the scaffolded `whetstone/policy` job writes `wh explain --base … --format markdown` to the job summary. It needs no extra permission and never changes the verdict; otherwise it writes nothing.
 - **Reusable GitHub Action ([`action.yml`](action.yml)):** Consumes `findings.json` according to each rule's sweep class — opening draft PRs, approval issues, or discussion issues idempotently. Enable the scaffolded `whetstone/work` job by setting repository variable `WHETSTONE_WORK=on`.
 
 ---
@@ -171,10 +185,11 @@ wh check --sweep > findings.json                   # emit findings for rules bel
 
 However, if you work with coding agents regularly (Claude Code, Codex, Cursor, Antigravity, Gemini CLI, etc.), we **recommend** installing the portable Whetstone Skill ([`skills/whetstone/SKILL.md`](skills/whetstone/SKILL.md)). It teaches your agent how to collaborate with `wh` directly:
 
-- **Pre-edit briefs:** Checks `wh explain --for <paths>` before touching code so the agent follows rules on the first pass.
+- **Decision briefs:** Reads `wh explain --for <paths>` (or `--base <branch>`) before touching code, so the agent follows the rules, the principles' reasons and the trade-offs on the first pass, and grades its change against the rubrics before pushing.
+- **PR review as the owner:** Runs the hard checks, then grades the brief's rubric criteria with file:line citations and names the trade-offs a change went with or against.
 - **Verbatim rulebook views:** Displays `wh dash --format markdown` without hallucinating or paraphrasing your hierarchy.
 - **Guided authoring & soft rubrics:** Drafts proven mechanical rules (`--preview`) and judges soft rubric criteria with explicit reasoning before verdict.
-- **Feedback loops & audits:** Turns false positives or escaped bugs into append-only regression examples and audits rule effectiveness over Git history (`--history N`, suppressions, and scope rot).
+- **Feedback loops & audits:** Turns a reviewer's correction into an existing rule's examples or a rubric criterion's anchors (`--from-diff`), false positives or escaped bugs into append-only regression examples and audits rule effectiveness over Git history (`--history N`, suppressions, and scope rot).
 - **Human governance:** Agents only draft edits via `wh change`; accepting changes into Git remains a human decision.
 
 ### Installing the Skill

@@ -790,3 +790,116 @@ fn append_criterion_refuses_a_hunk_too_long_for_an_anchor() {
         .expect("question")
         .contains("over 1500 characters"));
 }
+
+/// The jq filter the scaffolded workflow uses to decide whether a pull
+/// request's brief goes to the job summary.
+fn summary_filter() -> String {
+    let template = include_str!("../assets/ci/whetstone.yml");
+    let start = template.find("jq -e '").expect("the filter") + "jq -e '".len();
+    let end = start + template[start..].find('\'').expect("its end");
+    template[start..end].to_string()
+}
+
+fn summary_wanted(brief: &[u8]) -> bool {
+    let mut jq = Command::new("jq")
+        .args(["-e", &summary_filter()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("jq");
+    std::io::Write::write_all(jq.stdin.as_mut().expect("stdin"), brief).expect("write");
+    jq.wait().expect("jq").success()
+}
+
+#[test]
+fn the_decision_loop_walks_brief_check_capture_and_ci() {
+    let repo = Repo::new(&book());
+    repo.git(&["checkout", "--quiet", "-b", "work"]);
+    repo.write(
+        "src/main.rs",
+        "fn main() {\n    dbg!(1);\n    let n = 2;\n}\n",
+    );
+    repo.write("docs/new.md", "# New\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "Work"]);
+
+    // Brief: linked principles with their reasons and trade-offs, the
+    // served and measured campaigns, and the fallback for the new file,
+    // without the out-of-scope principle's rationale.
+    let brief = repo.run(&["--json", "explain", "--base", "main"]);
+    let envelope: Value = serde_json::from_slice(&brief.stdout).expect("JSON");
+    let data = &envelope["data"];
+    assert_eq!(
+        data["resolved"]["paths"],
+        json!(["docs/new.md", "src/main.rs"])
+    );
+    assert_eq!(
+        ids(&data["principles"]),
+        ["principle.clear", "principle.finish"]
+    );
+    assert_eq!(
+        data["principles"][1]["yields_to"][0]["target"],
+        "principle.clear"
+    );
+    assert_eq!(
+        ids(&data["campaigns"]),
+        ["campaign.finish", "campaign.debug"]
+    );
+    assert_eq!(data["unread"], json!(["docs/new.md"]));
+    assert!(ids(&data["fallback"]["principles"]).contains(&"principle.lib".to_string()));
+    assert!(!String::from_utf8_lossy(&brief.stdout).contains("The reason for principle.lib"));
+    assert!(
+        summary_wanted(&brief.stdout),
+        "a rubric applies, so CI writes the brief"
+    );
+
+    let markdown = repo.markdown(&["explain", "--base", "main"]);
+    assert!(markdown.contains("`principle.finish` yields to `principle.clear`"));
+    assert!(markdown.contains("1. Is each new function under 40 lines?"));
+    assert!(markdown.contains("## Hard checks"));
+
+    // Check: passes, owes judgement, names the brief, adds no annotation.
+    let check = repo.run(&["--json", "check", "--base", "main"]);
+    assert_eq!(check.status.code(), Some(0));
+    let check: Value = serde_json::from_slice(&check.stdout).expect("JSON");
+    assert_eq!(ids(&check["data"]["judgement"]), ["rule.small-functions"]);
+    assert!(check["permitted_actions"]
+        .as_array()
+        .expect("actions")
+        .contains(&json!("wh explain --base main --format markdown")));
+
+    // Capture: the rules reading the corrected file, then a rubric anchor.
+    let found = repo.wh(&["change", "--from-diff", "HEAD"]);
+    assert_eq!(
+        ids(&found["data"]["matching_rules"]),
+        ["rule.no-dbg", "rule.small-functions"]
+    );
+    let anchored = repo.wh(&[
+        "change",
+        "--from-diff",
+        "HEAD",
+        "--append-criterion",
+        "1",
+        "--kind",
+        "rule",
+        "--record-id",
+        "rule.small-functions",
+        "--rationale",
+        "Name what it holds.",
+        "--preview",
+    ]);
+    assert_eq!(anchored["state"], "needs_decision", "{anchored}");
+    assert_eq!(anchored["data"]["from_diff"]["examples"], 2);
+
+    // CI: the scaffold carries the conditional summary step, no comment.
+    let wired = repo.wh(&["init", "--action", "wire", "--ci"]);
+    assert_eq!(wired["state"], "success", "{wired}");
+    let workflow =
+        fs::read_to_string(repo.root.join(".github/workflows/whetstone.yml")).expect("workflow");
+    assert!(workflow.contains("$GITHUB_STEP_SUMMARY"));
+    assert!(!workflow.contains("gh pr comment") && !workflow.contains("WHETSTONE_PR_BRIEF"));
+
+    // A brief with no rubric and no trade-off writes no summary.
+    let quiet = repo.run(&["--json", "explain", "--for", "docs/new.md"]);
+    assert!(!summary_wanted(&quiet.stdout));
+}

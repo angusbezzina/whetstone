@@ -7,6 +7,48 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This log starts with the rebuilt product. Release notes for the previous
 product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.md`.
 
+## [Unreleased]
+
+### Added
+
+- **Selective decision brief (`wh explain --for <paths>`, `--base <ref>`,
+  `--format markdown`):** the brief for a change now carries, beside the
+  covering rules, the principles they serve with their rationale
+  (`data.principles`, each with its `yields_to` and, for a trade-off whose
+  yielding principle is not briefed, `yielded_by`), the active campaigns
+  they serve or that a covering rule measures (`data.campaigns`), and, for a
+  path no rule reads, the purpose and at most seven principle statements
+  (`data.fallback`). Adding to the rulebook what nothing in scope leads to
+  leaves the brief unchanged. `--base <ref>` briefs every path changed since
+  a branch or commit and asks for input on a ref it cannot read;
+  `--format markdown` prints the same view (`src/projection/brief.rs`) as
+  deterministic Markdown, trade-offs first, even when piped.
+- **Judgement owed:** when a rubric covers a checked path, `wh check` (and a
+  hook that lets the commit or push through) ends with one line naming the
+  rubric rules and the exact `wh explain … --format markdown` command, which
+  is also added to `permitted_actions`. Nothing changes when no rubric is in
+  scope, and states, exit codes and annotations are unchanged.
+- **Decision brief in the pull request's job summary:** the scaffolded
+  workflow writes the Markdown brief to `$GITHUB_STEP_SUMMARY` when a rubric
+  covers the pull request or a trade-off is in play, with no added
+  permission and without changing `whetstone/policy`.
+- **Review capture (`wh change --from-diff`):** without an enforcer it lists
+  the rules that already read the corrected files (`data.matching_rules`)
+  with the command that tightens each, and one pointer for a correction that
+  is a trade-off. `--append-criterion N --record-id <rubric> --rationale
+  <why>` anchors a rubric criterion with the diff's changed lines (no
+  context) and the reviewer's reason.
+- **Skill and contract:** the Skill gains the decision brief, PR review mode
+  and one-flow review capture; the `AGENTS.md` contract block puts the brief
+  first. A test parses every `wh` invocation in the Skill, its references and
+  the contract block against the CLI.
+
+### Fixed
+
+- Restating a principle with `wh change` (for example to add a trade-off)
+  keeps its pack source and its rationale unless new ones are given; it used
+  to rewrite a catalogue principle as the team's own and drop its reason.
+
 ## [0.22.0] - 2026-12-07
 
 ### Added

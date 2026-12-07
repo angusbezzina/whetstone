@@ -55,7 +55,7 @@ Present a plain Markdown table of raw facts per rule (Strength, Proof & Examples
 
 - **Scope rot (`files_in_scope == 0`):** Update paths (`wh change --kind rule --record-id <id> --path '<new-glob>' --preview`) or retire (`wh change --retire <id> --rationale "Scope removed in refactor."`).
 - **High EFP / surviving idioms / high suppression rate (`> 10–25%`):** Append false positive with `--add-pass-example` and narrow `--exclude` or `--ast`, or `--retire` if the signal isn't worth the friction.
-- **Escaped bug:** Lock it in permanently with `wh change --from-diff <commit> --append-examples --kind rule --record-id <id> --preview`.
+- **Escaped bug:** Lock it in permanently with `wh change --from-diff <commit> --append-examples --kind rule --record-id <id> --preview` (for a rubric, `wh change --from-diff <commit> --append-criterion <N> --kind rule --record-id <id> --rationale <why> --preview`).
 - **Stable, proven `should` rule (`< 10%` historical flag rate, low survival noise):** Propose graduation (`wh change --kind rule --record-id <id> --strength must --preview`).
 - **Stalled `tolerate` rule:** Confirm with the owner whether to burn down remaining breaks or convert/retire.
 

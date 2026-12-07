@@ -8,10 +8,14 @@ live in the project's tracker.
 
 ## Goal
 
-A team that delegates work to coding agents needs rules that hold whatever tool
-writes the code. Prose in `AGENTS.md` is read but never enforced; a linter
-is enforced but gives no reason and nothing an agent can act on. Whetstone
-is the piece between them: enforced rules, each with a rationale, and an
+Ensure your team and their agents make decisions as you would — without
+you in the room. A team that delegates work to people and to coding agents
+needs the owner's rules, and the reasons and trade-offs behind them, to
+hold whoever or whatever writes the code. Prose in `AGENTS.md` is read but
+never enforced; a linter is enforced but gives no reason and nothing an
+agent can act on. Whetstone is the piece between them: enforced rules, each
+with a rationale and a chain up to the principles and purpose it serves,
+the judgement no tool can check handed to whoever changes the code, and an
 agent protocol any host can consume. The solution has to be, in priority
 order, simple, customisable, versatile, strong and scalable.
 
@@ -67,6 +71,22 @@ new features.
   plain `wh change` flag, carried in the envelope's `data.current` and
   printed in the map. The brief an agent asks for before it changes files
   is `wh explain --for <paths>`, not a new command.
+- Recorded 2026-12-07, within the decisions above: the decision brief is
+  selective. `wh explain --for <paths>` (or `--base <ref>`, the paths
+  changed since it) briefs the rules that cover the paths, the principles
+  those rules serve with their rationale, every trade-off (`yields_to`)
+  with at least one end among them, and the active campaigns they serve or
+  that a covering rule measures; a path no rule reads gets the purpose and
+  at most seven principle statements. Adding to the rulebook what nothing in
+  scope leads to does not change a brief. `--format markdown` prints the
+  same view as deterministic Markdown. A check that passes while a rubric
+  covers the change ends with one `Judgement owed` line naming the brief
+  command; the scaffolded CI writes the brief to a pull request's job
+  summary only when a rubric or a trade-off applies. There is no pull
+  request comment and no `::notice` annotation for it, and no `--detail`
+  flag on the brief. `wh change --from-diff` names the rules that already
+  read a correction's files, and `--append-criterion N` anchors a rubric's
+  criterion with the changed lines and the reviewer's reason.
 - Decided by the owner on 2026-12-04, for the dashboard surface:
   interactive `wh dash` (and `wh init` guided setup) is a Rust TUI
   (`ratatui`) reading `src/projection/page.rs` directly and writing only
@@ -242,6 +262,7 @@ These are out of the product and must not come back:
 | Seeded violations missed | Zero on must rules |
 | False flags | Under one per ten commits per rule |
 | Consistency across tools | Same verdict on one change whatever agent wrote it |
+| Judgment carried (proposed 2026-12-07, awaiting the owner) | On recorded owner corrections made after the rulebook, an agent given the brief makes the owner's decision at least as often as one without it, and on at least four of five |
 
 ## Authoritative references
 

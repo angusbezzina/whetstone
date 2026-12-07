@@ -53,6 +53,11 @@ and what must not move.
 - **The envelope.** `src/service/mod.rs` builds
   `whetstone.command-response.v1`
   ([schema](references/command-response-v1.schema.json)) for every command.
+- **The decision brief.** `src/projection/brief.rs` is what `wh explain
+  --for <paths>` and `--base <ref>` return: one `BriefView` (the covering
+  rules, the principles they serve, the trade-offs and campaigns in play,
+  and a bounded fallback for unread paths) behind the envelope's JSON, the
+  terminal text and `--format markdown`.
 - **The agent contract.** `src/contract.rs` is the block `wh init --action
   wire` writes between the `whetstone:agent-contract` markers in a
   repository's `AGENTS.md`. Keep it under 25 lines and true to the commands.
