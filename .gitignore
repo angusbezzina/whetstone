@@ -12,11 +12,17 @@
 .DS_Store
 Thumbs.db
 
-# Agent tooling worktrees and coordination artifacts
-.claude/
-
 # Rust build artifacts
 target/
 
-# Dashboard source dependencies (the build is committed under assets/dashboard)
-web/node_modules/
+# Local tooling, issue tracker, and agent coordination artifacts
+.agents/
+.beads/
+.beads.gate.lock
+.claude/
+.impeccable/
+.pytest_cache/
+.rosetta/
+.ruff_cache/
+whetstone/.personal/
+whetstone/.state/
