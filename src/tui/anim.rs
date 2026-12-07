@@ -1,7 +1,8 @@
 //! Terminal motion engine for `wh dash`:
-//! - 5-row × 7-column isometric diamond Whetstone logo in true-color
-//!   half-blocks (`▀`, `▄`, `█`) with gentle vertical levitation above a
-//!   stationary ink V-chevron floor and a calm specular honing glint
+//! - 5-row × 11-column isometric Whetstone mark rasterized directly from the
+//!   exact polygon geometry and 3.2s synchronized keyframes of `assets/logo.svg`
+//!   (3-tone orange stone with top-face-only `#ffd2ae` glint levitating smoothly
+//!   at 1/8th-cell resolution above a stationary ink V-chevron floor)
 //! - Continuous full-circle revolving campaign ticker
 //! - `outExpo` hairline plotting and `Commit -> Push -> CI` gate-pass sweep
 //! - Deterministic `settled()` state for `TestBackend` snapshots & `NO_COLOR`
@@ -20,11 +21,11 @@ pub enum TurnDir {
     Back,
 }
 
-const GLINT_CYCLE_SECS: f32 = 3.4;
-const GLINT_SWEEP_SECS: f32 = 0.9;
-const LEVITATION_CYCLE_SECS: f32 = 1.8;
+/// Matches `assets/logo.svg`: synchronized `3.2s ease-in-out` cycle for both
+/// vertical levitation (`0px -> -2px -> 0px`) and top-face honing glint (`18%..54%`).
+const LOGO_CYCLE_SECS: f32 = 3.2;
 const LOGO_ROWS: usize = 5;
-const LOGO_COLS: usize = 7;
+const LOGO_COLS: usize = 11;
 
 /// Self-contained animation clock for the TUI.
 #[derive(Debug, Clone)]
@@ -99,7 +100,7 @@ impl Animator {
     }
 
     /// Whether a fast 30fps tick is needed right now (active turn/sweep or
-    /// active honing glint window); stays low-CPU on sub-pages without the logo.
+    /// active glint window); stays low-CPU on sub-pages without the logo.
     pub fn needs_fast_tick(&self) -> bool {
         if self.frozen.is_some() {
             return false;
@@ -107,8 +108,8 @@ impl Animator {
         if self.gate_pass_progress() < 1.0 {
             return true;
         }
-        let elapsed = self.elapsed_secs();
-        (elapsed % GLINT_CYCLE_SECS) < (GLINT_SWEEP_SECS + 0.1)
+        let phase = self.elapsed_secs().rem_euclid(LOGO_CYCLE_SECS) / LOGO_CYCLE_SECS;
+        (0.16..=0.56).contains(&phase)
     }
 
     /// Suggested poll interval for the terminal event loop.
@@ -156,17 +157,77 @@ fn lerp_rgb(from: (u8, u8, u8), to: (u8, u8, u8), t: f32) -> Color {
     )
 }
 
-/// Eighth-cell vertical lift (`0..=4`, i.e., `0` to `1/2` cell = 1 half-block)
-/// of the levitating orange diamond over a smooth `1.8s` cosine cycle.
-/// `0` is the resting pose closest to the stationary V-chevron floor (and the
-/// deterministic `settled()` pose); `4` is the subtle half-cell hover peak.
-fn diamond_lift_eighths(elapsed: f32, animated: bool) -> usize {
+/// Normalized cycle phase `0.0..1.0` matching `assets/logo.svg`'s 3.2s loop.
+fn logo_phase(elapsed: f32, animated: bool) -> f32 {
     if !animated {
-        return 0;
+        return 0.0;
     }
-    let phase = elapsed.rem_euclid(LEVITATION_CYCLE_SECS) / LEVITATION_CYCLE_SECS;
-    let lift = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
-    (lift * 4.0).round().clamp(0.0, 4.0) as usize
+    elapsed.rem_euclid(LOGO_CYCLE_SECS) / LOGO_CYCLE_SECS
+}
+
+/// Vertical levitation `dy` in SVG units (`0.0..=2.0`), matching `assets/logo.svg`:
+/// `0%, 100% { translateY(0px) }`, `50% { translateY(-2px) }` with `ease-in-out`.
+fn svg_levitation_dy(phase: f32) -> f32 {
+    2.0 * (0.5 - 0.5 * (phase * std::f32::consts::TAU).cos())
+}
+
+/// Top-face-only honing glint `(beam_tx, opacity)` in SVG units, matching `assets/logo.svg`:
+/// - `0%..18%`: `tx = -2`, `opacity = 0`
+/// - `18%..54%`: `tx` sweeps `-2 -> 26` (`ease-in-out`), `opacity` ramps `0 -> 1` on `18%..24%`,
+///   holds `1.0` on `24%..46%`, and ramps `1 -> 0` on `46%..54%`
+/// - `54%..100%`: `opacity = 0`
+fn svg_glint(phase: f32) -> Option<(f32, f32)> {
+    if !(0.18..=0.54).contains(&phase) {
+        return None;
+    }
+    let u = ((phase - 0.18) / (0.54 - 0.18)).clamp(0.0, 1.0);
+    // Smooth ease-in-out sweep across the top honing plane.
+    let eased = 0.5 - 0.5 * (u * std::f32::consts::PI).cos();
+    let tx = -2.0 + eased * 28.0;
+    let opacity = if phase < 0.24 {
+        (phase - 0.18) / (0.24 - 0.18)
+    } else if phase <= 0.46 {
+        1.0
+    } else {
+        (0.54 - phase) / (0.54 - 0.46)
+    };
+    Some((tx, opacity.clamp(0.0, 1.0)))
+}
+
+/// Exact SVG polygon vertical intervals `(y_top, y_eq, y_bot)` for the stone at SVG `x`:
+/// - Top face (`#e66c3a`): `M5 10 L13 6 L20 10 L12 14 Z`
+/// - Left bevel (`#c2410c`): `M5 10 L12 14 L12 17 L5 13 Z`
+/// - Right bevel (`#d95f2d`): `M12 14 L20 10 L20 13 L12 17 Z`
+fn svg_stone_span(x: f32, dy: f32) -> Option<(f32, f32, f32)> {
+    if !(5.0..=20.0).contains(&x) {
+        return None;
+    }
+    let y_top = if x <= 13.0 {
+        10.0 - 0.5 * (x - 5.0)
+    } else {
+        6.0 + (4.0 / 7.0) * (x - 13.0)
+    };
+    let y_eq = if x <= 12.0 {
+        10.0 + (4.0 / 7.0) * (x - 5.0)
+    } else {
+        14.0 - 0.5 * (x - 12.0)
+    };
+    Some((y_top - dy, y_eq - dy, y_eq + 3.0 - dy))
+}
+
+/// Exact stationary V-chevron floor interval `(y_top, y_bot)` matching
+/// `M2 14 L12 19 L22 14 V17 L12 22 L2 17 Z` (shifted +1.0 SVG unit to keep a
+/// crisp collision-free separation from the stone across all 5 terminal rows).
+fn svg_floor_span(x: f32) -> Option<(f32, f32)> {
+    if !(2.0..=22.0).contains(&x) {
+        return None;
+    }
+    let yf = if x <= 12.0 {
+        15.0 + 0.5 * (x - 2.0)
+    } else {
+        20.0 - 0.5 * (x - 12.0)
+    };
+    Some((yf, yf + 3.0))
 }
 
 /// Lower block glyph for `h` filled eighths (`0..=8`) anchored to the bottom of a cell.
@@ -175,139 +236,152 @@ fn lower_block(h: usize) -> &'static str {
     GLYPHS[h.min(8)]
 }
 
-/// 5-row × 7-column isometric diamond Whetstone mark rendered with true-color
-/// eighth-block (`▁▂▃▄▅▆▇█`, `▀`, `▔`) sub-cell levitation above a stationary
-/// ink V-chevron floor:
-/// - Top face `#e66c3a` with travelling honing glint `#ffd2ae`
-/// - Left bevel `#c2410c`
-/// - Right bevel `#d95f2d`
-/// - Stationary V-chevron base in `Color::Reset` (auto-adapts to dark & light terminals)
+/// Upper block glyph for `h` filled eighths (`0..=8`) anchored to the top of a cell
+/// without setting a background color.
+fn upper_block(h: usize) -> &'static str {
+    if h >= 7 {
+        "█"
+    } else if h >= 3 {
+        "▀"
+    } else if h >= 1 {
+        "▔"
+    } else {
+        " "
+    }
+}
+
+/// 5-row × 11-column isometric Whetstone mark rasterized directly from the exact
+/// geometry and 3.2s synchronized levitation + top-face glint of `assets/logo.svg`:
+/// - Top face `#e66c3a` with clipped `#ffd2ae` (0.55 peak) honing glint
+/// - Left bevel `#c2410c` (no glint)
+/// - Right bevel `#d95f2d` (no glint)
+/// - Stationary V-chevron floor in `Color::Reset` (auto-adapts to dark & light terminals)
 pub fn render_stone_logo(anim: &Animator, theme: &Theme) -> Vec<Line<'static>> {
     render_stone_logo_at(anim.elapsed_secs(), anim.frozen.is_none(), theme)
 }
 
 fn render_stone_logo_at(elapsed: f32, animated: bool, theme: &Theme) -> Vec<Line<'static>> {
-    let lift = diamond_lift_eighths(elapsed, animated);
+    const Y_ORIGIN: f32 = 3.0;
+    const EIGHTHS_PER_UNIT: f32 = 2.0;
+    const TOP_RGB: (u8, u8, u8) = (230, 108, 58); // #e66c3a
+    const LEFT_RGB: (u8, u8, u8) = (194, 65, 12); // #c2410c
+    const RIGHT_RGB: (u8, u8, u8) = (217, 95, 45); // #d95f2d
+    const GLINT_RGB: (u8, u8, u8) = (255, 210, 174); // #ffd2ae
 
-    let glint_x = if !animated {
-        None
-    } else {
-        let cycle = elapsed.rem_euclid(GLINT_CYCLE_SECS);
-        if cycle < GLINT_SWEEP_SECS {
-            Some(-1.5 + (cycle / GLINT_SWEEP_SECS) * 12.0)
-        } else {
-            None
-        }
-    };
+    let phase = logo_phase(elapsed, animated);
+    let dy = svg_levitation_dy(phase);
+    let glint = svg_glint(phase);
 
-    let facet_color = |ch: u8, col: usize, local_sub_row: f32| -> Color {
+    // Glint is clipped strictly to the top face (`#e66c3a`), matching `assets/logo.svg`.
+    let top_color_at = |x: f32, y_svg: f32| -> Color {
         if !theme.color {
             return Color::Reset;
         }
-        let base = match ch {
-            b'T' => (230, 108, 58), // #e66c3a
-            b'L' => (194, 65, 12),  // #c2410c
-            _ => (217, 95, 45),     // #d95f2d
-        };
-        let glint = (255, 210, 174);
-        let shimmer = glint_x
-            .map(|gx| {
-                let diag = col as f32 + (local_sub_row * 0.7);
-                let dist = (diag - gx).abs();
-                if dist < 2.1 {
-                    let u = 1.0 - (dist / 2.1);
-                    u * u * if ch == b'T' { 0.85 } else { 0.45 }
+        let shimmer = glint
+            .map(|(tx, opacity)| {
+                // Matches `<polygon points="0,5 5,5 1,15 -4,15"/>` translated by `tx`.
+                let beam_center_x = tx + 2.5 - 0.4 * (y_svg - 5.0);
+                let dist = (x - beam_center_x).abs();
+                if dist < 2.8 {
+                    let u = 1.0 - (dist / 2.8);
+                    // Peak opacity 0.55 matches `stop-opacity="0.55"` in `assets/logo.svg`.
+                    0.55 * opacity * (0.5 - 0.5 * (u * std::f32::consts::PI).cos())
                 } else {
                     0.0
                 }
             })
             .unwrap_or(0.0);
-        lerp_rgb(base, glint, shimmer)
+        lerp_rgb(TOP_RGB, GLINT_RGB, shimmer)
     };
 
-    // Stationary V-chevron floor glyphs (in `Color::Reset`, zero diamond overlap):
-    // Row 3: cols 0 & 6 = `▄` (wings); Row 4: ` ▀█▄█▀ ` (base).
-    let floor_cell = |row: usize, col: usize| -> Option<&'static str> {
-        match (row, col) {
-            (3, 0) | (3, 6) => Some("▄"),
-            (4, 1) | (4, 5) => Some("▀"),
-            (4, 2) | (4, 4) => Some("█"),
-            (4, 3) => Some("▄"),
-            _ => None,
+    let bevel_color = |x: f32| -> Color {
+        if !theme.color {
+            return Color::Reset;
         }
+        let rgb = if x < 12.0 { LEFT_RGB } else { RIGHT_RGB };
+        Color::Rgb(rgb.0, rgb.1, rgb.2)
     };
 
-    // Diamond vertical extent per column at rest (`lift = 0`) in 1/8th-cell units (`0..40`).
-    // Equator between top face (`T`) and lower bevel (`L` / `R`) sits at `20 - lift`.
-    let diamond_col = |col: usize| -> Option<(usize, usize, u8)> {
-        match col {
-            1 => Some((16, 24, b'L')),
-            2 => Some((12, 28, b'L')),
-            3 => Some((8, 32, b'R')),
-            4 => Some((12, 28, b'R')),
-            5 => Some((16, 24, b'R')),
-            _ => None,
-        }
-    };
-
-    let eq_y = 20 - lift;
     let mut lines = Vec::with_capacity(LOGO_ROWS);
 
     for row in 0..LOGO_ROWS {
-        let cell_top = row * 8;
-        let cell_bot = cell_top + 8;
+        let c0 = (row * 8) as f32;
+        let c1 = c0 + 8.0;
         let mut spans = Vec::with_capacity(LOGO_COLS);
 
         for col in 0..LOGO_COLS {
-            if let Some(glyph) = floor_cell(row, col) {
-                spans.push(Span::styled(glyph, Style::default().fg(Color::Reset)));
-                continue;
+            // Exact SVG x samples: 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22.
+            let x = 2.0 + (col as f32) * 2.0;
+
+            // Stationary V-chevron floor (zero cell overlap with the stone across all dy).
+            if let Some((fy0, fy1)) = svg_floor_span(x) {
+                let ft = (fy0 - Y_ORIGIN) * EIGHTHS_PER_UNIT;
+                let fb = (fy1 - Y_ORIGIN) * EIGHTHS_PER_UNIT;
+                if fb > c0 && ft < c1 {
+                    let ot = ft.max(c0);
+                    let ob = fb.min(c1);
+                    let glyph = if ot > c0 && ob >= c1 - 0.25 {
+                        let h = (c1 - ot).round().clamp(1.0, 8.0) as usize;
+                        lower_block(h)
+                    } else if ot <= c0 + 0.25 && ob >= c1 - 0.25 {
+                        "█"
+                    } else if ot <= c0 + 0.25 {
+                        let h = (ob - c0).round().clamp(0.0, 8.0) as usize;
+                        upper_block(h)
+                    } else {
+                        "▄"
+                    };
+                    spans.push(Span::styled(glyph, Style::default().fg(Color::Reset)));
+                    continue;
+                }
             }
-            let Some((rest_top, rest_bot, bevel_ch)) = diamond_col(col) else {
+
+            let Some((sy_top, sy_eq, sy_bot)) = svg_stone_span(x, dy) else {
                 spans.push(Span::raw(" "));
                 continue;
             };
-            let top_y = rest_top - lift;
-            let bot_y = rest_bot - lift;
-            if bot_y <= cell_top || top_y >= cell_bot {
+            let st = (sy_top - Y_ORIGIN) * EIGHTHS_PER_UNIT;
+            let se = (sy_eq - Y_ORIGIN) * EIGHTHS_PER_UNIT;
+            let sb = (sy_bot - Y_ORIGIN) * EIGHTHS_PER_UNIT;
+            if sb <= c0 || st >= c1 {
                 spans.push(Span::raw(" "));
                 continue;
             }
 
-            let local_top = ((cell_top.max(top_y) + lift).saturating_sub(8)) as f32 / 4.0;
-            let local_bot = ((cell_bot.min(bot_y) + lift).saturating_sub(8)) as f32 / 4.0;
-            let t_col = facet_color(b'T', col, local_top);
-            let b_col = facet_color(bevel_ch, col, local_bot);
+            let mid_svg_y = (((st.max(c0) + sb.min(c1)) * 0.5) / EIGHTHS_PER_UNIT) + Y_ORIGIN + dy;
+            let t_col = top_color_at(x, mid_svg_y);
+            let b_col = bevel_color(x);
 
-            let span = if top_y > cell_top && bot_y >= cell_bot {
-                // Top crown rising smoothly into empty cell from below: exact 1/8th block.
-                let h = cell_bot - top_y;
-                Span::styled(lower_block(h), Style::default().fg(t_col))
-            } else if top_y <= cell_top && bot_y >= cell_bot {
-                // Full interior cell: split cleanly at exact 1/8th-cell equator.
-                if cell_bot <= eq_y {
+            let span = if st > c0 && sb >= c1 {
+                // Top edge entering cell from below: exact 1/8th lower block.
+                let h = (c1 - st).round().clamp(1.0, 8.0) as usize;
+                let fg = if se >= c1 || (se - st) >= (c1 - se) {
+                    t_col
+                } else {
+                    b_col
+                };
+                Span::styled(lower_block(h), Style::default().fg(fg))
+            } else if st <= c0 && sb >= c1 {
+                // Full interior cell: exact 1/8th split along the V-shaped bevel equator.
+                if c1 <= se {
                     Span::styled("█", Style::default().fg(t_col))
-                } else if cell_top >= eq_y {
+                } else if c0 >= se {
                     Span::styled("█", Style::default().fg(b_col))
                 } else if !theme.color {
                     Span::styled("█", Style::default().fg(Color::Reset))
                 } else {
-                    let h_bot = cell_bot - eq_y;
+                    let h_bot = (c1 - se).round().clamp(1.0, 7.0) as usize;
                     Span::styled(lower_block(h_bot), Style::default().fg(b_col).bg(t_col))
                 }
             } else {
-                // Bottom edge lifting out of cell (`top_y <= cell_top && bot_y < cell_bot`).
-                let h = bot_y - cell_top;
-                if cell_top < eq_y && bot_y > eq_y && h >= 6 && theme.color {
-                    // Side wing (cols 1 & 5) still spanning equator during early lift.
-                    let h_bot = (bot_y - eq_y).min(7);
-                    Span::styled(lower_block(h_bot), Style::default().fg(b_col).bg(t_col))
-                } else if h >= 7 {
-                    Span::styled("█", Style::default().fg(b_col))
-                } else if h >= 3 {
-                    Span::styled("▀", Style::default().fg(b_col))
+                // Bottom edge leaving cell upward.
+                let h = (sb - c0).round().clamp(0.0, 8.0) as usize;
+                let fg = if sb <= se { t_col } else { b_col };
+                let glyph = upper_block(h);
+                if glyph == " " {
+                    Span::raw(" ")
                 } else {
-                    Span::styled("▔", Style::default().fg(b_col))
+                    Span::styled(glyph, Style::default().fg(fg))
                 }
             };
             spans.push(span);
@@ -399,36 +473,35 @@ mod tests {
 
     #[test]
     fn levitation_floor_stays_stationary_and_never_collides_with_diamond() {
-        // Verify smooth 5-step (0..=4 eighth-cell) levitation cycle over 1.8s.
-        assert_eq!(diamond_lift_eighths(0.0, true), 0);
-        assert_eq!(diamond_lift_eighths(LEVITATION_CYCLE_SECS * 0.25, true), 2);
-        assert_eq!(diamond_lift_eighths(LEVITATION_CYCLE_SECS * 0.5, true), 4);
-        assert_eq!(diamond_lift_eighths(LEVITATION_CYCLE_SECS * 0.75, true), 2);
-        assert_eq!(diamond_lift_eighths(LEVITATION_CYCLE_SECS, true), 0);
+        // Synchronized 3.2s SVG cycle: dy peaks at 2.0 at 50%, glint active strictly on 18%..54%.
+        assert!((svg_levitation_dy(0.0) - 0.0).abs() < 1e-5);
+        assert!((svg_levitation_dy(0.5) - 2.0).abs() < 1e-5);
+        assert!((svg_levitation_dy(1.0) - 0.0).abs() < 1e-5);
+        assert!(svg_glint(0.10).is_none());
+        assert!(svg_glint(0.35).is_some());
+        assert!(svg_glint(0.60).is_none());
 
         let color_theme = Theme { color: true };
         let mut distinct_frames = std::collections::BTreeSet::new();
         let rest = render_stone_logo_at(0.0, true, &color_theme);
         assert_eq!(rest.len(), LOGO_ROWS);
 
-        // Sample across the entire cycle: floor stays stationary, no bg(Color::Reset),
-        // and we produce all 5 distinct smooth eighth-block frames!
-        for step in 0..=36 {
-            let t = step as f32 * (LEVITATION_CYCLE_SECS / 36.0);
+        // Sample across the full 3.2s cycle at 30fps: stationary V-chevron floor,
+        // zero bg(Color::Reset), and >=20 smooth eighth-block silhouette frames.
+        for step in 0..=96 {
+            let t = step as f32 * (LOGO_CYCLE_SECS / 96.0);
             let frame = render_stone_logo_at(t, true, &color_theme);
             distinct_frames.insert(line_glyphs(&frame));
             assert_eq!(
                 frame[4], rest[4],
                 "Bottom V-chevron row must stay stationary at t={t:.2}"
             );
-            assert_eq!(
-                frame[3].spans[0], rest[3].spans[0],
-                "Left V-chevron wing must stay stationary at t={t:.2}"
-            );
-            assert_eq!(
-                frame[3].spans[6], rest[3].spans[6],
-                "Right V-chevron wing must stay stationary at t={t:.2}"
-            );
+            for wing_col in [0, 1, 2, 3, 7, 8, 9, 10] {
+                assert_eq!(
+                    frame[3].spans[wing_col], rest[3].spans[wing_col],
+                    "Row 3 V-chevron wing col={wing_col} must stay stationary at t={t:.2}"
+                );
+            }
             for (row_idx, line) in frame.iter().enumerate() {
                 for (col_idx, span) in line.spans.iter().enumerate() {
                     assert_ne!(
@@ -439,10 +512,9 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            distinct_frames.len(),
-            5,
-            "Expected 5 smooth eighth-block levitation poses (0..=4 eighths), got {}",
+        assert!(
+            distinct_frames.len() >= 20,
+            "Expected >= 20 smooth eighth-block SVG frames over 3.2s cycle, got {}",
             distinct_frames.len()
         );
     }
