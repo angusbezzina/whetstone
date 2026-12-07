@@ -19,16 +19,15 @@ fn keys(value: &Value) -> BTreeSet<String> {
 }
 
 #[test]
-fn whetstones_own_rulebook_holds_its_three_shared_must_rules() {
+fn whetstones_own_rulebook_holds_its_owners_judgment() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(root.join(RULEBOOK_PATH)).expect("rulebook");
     let book = rulebook::parse(&text, Revision::Uncommitted).expect("Whetstone's rulebook loads");
     assert_eq!(
         book.purpose.statement,
-        "Give every repository a rulebook in a committed file: rules with a rationale, enforced mechanically at pre-commit, pre-push and CI, with findings any agent or host can act on."
+        "Ensure your team and their agents make decisions as you would — without you in the room."
     );
-    // The repository holds the chain it enforces: every principle is served
-    // and every rule serves one.
+    assert!(book.purpose.rationale.is_some());
     let principles = book
         .principles
         .iter()
@@ -39,9 +38,34 @@ fn whetstones_own_rulebook_holds_its_three_shared_must_rules() {
         [
             "principle.minimize-reader-load",
             "principle.prove-it-works",
-            "principle.subtract-before-you-add"
+            "principle.simple",
+            "principle.subtract-before-you-add",
+            "principle.versatile"
         ]
     );
+    // The trade-offs planning/direction.md settles, each with its reason.
+    let pairs = book
+        .principles
+        .iter()
+        .flat_map(|entry| {
+            entry.principle.yields_to.iter().map(move |yielded| {
+                assert!(!yielded.reason.trim().is_empty());
+                (entry.id.as_str(), yielded.principle.as_str())
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pairs,
+        [
+            ("principle.minimize-reader-load", "principle.prove-it-works"),
+            ("principle.versatile", "principle.simple"),
+            ("principle.versatile", "principle.subtract-before-you-add")
+        ]
+    );
+    assert_eq!(book.campaigns.len(), 1);
+    assert!(book.campaigns[0].campaign.status.is_active());
+    // The repository holds the chain it enforces: every principle is served
+    // and every rule serves one.
     for entry in &book.rules {
         assert!(
             book.principle_for(&entry.rule).is_some(),
@@ -52,6 +76,11 @@ fn whetstones_own_rulebook_holds_its_three_shared_must_rules() {
     let coverage = book.coverage();
     assert!(coverage.unserved.is_empty(), "{:?}", coverage.unserved);
     assert!(coverage.unanchored.is_empty(), "{:?}", coverage.unanchored);
+    assert!(
+        coverage.idle_campaigns.is_empty(),
+        "{:?}",
+        coverage.idle_campaigns
+    );
     let ids = book
         .rules
         .iter()
@@ -60,33 +89,57 @@ fn whetstones_own_rulebook_holds_its_three_shared_must_rules() {
     assert_eq!(
         ids,
         [
+            "rule.contracts-hold",
+            "rule.no-network-or-store-crate",
             "rule.rust-formatted",
             "rule.rust-no-dead-code",
             "rule.rust-no-debug-macros"
         ]
     );
+    let rule = |id: &str| {
+        &book
+            .rules
+            .iter()
+            .find(|entry| entry.id.as_str() == id)
+            .expect("rule")
+            .rule
+    };
     for entry in &book.rules {
-        assert_eq!(entry.rule.strength, Strength::Must, "{}", entry.id.as_str());
         assert_eq!(entry.rule.paths, ["src/**"], "{}", entry.id.as_str());
+        let expected = if entry.rule.enforcer.is_rubric() {
+            Strength::Should
+        } else {
+            Strength::Must
+        };
+        assert_eq!(entry.rule.strength, expected, "{}", entry.id.as_str());
     }
     assert!(matches!(
-        &book.rules[0].rule.enforcer,
+        &rule("rule.rust-formatted").enforcer,
         Enforcer::Formatter { tool } if tool == "cargo fmt --all --check"
     ));
     assert!(matches!(
-        &book.rules[1].rule.enforcer,
+        &rule("rule.rust-no-dead-code").enforcer,
         Enforcer::Lint { code, .. } if code == "dead_code"
     ));
+    for id in [
+        "rule.rust-no-debug-macros",
+        "rule.no-network-or-store-crate",
+    ] {
+        assert!(matches!(
+            &rule(id).enforcer,
+            Enforcer::Ast { language: Some(language), .. } if language == "rust"
+        ));
+    }
     assert!(matches!(
-        &book.rules[2].rule.enforcer,
-        Enforcer::Ast { language: Some(language), .. } if language == "rust"
+        &rule("rule.contracts-hold").enforcer,
+        Enforcer::Rubric { criteria, .. } if criteria.len() == 4
     ));
     let digests = book
         .rules
         .iter()
         .map(|entry| entry.digest.clone())
         .collect::<BTreeSet<_>>();
-    assert_eq!(digests.len(), 3, "each rule has its own digest");
+    assert_eq!(digests.len(), 5, "each rule has its own digest");
 }
 
 #[test]

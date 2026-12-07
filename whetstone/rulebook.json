@@ -1,8 +1,16 @@
 {
   "schema": "whetstone.rulebook.v1",
-  "mission": {
-    "statement": "Give every repository a rulebook in a committed file: rules with a rationale, enforced mechanically at pre-commit, pre-push and CI, with findings any agent or host can act on."
+  "purpose": {
+    "statement": "Ensure your team and their agents make decisions as you would — without you in the room.",
+    "rationale": "Prose in AGENTS.md is read but never enforced, and a linter gives no reason and nothing an agent can act on; Whetstone carries the owner's rules, with their reasons and trade-offs, to every person and agent that changes the code (planning/direction.md, Goal)."
   },
+  "campaigns": [
+    {
+      "id": "campaign.owner-judgment-in-the-rulebook",
+      "statement": "Whetstone's own rulebook holds the judgment its owner applies in review, not only the prose in planning/direction.md.",
+      "why": "The product claims an agent decides as the owner would when it reads the rulebook; Whetstone has to show that on itself first."
+    }
+  ],
   "principles": [
     {
       "id": "principle.minimize-reader-load",
@@ -12,7 +20,13 @@
         "id": "minimize-reader-load",
         "version": "0.15.5"
       },
-      "rationale": "Whetstone is read by agents and people between tasks; every layer and every surprise in the source costs the reader before it costs the product."
+      "rationale": "Whetstone is read by agents and people between tasks; every layer and every surprise in the source costs the reader before it costs the product.",
+      "yields_to": [
+        {
+          "principle": "principle.prove-it-works",
+          "reason": "Unknown, stale or skipped evidence is never a pass, and a check where no must rule ran is not green (planning/direction.md, Rules): say so even when the line costs the reader."
+        }
+      ]
     },
     {
       "id": "principle.prove-it-works",
@@ -25,6 +39,15 @@
       "rationale": "A gate that ships unfinished work or an unverified claim is worse than no gate; the repository has to hold itself to the standard it enforces."
     },
     {
+      "id": "principle.simple",
+      "statement": "Keep Whetstone simple: five commands, one committed rulebook file, no store and no model calls; new behaviour goes into what already exists.",
+      "source": {
+        "kind": "custom"
+      },
+      "rationale": "Simple is the first of the five priorities in planning/direction.md's Goal (simple, customisable, versatile, strong, scalable), so every addition is weighed against it first.",
+      "campaign": "campaign.owner-judgment-in-the-rulebook"
+    },
+    {
       "id": "principle.subtract-before-you-add",
       "statement": "Remove dead weight, redundant validators, and stub references first, then build on the simpler base.",
       "source": {
@@ -33,9 +56,146 @@
         "version": "0.15.5"
       },
       "rationale": "The product was narrowed to the rulebook by deletion; keeping it small is how it stays simple, the first of its five priorities."
+    },
+    {
+      "id": "principle.versatile",
+      "statement": "Work with whatever tool writes the code: hosts consume the rulebook file, findings.json and the command envelope, and wh holds no host-specific code.",
+      "source": {
+        "kind": "custom"
+      },
+      "rationale": "A team's agents change from month to month; the rules have to hold whatever writes the code (planning/direction.md, Goal and Hosts).",
+      "campaign": "campaign.owner-judgment-in-the-rulebook",
+      "yields_to": [
+        {
+          "principle": "principle.simple",
+          "reason": "planning/direction.md orders simple before versatile: serve a new host through the three contracts, never with a new command or a host-specific path in wh."
+        },
+        {
+          "principle": "principle.subtract-before-you-add",
+          "reason": "Share and import, the catalogues, wh act and wh dash --export are frozen (planning/direction.md, CLI first): reach another host through the contracts, not by growing a frozen surface."
+        }
+      ]
     }
   ],
   "rules": [
+    {
+      "id": "rule.contracts-hold",
+      "statement": "A change to wh keeps the fixed decisions a reviewer would otherwise have to restate: five commands, contracts only added to, nothing host-specific, silence when nothing applies.",
+      "rationale": "These are the corrections the owner makes in review that no mechanical enforcer can express (planning/direction.md: Public surface, Findings, Hosts); the rubric hands them to whoever changes src/ before review.",
+      "strength": "should",
+      "enforcer": {
+        "kind": "rubric",
+        "scope": "the behaviour a change adds or alters in wh: commands, flags, envelope and findings fields, and printed output",
+        "criteria": [
+          {
+            "question": "Does new behaviour enter through one of the five commands (a flag, a wh change request or an envelope field) rather than a new top-level command?",
+            "unsure": "The change only renames internal functions and no command line changes.",
+            "examples": [
+              {
+                "input": "A new wh brief command that prints what wh explain --for already holds.",
+                "expected": "flag",
+                "reason": "The answer is no."
+              },
+              {
+                "input": "wh explain gains --base <ref> to brief a branch — a flag on an existing command.",
+                "expected": "pass",
+                "reason": "The answer is yes."
+              }
+            ]
+          },
+          {
+            "question": "Are fields of the envelope, findings.json and the rulebook only added, with none renamed, removed or given a new meaning?",
+            "unsure": "A field that was never released (added and changed inside one unreleased version).",
+            "examples": [
+              {
+                "input": "data.rules[].chain is replaced by a principle id, breaking a host that read the chain.",
+                "expected": "flag",
+                "reason": "The answer is no."
+              },
+              {
+                "input": "data.principles is added beside data.rules, and every rule keeps its chain.",
+                "expected": "pass",
+                "reason": "The answer is yes."
+              }
+            ]
+          },
+          {
+            "question": "Is wh free of host-specific code: no named agent, editor or CI vendor branch, file or API beyond the scaffolded GitHub workflow and the Action's hidden runner?",
+            "unsure": "A change inside assets/ci or src/act.rs, which are GitHub's by design.",
+            "examples": [
+              {
+                "input": "wh reads CLAUDE_* environment variables to decide what to print.",
+                "expected": "flag",
+                "reason": "The answer is no."
+              },
+              {
+                "input": "The brief is written as Markdown any host can show; the scaffolded workflow appends it to the Job Summary.",
+                "expected": "pass",
+                "reason": "The answer is yes."
+              }
+            ]
+          },
+          {
+            "question": "Does each new output stay silent when nothing applies to its reader?",
+            "unsure": "A summary line that existing tests and hosts already parse.",
+            "examples": [
+              {
+                "input": "Every check ends with 'No rubric applies' even when the rulebook has none.",
+                "expected": "flag",
+                "reason": "The answer is no."
+              },
+              {
+                "input": "The judgement line is printed only when a rubric covers a checked path.",
+                "expected": "pass",
+                "reason": "The answer is yes."
+              }
+            ]
+          }
+        ]
+      },
+      "source": {
+        "kind": "principle",
+        "reference": "principle.versatile"
+      },
+      "campaign": "campaign.owner-judgment-in-the-rulebook",
+      "paths": ["src/**"]
+    },
+    {
+      "id": "rule.no-network-or-store-crate",
+      "statement": "Whetstone's source uses no network client and no database crate.",
+      "rationale": "wh calls no model and keeps no store (planning/direction.md, Removed from direction); a network client or a database crate in src/ is the first step back to either.",
+      "strength": "must",
+      "enforcer": {
+        "kind": "ast",
+        "query": "([(scoped_identifier path: (identifier) @crate) (scoped_use_list path: (identifier) @crate) (use_declaration argument: (identifier) @crate) (extern_crate_declaration name: (identifier) @crate)] @match (#any-of? @crate \"reqwest\" \"ureq\" \"hyper\" \"isahc\" \"surf\" \"attohttpc\" \"curl\" \"rusqlite\" \"sqlx\" \"diesel\" \"sled\" \"redb\" \"rocksdb\" \"sea_orm\" \"postgres\" \"mysql\" \"redis\"))",
+        "language": "rust"
+      },
+      "examples": [
+        {
+          "input": "use reqwest::blocking::Client;\nfn ask() -> Client { Client::new() }\n",
+          "expected": "flag",
+          "reason": "A network client: the first step to a model call.",
+          "path": "src/ask.rs"
+        },
+        {
+          "input": "fn open() { let _ = rusqlite::Connection::open_in_memory(); }\n",
+          "expected": "flag",
+          "reason": "A database: the first step back to a store.",
+          "path": "src/store.rs"
+        },
+        {
+          "input": "use std::process::Command;\nfn git() { let _ = Command::new(\"git\").arg(\"status\").output(); }\n",
+          "expected": "pass",
+          "reason": "Running git is how wh reads history; it is neither.",
+          "path": "src/git.rs"
+        }
+      ],
+      "source": {
+        "kind": "principle",
+        "reference": "principle.simple"
+      },
+      "paths": ["src/**"]
+    },
     {
       "id": "rule.rust-formatted",
       "statement": "Whetstone's Rust code is formatted with rustfmt.",
