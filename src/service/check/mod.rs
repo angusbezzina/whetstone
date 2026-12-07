@@ -365,7 +365,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
     if results.is_empty() {
         let mut response = nothing_ran(request_id, &request, &rulebook, &selection, &outcomes);
         attach_findings(&mut response, sweep_findings.as_ref());
-        attach_judgement(&mut response, &rulebook, &selection);
+        attach_judgement(&mut response, &rulebook, &request, &selection);
         return response;
     }
     let required = results.iter().any(|result| result.required);
@@ -481,7 +481,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         response.data["coverage"] = coverage_json(coverage);
     }
     attach_findings(&mut response, sweep_findings.as_ref());
-    attach_judgement(&mut response, &rulebook, &selection);
+    attach_judgement(&mut response, &rulebook, &request, &selection);
     if let (Some(layout), true) = (layout.as_ref(), request.ci) {
         let started = std::time::Instant::now();
         let finder = proofs::line_finder(&project);
@@ -531,7 +531,12 @@ fn rulebook_json(rulebook: &Rulebook) -> Value {
 
 /// The rubric rules in scope, handed to the host that judges them. They
 /// never pass and never block: the check's state is the same without them.
-fn attach_judgement(response: &mut ServiceResponse, rulebook: &Rulebook, selection: &Selection) {
+fn attach_judgement(
+    response: &mut ServiceResponse,
+    rulebook: &Rulebook,
+    request: &CheckRequest,
+    selection: &Selection,
+) {
     if !selection.tree_only.is_empty() {
         response.summary.push_str(&format!(
             "\n{} tolerate rule(s) count the whole tree at pre-push and in CI: {}.",
@@ -557,6 +562,50 @@ fn attach_judgement(response: &mut ServiceResponse, rulebook: &Rulebook, selecti
         .iter()
         .map(|selected| judgement_json(rulebook, selected))
         .collect::<Vec<_>>());
+    // A passed check has not judged these: the next step is the brief.
+    if !request.fixtures && request.history.is_none() {
+        response
+            .permitted_actions
+            .push(judgement_command(request, selection));
+    }
+}
+
+/// The exact brief for the change a check covered, to grade it against
+/// the rubrics in scope: against the base when there is one, else for the
+/// changed paths the rubrics cover.
+fn judgement_command(request: &CheckRequest, selection: &Selection) -> String {
+    if let Some(base) = request.base.as_deref() {
+        return format!("wh explain --base {} --format markdown", shell_word(base));
+    }
+    let paths = selection
+        .changed_paths
+        .iter()
+        .filter(|path| {
+            selection
+                .judgement
+                .iter()
+                .any(|selected| covers(&selected.rule, path))
+        })
+        .map(|path| shell_word(path))
+        .collect::<Vec<_>>();
+    if paths.is_empty() {
+        "wh explain --for <paths> --format markdown".into()
+    } else {
+        format!("wh explain --for {} --format markdown", paths.join(" "))
+    }
+}
+
+/// A word as a shell reads it: as is when it is plain, else single-quoted.
+fn shell_word(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "/._-+@:=,".contains(character))
+    {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
 }
 
 /// A rubric rule as the host judges it: the rule, its rubric and its chain.

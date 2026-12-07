@@ -466,6 +466,43 @@ pub fn install_git_hooks(project_root: &Path, plan: &[HookWrite]) -> Result<(), 
 mod tests {
     use super::*;
 
+    /// The lines of one job in the scaffolded workflow: from `  <name>:` to
+    /// the next line indented two spaces.
+    fn job(name: &str) -> String {
+        let header = format!("  {name}:");
+        CI_TEMPLATE
+            .lines()
+            .skip_while(|line| *line != header)
+            .enumerate()
+            .take_while(|(index, line)| {
+                *index == 0 || !(line.starts_with("  ") && !line.starts_with("   "))
+            })
+            .map(|(_, line)| format!("{line}\n"))
+            .collect()
+    }
+
+    #[test]
+    fn the_scaffold_writes_the_brief_to_the_job_summary_only_when_judgement_is_owed() {
+        let policy = job("policy");
+        assert!(policy.contains("name: Decision brief"), "{policy}");
+        assert!(policy.contains("if: always() && github.event_name == 'pull_request'"));
+        assert!(policy.contains("continue-on-error: true"));
+        assert!(policy.contains("wh --json explain --base \"$BASE_REF\""));
+        assert!(policy.contains(
+            "wh explain --base \"$BASE_REF\" --format markdown >> \"$GITHUB_STEP_SUMMARY\""
+        ));
+        assert!(policy.contains(r#"select(.validation == "soft")"#));
+        assert!(policy.contains("(.yields_to | length) > 0"));
+        // The verdict is still wh check's, and the job asks for nothing more.
+        assert!(policy.contains("wh check --ci --base \"$BASE_REF\" --format annotations"));
+        assert!(!policy.contains("permissions:"), "{policy}");
+        assert!(!CI_TEMPLATE.contains("WHETSTONE_PR_BRIEF"));
+        assert!(CI_TEMPLATE.contains("permissions:\n  contents: read\n"));
+        for name in ["sweep", "work", "rulebook"] {
+            assert!(!job(name).contains("Decision brief"), "{name}");
+        }
+    }
+
     #[test]
     fn only_whetstone_wiring_counts_as_generated() {
         assert!(is_generated(".github/workflows/whetstone.yml"));

@@ -512,3 +512,61 @@ fn restating_a_principle_to_add_a_tradeoff_keeps_its_source_and_reason() {
     assert_eq!(far["rationale"], "The reason for principle.far.");
     assert_eq!(far["yields_to"][0]["principle"], "principle.clear");
 }
+
+#[test]
+fn a_check_a_rubric_covers_names_the_judgement_owed_and_the_brief_command() {
+    let repo = Repo::new(&book());
+    repo.git(&["checkout", "--quiet", "-b", "work"]);
+    repo.write(
+        "src/main.rs",
+        "fn main() {\n    dbg!(1);\n    let _ = 2;\n}\n",
+    );
+    repo.git(&["commit", "--quiet", "-am", "Work"]);
+
+    let with = repo.run(&["--json", "check", "--base", "main"]);
+    let envelope: Value = serde_json::from_slice(&with.stdout).expect("JSON");
+    assert_eq!(envelope["state"], "success", "{envelope}");
+    assert_eq!(
+        ids(&envelope["data"]["judgement"]),
+        ["rule.small-functions"]
+    );
+    let actions = envelope["permitted_actions"].as_array().expect("actions");
+    assert!(
+        actions.contains(&json!("wh explain --base main --format markdown")),
+        "{actions:?}"
+    );
+    let annotations = repo.run(&["check", "--base", "main", "--format", "annotations"]);
+    let annotated = String::from_utf8_lossy(&annotations.stdout);
+    assert!(!annotated.contains("::notice"), "{annotated}");
+    assert!(!annotated.contains("Judgement owed"), "{annotated}");
+
+    // Without the rubric: the same state and exit code, and no action.
+    let mut without = book();
+    without["rules"].as_array_mut().expect("rules").pop();
+    without["principles"][0]["id"] = json!("principle.clear");
+    repo.write_book(&without);
+    let bare = repo.run(&["--json", "check", "--base", "main"]);
+    assert_eq!(bare.status.code(), with.status.code());
+    let bare: Value = serde_json::from_slice(&bare.stdout).expect("JSON");
+    assert_eq!(bare["state"], envelope["state"]);
+    assert!(bare["data"].get("judgement").is_none());
+    assert!(!bare["permitted_actions"]
+        .as_array()
+        .expect("actions")
+        .iter()
+        .any(|action| action
+            .as_str()
+            .is_some_and(|text| text.starts_with("wh explain"))));
+
+    // Without a base, the brief is for the changed paths the rubric covers.
+    repo.write_book(&book());
+    repo.write(
+        "src/main.rs",
+        "fn main() {\n    dbg!(1);\n    let _ = 3;\n}\n",
+    );
+    let changed = repo.wh(&["check", "--changed"]);
+    assert!(changed["permitted_actions"]
+        .as_array()
+        .expect("actions")
+        .contains(&json!("wh explain --for src/main.rs --format markdown")));
+}

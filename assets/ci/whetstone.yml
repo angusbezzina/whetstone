@@ -8,8 +8,10 @@
 # request's commits against the committed rulebook, whetstone/rulebook.json:
 # a must finding fails it, and each flag on a line the pull request touched
 # is shown beside the code as an annotation (an error for a must rule, a
-# warning for a should rule; `wh explain <rule>` says why it exists). On a
-# push to main, the sweep runs the rules below must and uploads findings.json
+# warning for a should rule; `wh explain <rule>` says why it exists). When a
+# rubric covers the pull request or a trade-off between principles is in
+# play, the decision brief (`wh explain --base`) is added to the job
+# summary. On a push to main, the sweep runs the rules below must and uploads findings.json
 # as the `scan-findings` artifact for whatever works the findings (an agent,
 # a bot or a person).
 name: whetstone
@@ -46,6 +48,22 @@ jobs:
         run: |
           set -euo pipefail
           wh check --ci --base "$BASE_REF" --format annotations
+      # The decision brief for reviewers: on a pull request that a rubric
+      # covers or that puts a principle's trade-off in play, the brief goes
+      # to the job summary; on any other, nothing is written. It needs no
+      # permission and never changes whetstone/policy's verdict.
+      - name: Decision brief
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          brief="$(wh --json explain --base "$BASE_REF")"
+          if printf '%s' "$brief" | jq -e '[(.data.rules // [])[] | select(.validation == "soft")] + [(.data.principles // [])[] | select((.yields_to | length) > 0 or ((.yielded_by // []) | length) > 0)] | length > 0' > /dev/null; then
+            wh explain --base "$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   sweep:
     name: whetstone/sweep

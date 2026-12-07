@@ -53,11 +53,14 @@ pub(super) fn render(response: &ServiceResponse) -> String {
         && response.data["gates"]
             .as_array()
             .is_some_and(|gates| !gates.is_empty());
+    let owed = judgement_owed(response);
     for line in response.summary.lines() {
         let gate_copy = ["PASS gate:", "FAIL gate:", "WARN gate:", "UNKNOWN gate:"]
             .iter()
             .any(|prefix| line.starts_with(prefix));
-        if !(gates_drawn && gate_copy) {
+        // The judgement line at the end says this, with the command.
+        let judgement_copy = owed.is_some() && line.contains("need judgement by the host");
+        if !(gates_drawn && gate_copy) && !judgement_copy {
             let _ = writeln!(out, "{line}");
         }
     }
@@ -71,9 +74,42 @@ pub(super) fn render(response: &ServiceResponse) -> String {
         }
     }
     for action in &response.permitted_actions {
+        if owed.as_ref().is_some_and(|(_, command)| *command == action) {
+            continue;
+        }
         let _ = writeln!(out, "Next: {action}");
     }
+    if let Some(line) = judgement_line(response) {
+        let _ = writeln!(out, "{line}");
+    }
     out
+}
+
+/// The rubric rules a check left to a host, and the brief to grade the
+/// change with: none when no rubric is in scope.
+fn judgement_owed(response: &ServiceResponse) -> Option<(Vec<&str>, &String)> {
+    if response.workflow != "check" {
+        return None;
+    }
+    let ids = list(&response.data["judgement"])
+        .iter()
+        .filter_map(|rule| rule["id"].as_str())
+        .collect::<Vec<_>>();
+    let command = response.permitted_actions.iter().find(|action| {
+        action.starts_with("wh explain ") && action.ends_with("--format markdown")
+    })?;
+    (!ids.is_empty()).then_some((ids, command))
+}
+
+/// The last line of a check that a rubric covers: what is still owed after
+/// the mechanical rules, and the exact command for the brief.
+pub(super) fn judgement_line(response: &ServiceResponse) -> Option<String> {
+    judgement_owed(response).map(|(ids, command)| {
+        format!(
+            "Judgement owed (not checked by wh): {}. Grade the change: {command}",
+            ids.join(", ")
+        )
+    })
 }
 
 /// Bare `wh` outside a repository with a rulebook.
@@ -839,6 +875,39 @@ mod tests {
             response.summary
         );
         assert!(!rendered.contains("gate:rule.no-dbg"), "{rendered}");
+    }
+
+    #[test]
+    fn a_check_with_rubrics_in_scope_ends_with_the_judgement_line() {
+        let mut response = ServiceResponse::new(
+            "check".into(),
+            "check",
+            crate::service::ServiceState::Success,
+            "Every applicable must rule holds.\n1 rule(s) need judgement by the host, which never passes or blocks here: rule.names (data.judgement holds each rubric).",
+        );
+        response.permitted_actions = vec![
+            "handoff the verified result".into(),
+            "wh explain --base main --format markdown".into(),
+        ];
+        response.data = serde_json::json!({"gates": [], "judgement": [{"id": "rule.names"}]});
+        let rendered = render(&response);
+        assert_eq!(
+            rendered.lines().last(),
+            Some("Judgement owed (not checked by wh): rule.names. Grade the change: wh explain --base main --format markdown"),
+            "{rendered}"
+        );
+        assert_eq!(
+            rendered.matches("wh explain --base main").count(),
+            1,
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("need judgement by the host"),
+            "{rendered}"
+        );
+        response.data = serde_json::json!({"gates": []});
+        response.permitted_actions.pop();
+        assert!(!render(&response).contains("Judgement owed"));
     }
 
     #[test]

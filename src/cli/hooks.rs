@@ -31,6 +31,9 @@ pub(super) fn run_git_hook(
                 response.summary.lines().next().unwrap_or_default(),
                 elapsed.as_secs_f64()
             );
+            if let Some(line) = super::render::judgement_line(&response) {
+                eprintln!("{line}");
+            }
             0
         }
         ServiceState::Success => {
@@ -39,6 +42,9 @@ pub(super) fn run_git_hook(
                 held_line(&response.data),
                 elapsed.as_secs_f64()
             );
+            if let Some(line) = super::render::judgement_line(&response) {
+                eprintln!("{line}");
+            }
             0
         }
         _ => {
