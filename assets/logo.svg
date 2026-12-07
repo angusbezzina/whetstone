@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="96" height="96" role="img" aria-label="Whetstone">
+  <defs>
+    <clipPath id="stone-top">
+      <path d="M5 10l8-4 7 4-8 4z"/>
+    </clipPath>
+    <linearGradient id="glint-grad" gradientUnits="userSpaceOnUse" x1="-1.65" y1="9.14" x2="2.65" y2="10.86">
+      <stop offset="0%" stop-color="#ffd2ae" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#ffd2ae" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#ffd2ae" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <style>
+    .base {
+      fill: #0a0a0a;
+    }
+    @media (prefers-color-scheme: dark) {
+      .base {
+        fill: #ece8df;
+      }
+    }
+    .stone {
+      animation: levitate 3.2s ease-in-out infinite;
+    }
+    .glint {
+      animation: glint 3.2s ease-in-out infinite;
+    }
+    @keyframes levitate {
+      0%, 100% {
+        transform: translateY(0px);
+      }
+      50% {
+        transform: translateY(-2px);
+      }
+    }
+    @keyframes glint {
+      0%, 18% {
+        transform: translateX(-2px);
+        opacity: 0;
+      }
+      24% {
+        opacity: 1;
+      }
+      46% {
+        opacity: 1;
+      }
+      54%, 100% {
+        transform: translateX(26px);
+        opacity: 0;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .stone,
+      .glint {
+        animation: none;
+      }
+      .glint {
+        opacity: 0;
+      }
+    }
+  </style>
+  <path class="base" d="M2 14l10 5 10-5v3l-10 5-10-5z"/>
+  <g class="stone">
+    <path fill="#e66c3a" d="M5 10l8-4 7 4-8 4z"/>
+    <path fill="#c2410c" d="M5 10l7 4v3l-7-4z"/>
+    <path fill="#d95f2d" d="M12 14l8-4v3l-8 4z"/>
+    <g clip-path="url(#stone-top)">
+      <g class="glint">
+        <polygon fill="url(#glint-grad)" points="0,5 5,5 1,15 -4,15"/>
+      </g>
+    </g>
+  </g>
+</svg>

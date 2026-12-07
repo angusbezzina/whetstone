@@ -16,23 +16,24 @@ expansion is frozen.
 ## Screen Hierarchy
 
 1. **Header (Home vs. Sub-pages):**
-   - **Home & Setup:** 4-row brand header with the animated 4-row × 7-column
-     (`1.05:1` square) isometric diamond logo (`src/tui/anim.rs`, paired
-     true-color half-blocks `▀`/`▄`/`█` faithful to the 3-tone orange diamond
-     over an ink V-chevron, with a gentle specular honing glint), beside
-     `Whetstone vX.Y.Z`, canonical `<repo> · <branch> · <~/path>`, and plain-text
-     status + shorthand date (`2 issues · 1 draft · Updated Dec 5`, or
-     `✓ All clean · Updated Dec 5`). Drafts stay crisp white/ink, never orange.
+   - **Home & Setup:** 5-row brand header with the animated 5-row × 7-column
+     isometric diamond logo (`src/tui/anim.rs`, paired true-color half-blocks
+     `▀`/`▄`/`█` faithful to the 3-tone orange diamond gently levitating above
+     a stationary ink V-chevron floor, with a calm specular honing glint),
+     beside `Whetstone vX.Y.Z`, canonical `<repo> · <branch> · <~/path>`, and
+     plain-text status + shorthand date (`2 issues · 1 draft · Updated Dec 5`,
+     or `✓ All clean · Updated Dec 5`). Drafts stay crisp white/ink, never
+     orange.
    - **Off Home (all sub-pages):** Collapses to a single 1-line breadcrumb bar
      (`◆ Whetstone › Category › Principle › rule.id` on the left, quiet status +
      shorthand date on the right) above a thin divider — never repeating the
-     4-row logo.
+     5-row logo.
 2. **Home (`Page::Contents`):**
    - **Editorial Project Title & Mission** right at the top: capitalized,
      wide-tracked project name with an accent underline (`W H E T S T O N E` /
-     `─────────────────`) and a subtle `E Edit mission` cue above a
-     word-wrapped mission paragraph that preserves exact left-gutter whitespace
-     on every line.
+     `─────────────────`) above a word-wrapped mission paragraph that preserves
+     exact left-gutter whitespace on every line (`E Edit Mission` lives in the
+     footer).
    - **Revolving Campaigns Ticker** (`CAMPAIGNS ▸`) inside a narrow top and
      bottom border, looping active campaigns and measures continuously (`M`
      opens the full Campaigns screen). Omitted when a repo has no campaigns.
@@ -46,7 +47,7 @@ expansion is frozen.
    - Column widths fit the rows on screen dynamically so every section locks
      onto identical vertical rails with zero dead void and proper
      singular/plural grammar (`1 principle · 1 rule`).
-   - **Inline Editor Block (`E` / `N`):** Editing the Mission/Purpose on Home,
+   - **Inline Editor Block (`E` / `N`):** Editing the Mission on Home,
      a Principle, a Rule, a Category, or a Campaign—and drafting new entries
      via `N`—opens a structured inline bordered block directly inside the
      Whetstone page sheet so the Whetstone header/breadcrumbs above and the
@@ -93,8 +94,8 @@ expansion is frozen.
    - **Campaigns (`M`), Changelog (`C`), and Retired:** Dedicated views
      reachable by keyboard shortcut or selection, with `H` returning Home.
 4. **Capitalized Footer:** Clear, properly capitalized key hints (`↑↓ Select`,
-   `Enter Open`, `M Campaigns`, `C Changelog`, `E Edit`, `N New`, `? Help`,
-   `Q Quit`).
+   `Enter Open`, `M Campaigns`, `C Changelog`, `E Edit Mission`, `N New`,
+   `? Help`, `Q Quit`).
 
 ## Color & Motion Discipline
 
@@ -109,10 +110,11 @@ expansion is frozen.
   hard failures.
 - **`NO_COLOR`:** Collapses color to bold/dim styling; every state remains
   distinguishable by plain text and glyph.
-- **Motion (`src/tui/anim.rs`):** Specular honing glint on the square diamond
-  logo, continuous circular ticker on `CAMPAIGNS ▸`, `outExpo` divider
-  plotting, and 460ms `Commit -> Push -> CI` stage sweep. `Animator::settled()`
-  keeps `TestBackend` snapshots 100% deterministic.
+- **Motion (`src/tui/anim.rs`):** Gentle vertical levitation and specular
+  honing glint on the diamond logo above its stationary V-chevron floor,
+  continuous circular ticker on `CAMPAIGNS ▸`, `outExpo` divider plotting, and
+  460ms `Commit -> Push -> CI` stage sweep. `Animator::settled()` keeps
+  `TestBackend` snapshots 100% deterministic.
 
 ## Static HTML Export (`wh dash --export <dir>`)
 

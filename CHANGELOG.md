@@ -52,6 +52,13 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
   outcome taxonomy) and `references/rubric-judgement-v1.schema.json`
   (reasoning-before-verdict rubric receipt) and documented Forge Fix Rate / EFP
   and feedback-loop contracts in `planning/skill-cli-boundary.md`.
+- **TUI & README polish:**
+  Added a calm levitating animation to the orange diamond above the stationary
+  V-chevron floor in both `wh dash` (`src/tui/anim.rs`) and the new
+  `assets/logo.svg` at the top of a tightened `README.md`; removed the redundant
+  inline `E Edit mission` cue next to the mission heading, renamed the Home
+  footer shortcut to `E Edit Mission`, and simplified the inline mission editor
+  title to `Edit Mission`.
 
 ## [0.21.0] - 2026-12-05
 

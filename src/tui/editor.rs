@@ -223,9 +223,9 @@ pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineE
         Page::Contents => {
             let purpose = page.purpose.as_ref().or(page.mission.as_ref());
             let title = if purpose.is_some() {
-                "Edit Mission / Purpose".into()
+                "Edit Mission".into()
             } else {
-                "Set Mission / Purpose".into()
+                "Set Mission".into()
             };
             let statement = purpose.map(|p| p.statement.clone()).unwrap_or_default();
             let rationale = purpose

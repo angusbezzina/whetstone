@@ -1,5 +1,5 @@
 //! Headless `ratatui::backend::TestBackend` tests for the `wh dash` TUI:
-//! - Animated 4r×7c square diamond logo + minimalist dynamic header
+//! - Animated 5r×7c levitating diamond logo + minimalist dynamic header
 //! - Project Name + Mission, narrow bordered revolving `CAMPAIGNS ▸` ticker
 //! - Aligned Home sections: Issues (drafts in white, never orange) ->
 //!   Categories (multi-category) or Principles (0-1 category) -> Retired
@@ -281,7 +281,7 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
     assert!(home.contains("Whetstone v"), "Header app name:\n{home}");
     assert!(
         home.contains('▀') && home.contains('▄'),
-        "4r×7c diamond logo:\n{home}"
+        "5r×7c diamond logo:\n{home}"
     );
     assert!(!home.contains("PURPOSE"), "No PURPOSE eyebrow:\n{home}");
     assert!(!home.contains("p. 1"), "No synthetic page numbers:\n{home}");
@@ -360,7 +360,7 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
     );
     assert!(
         !prin_page.contains("Whetstone v") && !prin_page.contains('▀'),
-        "No 4-row logo on sub-pages:\n{prin_page}"
+        "No 5-row logo on sub-pages:\n{prin_page}"
     );
     assert!(prin_page.contains("Yields to"), "{prin_page}");
     assert!(
@@ -679,10 +679,10 @@ fn multi_category_home_shows_categories_retired_and_white_drafts() {
     );
     assert!(screen.contains("principle.old-style"), "{screen}");
 
-    // Verify "1 draft" in header row 2 is white/reset (NEVER orange RGB(230, 108, 58)).
-    let row2: String = (0..104).map(|x| buf[(x, 2)].symbol()).collect();
-    let draft_col = row2.find("1 draft").expect("1 draft on header row 2");
-    let draft_fg = buf[(draft_col as u16, 2)].fg;
+    // Verify "1 draft" in header row 3 is white/reset (NEVER orange RGB(230, 108, 58)).
+    let row3: String = (0..104).map(|x| buf[(x, 3)].symbol()).collect();
+    let draft_col = row3.find("1 draft").expect("1 draft on header row 3");
+    let draft_fg = buf[(draft_col as u16, 3)].fg;
     assert_eq!(
         draft_fg,
         Color::Reset,
@@ -1244,7 +1244,7 @@ fn edit_works_on_home_without_purpose_and_on_implicit_category_and_setup_handles
     assert_eq!(app.current, Page::Contents);
     assert!(app.page.purpose.is_none() && app.page.mission.is_none());
 
-    // Pressing E on Home with no purpose opens the inline Mission / Purpose editor
+    // Pressing E on Home with no purpose opens the inline Mission editor
     // and saving drafts the mission directly through CommandService.
     assert_eq!(
         app.handle_key(key(KeyCode::Char('E'))),
@@ -1353,16 +1353,17 @@ fn inline_editors_wrap_whetstone_chrome_and_edit_mission_principles_and_rules() 
         Animator::settled(),
     );
 
-    // 1. Home shows clear Mission edit cue + footer hint; pressing E opens inline block
-    //    WITH the Whetstone diamond logo, project title, orange block title, and Esc Back to Dash.
+    // 1. Home omits the inline Mission edit cue and surfaces E Edit Mission in the footer;
+    //    pressing E opens the inline block WITH the Whetstone diamond logo, project title,
+    //    orange `Edit Mission` title, and Esc Back to Dash.
     let home = render_text(&app, 104, 36);
     assert!(
-        home.contains("E Edit mission"),
-        "Home should surface Mission edit cue:\n{home}"
+        !home.contains("E Edit mission"),
+        "Home should not show an inline Mission edit cue next to the heading:\n{home}"
     );
     assert!(
-        home.contains("E Mission"),
-        "Home footer should say E Mission:\n{home}"
+        home.contains("E Edit Mission"),
+        "Home footer should say E Edit Mission:\n{home}"
     );
 
     app.handle_key(key(KeyCode::Char('E')));
@@ -1373,8 +1374,9 @@ fn inline_editors_wrap_whetstone_chrome_and_edit_mission_principles_and_rules() 
         "Inline Mission editor keeps the Whetstone logo header visible:\n{mission_editor}"
     );
     assert!(
-        mission_editor.contains("Edit Mission / Purpose"),
-        "Inline block has clear title:\n{mission_editor}"
+        mission_editor.contains("Edit Mission")
+            && !mission_editor.contains("Edit Mission / Purpose"),
+        "Inline block has clean Edit Mission title without / Purpose:\n{mission_editor}"
     );
     assert!(
         mission_editor.contains("Enter Save Draft") && mission_editor.contains("Esc Back to Dash"),

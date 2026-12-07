@@ -1,10 +1,10 @@
 //! Minimalist renderer for the `wh dash` TUI.
 //!
-//! - Home & Setup: 4-row animated 4r×7c square diamond logo header + Option A
-//!   capitalized editorial project title (`W H E T S T O N E`) + mission +
-//!   narrow bordered revolving `CAMPAIGNS ▸` ticker + strictly aligned sections
-//!   (`Issues`, `Categories` or `Principles`, `Retired`).
-//! - Off Home: compact 1-line breadcrumb header (no repeated 4-row logo).
+//! - Home & Setup: 5-row animated 5r×7c levitating diamond logo header +
+//!   Option A capitalized editorial project title (`W H E T S T O N E`) +
+//!   mission + narrow bordered revolving `CAMPAIGNS ▸` ticker + strictly
+//!   aligned sections (`Issues`, `Categories` or `Principles`, `Retired`).
+//! - Off Home: compact 1-line breadcrumb header (no repeated 5-row logo).
 //! - Pre-wrapped prose with exact hanging indents so left-gutter whitespace
 //!   never breaks across wrapped lines.
 //! - Dynamic screen-wide column rails so sections align cleanly with no dead
@@ -99,13 +99,13 @@ pub fn draw(frame: &mut Frame, app: &App) {
     };
 
     let show_full_header = matches!(app.current, Page::Contents) || app.in_setup();
-    let header_rows: u16 = if show_full_header { 4 } else { 2 };
+    let header_rows: u16 = if show_full_header { 5 } else { 2 };
     let status_rows = u16::from(app.status.is_some());
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(header_rows), // 4-row logo header on Home, 1-line bar off Home
+            Constraint::Length(header_rows), // 5-row logo header on Home, 1-line bar off Home
             Constraint::Min(4),              // Main content
             Constraint::Length(status_rows), // Transient status bar
             Constraint::Length(2),           // Hairline + capitalized footer
@@ -159,25 +159,25 @@ fn draw_home_header(frame: &mut Frame, area: Rect, app: &App) {
     let logo = render_stone_logo(&app.anim, theme);
     let version = env!("CARGO_PKG_VERSION");
 
-    let mut row0 = vec![
+    let mut title_row = vec![
         Span::styled("Whetstone", theme.bold()),
         Span::styled(format!(" v{version}"), theme.dim()),
     ];
     if !app.editable() {
-        row0.push(Span::styled("  [Read-only]", theme.dim()));
+        title_row.push(Span::styled("  [Read-only]", theme.dim()));
     }
 
     let repo = &app.page.header.project;
     let branch = app.page.header.branch.as_deref().unwrap_or("HEAD");
     let path = short_path(&app.project_dir);
-    let row1 = vec![Span::styled(
+    let repo_row = vec![Span::styled(
         format!("{repo} · {branch} · {path}"),
         theme.dim(),
     )];
 
-    let row2 = status_and_date_spans(app, true);
+    let status_row = status_and_date_spans(app, true);
 
-    let row3 = if !app.search.is_empty() {
+    let filter_row = if !app.search.is_empty() {
         vec![Span::styled(
             format!("Filter: /{}", app.search),
             theme.dim(),
@@ -186,8 +186,10 @@ fn draw_home_header(frame: &mut Frame, area: Rect, app: &App) {
         Vec::new()
     };
 
-    let info_rows = [row0, row1, row2, row3];
-    let mut lines = Vec::with_capacity(4);
+    // Row 0 gives headroom for the levitating diamond; metadata aligns with
+    // the resting diamond and stationary V-chevron on rows 1..=4.
+    let info_rows = [Vec::new(), title_row, repo_row, status_row, filter_row];
+    let mut lines = Vec::with_capacity(5);
     for (stone_row, info) in logo.into_iter().zip(info_rows) {
         let mut spans = vec![Span::raw("  ")];
         spans.extend(stone_row.spans);
@@ -429,21 +431,9 @@ fn render_home_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usiz
     let purpose = app.page.purpose.as_ref().or(app.page.mission.as_ref());
     let banner = editorial_project_title(&app.page.header.project, prose_w);
     let underline_len = banner.chars().count().min(prose_w);
-    let mut title_spans = vec![Span::raw("  "), Span::styled(banner.clone(), theme.bold())];
-    let mut title_used = 2 + banner.chars().count();
+    let mut title_spans = vec![Span::raw("  "), Span::styled(banner, theme.bold())];
     if purpose.is_some_and(|p| p.lifecycle != "accepted") {
         title_spans.push(Span::styled("   (draft)", theme.draft()));
-        title_used += 10;
-    }
-    if app.editable() {
-        let cue = "E Edit mission";
-        let cue_len = cue.chars().count();
-        if title_used + cue_len + 4 <= width {
-            let pad = width.saturating_sub(title_used + cue_len + 2);
-            title_spans.push(Span::raw(" ".repeat(pad)));
-            title_spans.push(Span::styled("E", theme.key()));
-            title_spans.push(Span::styled(" Edit mission", theme.dim()));
-        }
     }
     lines.push(Line::from(title_spans));
     lines.push(Line::from(vec![
@@ -1557,7 +1547,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             h.push(("P", "Pending"));
         }
         if app.editable() {
-            h.push(("E", "Mission"));
+            h.push(("E", "Edit Mission"));
             h.push(("N", "New"));
         }
         h.push(("?", "Help"));
@@ -2259,7 +2249,9 @@ fn draw_setup(frame: &mut Frame, area: Rect, app: &App) {
 
 fn draw_search_bar(frame: &mut Frame, header_area: Rect, app: &App, full_header: bool) {
     let y = if full_header {
-        header_area.y.saturating_add(3)
+        header_area
+            .y
+            .saturating_add(header_area.height.saturating_sub(1))
     } else {
         header_area.y
     };
@@ -2729,7 +2721,7 @@ fn draw_inline_editor(frame: &mut Frame, area: Rect, app: &App, editor: &InlineE
     let theme = &app.theme;
     let width = area.width as usize;
 
-    // On Home while editing the Mission / Purpose, keep the editorial project
+    // On Home while editing the Mission, keep the editorial project
     // title + orange underline right above the inline editor block.
     let top_offset: u16 = if matches!(app.current, Page::Contents)
         && editor.target == EditorTarget::Purpose
