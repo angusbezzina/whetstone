@@ -7,7 +7,7 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This log starts with the rebuilt product. Release notes for the previous
 product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.md`.
 
-## [Unreleased]
+## [0.23.0] - 2026-12-07
 
 ### Added
 
