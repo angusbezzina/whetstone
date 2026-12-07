@@ -346,21 +346,34 @@ enum Command {
     /// the rule, its exact enforcer, what it covers, its proof, the chain up
     /// to the purpose and the commits that accepted it; for a principle,
     /// the rules that serve it; for a campaign, what serves it and its
-    /// counts; for the purpose, the campaigns and principles. With --for,
-    /// every rule that applies to the files in hand.
+    /// counts; for the purpose, the campaigns and principles. With --for
+    /// or --base, the decision brief for the change in hand.
     Explain {
         /// A finding's fingerprint (from findings.json or a pull request), a
         /// rule id, a principle id (the rules that serve it, or that none
         /// does yet), a campaign id, or `purpose` (`mission` is its old
         /// name).
-        #[arg(required_unless_present = "for_paths")]
+        #[arg(required_unless_present_any = ["for_paths", "base", "format"])]
         target: Option<String>,
         /// The brief for files in hand: every rule whose scope covers these
         /// paths (the rules wh check runs on them), each with its strength,
-        /// count, proof, how it is checked and its chain; paths no rule
-        /// reads are named. Ask before starting and before pushing.
+        /// count, proof, how it is checked and its chain, then the
+        /// principles those rules serve (with their reasons and the
+        /// trade-offs in play) and the campaigns they serve; paths no rule
+        /// reads get the purpose and the principles' statements. Ask before
+        /// starting and before pushing.
         #[arg(long = "for", value_name = "PATH", num_args = 1.., conflicts_with = "target")]
         for_paths: Vec<String>,
+        /// The brief for every path changed since this branch or commit (the
+        /// working tree included, as wh check --base reads it), alone or
+        /// with --for.
+        #[arg(long, value_name = "REF", conflicts_with = "target")]
+        base: Option<String>,
+        /// `markdown`: the brief (with --for or --base) as deterministic
+        /// Markdown, printed as such even when stdout is piped; `text` is
+        /// the default.
+        #[arg(long, value_enum)]
+        format: Option<ExplainFormatArg>,
         #[arg(long, default_value = ".")]
         project_dir: PathBuf,
         #[arg(long)]
@@ -414,6 +427,12 @@ impl From<InitActionArg> for InitAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum DashFormatArg {
+    Markdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ExplainFormatArg {
+    Text,
     Markdown,
 }
 
@@ -779,16 +798,34 @@ pub fn run() -> i32 {
         Some(Command::Explain {
             target,
             for_paths,
+            base,
+            format,
             project_dir,
             request_id,
             findings,
-        }) => service.execute(ServiceRequest::Explain(crate::service::ExplainRequest {
-            project_dir,
-            request_id,
-            target: target.unwrap_or_default(),
-            findings,
-            paths: for_paths,
-        })),
+        }) => {
+            let request = crate::service::ExplainRequest {
+                project_dir,
+                request_id,
+                target: target.unwrap_or_default(),
+                findings,
+                paths: for_paths,
+                base,
+            };
+            if format == Some(ExplainFormatArg::Markdown) && !explicit_json {
+                return match crate::service::brief_markdown(request) {
+                    Ok(markdown) => {
+                        print!("{markdown}");
+                        0
+                    }
+                    Err(response) => {
+                        eprint!("{}", render::render(&response));
+                        response.state.exit_code()
+                    }
+                };
+            }
+            service.execute(ServiceRequest::Explain(request))
+        }
         Some(Command::Act {
             project_dir,
             findings,
@@ -814,6 +851,11 @@ pub fn run() -> i32 {
     };
     emit_response(&response, machine);
     response.state.exit_code()
+}
+
+/// The clap definition of `wh`, unparsed.
+pub(crate) fn command() -> clap::Command {
+    <Cli as clap::CommandFactory>::command()
 }
 
 /// A person ran `wh init` and there is no rulebook yet.

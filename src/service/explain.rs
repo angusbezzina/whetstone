@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::domain::Rule;
 use crate::layout::ProjectLayout;
+use crate::projection::brief::{BriefScope, BriefView};
 use crate::rulebook::{self, RuleEntry, Rulebook, RulebookError, RULEBOOK_PATH};
 
 use super::check::findings;
@@ -37,6 +38,9 @@ pub struct ExplainRequest {
     pub findings: Option<PathBuf>,
     /// With paths, the brief for them instead of one target.
     pub paths: Vec<String>,
+    /// With a base, the brief for every path changed since it (with any
+    /// paths given too), resolved as `wh check --base` resolves them.
+    pub base: Option<String>,
 }
 
 /// The most `#n` suffixes tried when recomputing a fingerprint.
@@ -52,12 +56,15 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         Err(summary) => return unknown_response("explain", "invalid-request-id".into(), summary),
     };
     let root = layout.project_root();
-    if !request.paths.is_empty() {
+    if !request.paths.is_empty() || request.base.is_some() {
         let book = match rulebook::load(root) {
             Ok(book) => book,
             Err(error) => return unreadable(request_id, &error),
         };
-        return explain_for(request_id, &layout, &book, &request.paths);
+        return match brief_scope(root, &request) {
+            Ok(scope) => explain_for(request_id, &layout, &book, scope),
+            Err(summary) => needs(request_id, summary),
+        };
     }
     let target = request.target.trim().to_string();
     if target.is_empty() || target.len() > 300 {
@@ -194,7 +201,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "suppression_count": trajectory.suppression_count,
         "trajectory": trajectory,
     });
-    let chain = chain(&book, rule);
+    let chain = crate::projection::brief::chain(&book, rule);
     let trajectory_text = if trajectory.scope_rot {
         format!(
             "Trajectory: {}\nWarning: scope rot — no files match this rule's paths. Fix: wh change --kind rule --record-id {rule_id} --path <glob> (or wh change --retire {rule_id} --rationale \"<why>\")\n",
@@ -384,132 +391,106 @@ fn explain_campaign(
     response
 }
 
-/// The brief for files in hand: every rule whose scope covers one of the
-/// paths, the same rules `wh check` runs on them (`data.selection.in_scope`
-/// in a check's JSON), each with its strength and count, its proof, how it
-/// is checked and its chain; a rubric rule carries its criteria and
-/// examples, so an agent can grade its own change. Paths no rule reads are
-/// named.
+/// What a brief is for: the paths given, and every path changed since the
+/// base (the working tree included, as `wh check --base` reads it), each
+/// a normalised repository-relative path.
+pub(crate) fn brief_scope(root: &Path, request: &ExplainRequest) -> Result<BriefScope, String> {
+    if request.paths.len() > 512 {
+        return Err("Give at most 512 paths to --for.".into());
+    }
+    let mut paths = Vec::new();
+    for path in &request.paths {
+        let path = path.trim().trim_start_matches("./").to_string();
+        if !crate::domain::safe_relative_path(&path) || path.contains('\\') {
+            return Err(format!("{path} is not a repository-relative path."));
+        }
+        paths.push(path);
+    }
+    let base = request
+        .base
+        .as_deref()
+        .map(str::trim)
+        .filter(|base| !base.is_empty());
+    if request.base.is_some() && base.is_none() {
+        return Err("Name the base to brief the change against: --base <ref>.".into());
+    }
+    if let Some(base) = base {
+        let changed = crate::gates::changed_paths_between(root, Some(base), true).map_err(|error| {
+            format!("The change since {base} could not be read: {error} Name a branch or commit this repository has: --base <ref>.")
+        })?;
+        paths.extend(changed);
+        paths.sort();
+        paths.dedup();
+    }
+    Ok(BriefScope {
+        base: base.map(str::to_string),
+        paths,
+    })
+}
+
+/// The brief as Markdown (`wh explain --for/--base --format markdown`):
+/// the same view the envelope carries, or the envelope that says why there
+/// is none (no paths or base, an unknown base, no rulebook).
+pub fn brief_markdown(request: ExplainRequest) -> Result<String, Box<ServiceResponse>> {
+    let request_id = request
+        .request_id
+        .clone()
+        .unwrap_or_else(|| "explain".into());
+    if request.paths.is_empty() && request.base.is_none() {
+        return Err(Box::new(needs(
+            request_id,
+            "--format markdown is the brief for a change: give --for <paths> or --base <ref>."
+                .into(),
+        )));
+    }
+    let layout = ProjectLayout::resolve(&request.project_dir)
+        .map_err(|error| Box::new(project_error("explain", request.request_id.clone(), error)))?;
+    let root = layout.project_root();
+    let book =
+        rulebook::load(root).map_err(|error| Box::new(unreadable(request_id.clone(), &error)))?;
+    let scope =
+        brief_scope(root, &request).map_err(|summary| Box::new(needs(request_id, summary)))?;
+    Ok(BriefView::build(&book, &layout, scope).markdown())
+}
+
+/// The brief for a change in hand: every rule whose scope covers one of
+/// the paths, the same rules `wh check` runs on them, and the part of the
+/// rulebook above them that they lead to (see [`BriefView`]).
 fn explain_for(
     request_id: String,
     layout: &ProjectLayout,
     book: &Rulebook,
-    paths: &[String],
+    scope: BriefScope,
 ) -> ServiceResponse {
-    use std::fmt::Write as _;
-    if paths.len() > 512 {
-        return needs(request_id, "Give at most 512 paths to --for.".into());
-    }
-    let mut normalized = Vec::new();
-    for path in paths {
-        let path = path.trim().trim_start_matches("./").to_string();
-        if !crate::domain::safe_relative_path(&path) || path.contains('\\') {
-            return needs(
-                request_id,
-                format!("{path} is not a repository-relative path."),
-            );
-        }
-        normalized.push(path);
-    }
-    let covering = super::check::rules_covering(book, &normalized);
-    let rules = covering
-        .iter()
-        .map(|(entry, covered)| {
-            let rule = &entry.rule;
-            let proof = crate::proof::read(layout, &entry.id, rule, entry.digest.as_str());
-            let (mechanism, command) = crate::gates::mechanism_label(rule);
-            let mut value = json!({
-                "id": entry.id.as_str(),
-                "statement": rule.statement,
-                "rationale": rule.rationale,
-                "strength": rule.strength.label(),
-                "tolerated": rule.tolerated,
-                "validation": if rule.enforcer.is_rubric() { "soft" } else { "hard" },
-                "proof": proof.state,
-                "mechanism": mechanism,
-                "command": command,
-                "enforcer": rule.enforcer,
-                "runs_at": crate::projection::runs_at(rule),
-                "mode": rule.mode.label(),
-                "covers": covered,
-                "chain": chain(book, rule),
-                "recheck": format!("wh check --rule {}", entry.id.as_str()),
-            });
-            if let crate::domain::Enforcer::Rubric { scope, criteria } = &rule.enforcer {
-                value["rubric"] = json!({"scope": scope, "criteria": criteria});
-            }
-            value
-        })
-        .collect::<Vec<_>>();
-    let unread = normalized
-        .iter()
-        .filter(|path| covering.iter().all(|(_, covered)| !covered.contains(path)))
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut text = format!(
-        "Brief for {} path(s): {} apply.\n",
-        normalized.len(),
-        plural_rules(rules.len())
-    );
-    for rule in &rules {
-        let field = |name: &str| rule[name].as_str().unwrap_or_default().to_string();
-        let _ = writeln!(
-            text,
-            "  {} · {}{} · {}: {}\n    checked by {}: {}\n    chain: {}",
-            field("id"),
-            field("strength"),
-            rule["tolerated"]
-                .as_u64()
-                .map(|count| format!(" (holds {count})"))
-                .unwrap_or_default(),
-            field("proof"),
-            field("statement"),
-            field("mechanism"),
-            field("command"),
-            chain_line(&rule["chain"])
-        );
-        if let Some(criteria) = rule["rubric"]["criteria"].as_array() {
-            for (index, criterion) in criteria.iter().enumerate() {
-                let _ = writeln!(
-                    text,
-                    "    {}. {}",
-                    index + 1,
-                    criterion["question"].as_str().unwrap_or_default()
-                );
-            }
-        }
-    }
-    if !unread.is_empty() {
-        let _ = writeln!(text, "No rule reads: {}", unread.join(", "));
-    }
-    let _ = writeln!(text, "Purpose: {}", book.purpose.statement);
-    let mut response = ServiceResponse::new(
-        request_id,
-        "explain",
-        ServiceState::Success,
+    let view = BriefView::build(book, layout, scope);
+    let summary = if view.scope.paths.is_empty() {
         format!(
-            "{} apply to {} path(s){}.",
-            plural_rules(rules.len()),
-            normalized.len(),
-            if unread.is_empty() {
+            "Nothing changed since {}, so no rule applies.",
+            view.scope.base.as_deref().unwrap_or("the base")
+        )
+    } else {
+        format!(
+            "{} apply to {} path(s){}{}.",
+            plural_rules(view.rules.len()),
+            view.scope.paths.len(),
+            view.scope
+                .base
+                .as_deref()
+                .map(|base| format!(" changed since {base}"))
+                .unwrap_or_default(),
+            if view.unread.is_empty() {
                 String::new()
             } else {
-                format!("; no rule reads {}", unread.join(", "))
+                format!("; no rule reads {}", view.unread.join(", "))
             }
-        ),
-    );
+        )
+    };
+    let mut response = ServiceResponse::new(request_id, "explain", ServiceState::Success, summary);
     response.permitted_actions = vec![
         "wh check --changed (before pushing)".into(),
         "wh explain <rule id>".into(),
     ];
-    response.data = json!({
-        "target": "paths",
-        "resolved": {"kind": "paths", "paths": normalized},
-        "purpose": purpose_value(book),
-        "rules": rules,
-        "unread": unread,
-        "text": text,
-    });
+    response.data = view.data();
     response
 }
 
@@ -819,42 +800,6 @@ fn scope(rule: &Rule) -> String {
     };
     let (mechanism, command) = crate::gates::mechanism_label(rule);
     format!("{paths} with {mechanism} ({command})")
-}
-
-/// From a rule up to the purpose: the principle it serves, that
-/// principle's category and owner, the campaign it serves, and the purpose
-/// (also under `mission`, its old name).
-fn chain(book: &Rulebook, rule: &Rule) -> Value {
-    let principle = book.principle_for(rule);
-    json!({
-        "principle": principle.map(|entry| json!({"id": entry.id.as_str(), "statement": entry.principle.statement})),
-        "category": book.category_for(rule).map(category_value),
-        "campaign": book.campaign_for(rule).map(|entry| json!({"id": entry.id.as_str(), "statement": entry.campaign.statement})),
-        "purpose": purpose_value(book),
-        "mission": purpose_value(book),
-    })
-}
-
-/// The chain on one line: principle (category, owner), campaign.
-fn chain_line(chain: &Value) -> String {
-    let mut parts = Vec::new();
-    match chain["principle"]["id"].as_str() {
-        Some(id) => parts.push(match chain["category"]["id"].as_str() {
-            Some(category) => format!(
-                "{id} ({category}{})",
-                chain["category"]["owner"]
-                    .as_str()
-                    .map(|owner| format!(", {owner}"))
-                    .unwrap_or_default()
-            ),
-            None => id.to_string(),
-        }),
-        None => parts.push("no principle".into()),
-    }
-    if let Some(campaign) = chain["campaign"]["id"].as_str() {
-        parts.push(format!("campaign {campaign}"));
-    }
-    parts.join(" · ")
 }
 
 fn chain_text(chain: &Value) -> String {

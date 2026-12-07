@@ -6,6 +6,7 @@
 //! or shows raw enum names, and an edit not yet committed can never read as
 //! accepted.
 
+pub mod brief;
 pub mod diff;
 pub mod markdown;
 pub mod pack;

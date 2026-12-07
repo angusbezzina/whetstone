@@ -294,6 +294,7 @@ fn explain(root: &Path, finding: &Finding, findings_path: &Path) -> String {
         target: finding.fingerprint.clone(),
         findings: Some(findings_path.to_path_buf()),
         paths: Vec::new(),
+        base: None,
     }));
     response.data["text"]
         .as_str()

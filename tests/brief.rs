@@ -1,0 +1,514 @@
+//! The decision brief (`wh explain --for <paths>` and `--base <ref>`, as
+//! JSON and as `--format markdown`): the covering rules, and only the
+//! principles, trade-offs and campaigns they lead to; a bounded fallback
+//! for paths no rule reads.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{json, Value};
+
+const RULEBOOK: &str = "whetstone/rulebook.json";
+const DBG_QUERY: &str =
+    r#"((macro_invocation macro: (identifier) @name) @match (#eq? @name "dbg"))"#;
+
+struct Repo {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+}
+
+impl Repo {
+    fn new(book: &Value) -> Self {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().join("project");
+        let home = temp.path().join("home");
+        for dir in ["src", "lib", "whetstone"] {
+            fs::create_dir_all(root.join(dir)).expect("dir");
+        }
+        fs::create_dir_all(&home).expect("home");
+        let repo = Self {
+            _temp: temp,
+            root,
+            home,
+        };
+        repo.git(&["init", "--quiet", "--initial-branch=main"]);
+        repo.git(&["config", "user.name", "Test Owner"]);
+        repo.git(&["config", "user.email", "owner@example.invalid"]);
+        repo.git(&["config", "commit.gpgsign", "false"]);
+        repo.write_book(book);
+        repo.write("src/main.rs", "fn main() {\n    dbg!(1);\n}\n");
+        repo.write("lib/core.rs", "fn core() {}\n");
+        repo.write("README.md", "# Project\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "--quiet", "-m", "Start"]);
+        repo
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&self.root)
+            .env("HOME", &self.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf-8")
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.root.join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(path, text).expect("write");
+    }
+
+    fn write_book(&self, book: &Value) {
+        fs::write(
+            self.root.join(RULEBOOK),
+            serde_json::to_vec_pretty(book).expect("encode"),
+        )
+        .expect("rulebook");
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_whetstone"))
+            .args(args)
+            .current_dir(&self.root)
+            .env("HOME", &self.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run whetstone")
+    }
+
+    fn wh(&self, args: &[&str]) -> Value {
+        let mut args = args.to_vec();
+        args.insert(0, "--json");
+        let output = self.run(&args);
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "expected JSON ({error})\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+    }
+
+    fn markdown(&self, args: &[&str]) -> String {
+        let mut args = args.to_vec();
+        args.extend(["--format", "markdown"]);
+        let output = self.run(&args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf-8")
+    }
+}
+
+fn criterion(question: &str) -> Value {
+    json!({"question": question, "unsure": "The diff does not show it.", "examples": [
+        {"input": "yes case", "expected": "pass", "reason": "The answer is yes."},
+        {"input": "no case", "expected": "flag", "reason": "The answer is no."}
+    ]})
+}
+
+fn principle(id: &str, extra: Value) -> Value {
+    let mut value = json!({
+        "id": id,
+        "statement": format!("The statement of {id}."),
+        "rationale": format!("The reason for {id}."),
+        "source": {"kind": "custom"},
+    });
+    for (key, field) in extra.as_object().expect("object") {
+        value[key] = field.clone();
+    }
+    value
+}
+
+/// `src/**` is read by a tolerate AST rule serving principle.finish and a
+/// rubric serving principle.clear; `lib/**` by a must rule serving
+/// principle.lib. principle.finish yields to principle.clear (both in
+/// play), principle.speed to principle.finish (in play: its target is
+/// briefed) and principle.lib to principle.far (out of play for `src`).
+fn book() -> Value {
+    json!({
+        "schema": "whetstone.rulebook.v1",
+        "purpose": {"statement": "Ship finished code.", "rationale": "Unfinished code costs the reader."},
+        "campaigns": [
+            {"id": "campaign.finish", "statement": "Finished work only.", "why": "Trust."},
+            {"id": "campaign.debug", "statement": "No debug output.", "why": "Noise.",
+             "measures": [{"rule": "rule.no-dbg", "target": 0}]},
+            {"id": "campaign.lib", "statement": "A clean library.", "why": "Reuse."}
+        ],
+        "categories": [{"id": "quality", "owner": "@team-quality"}],
+        "principles": [
+            principle("principle.clear", json!({})),
+            principle("principle.far", json!({})),
+            principle("principle.finish", json!({"category": "quality", "campaign": "campaign.finish",
+                "yields_to": [{"principle": "principle.clear", "reason": "Clarity first."}]})),
+            principle("principle.lib", json!({"campaign": "campaign.lib",
+                "yields_to": [{"principle": "principle.far", "reason": "Out of play for src."}]})),
+            principle("principle.speed", json!({
+                "yields_to": [{"principle": "principle.finish", "reason": "Finish before speed."}]}))
+        ],
+        "rules": [
+            {
+                "id": "rule.lib-no-dbg",
+                "statement": "No dbg! in the library.",
+                "rationale": "Library output is the caller's.",
+                "strength": "must",
+                "enforcer": {"kind": "ast", "query": DBG_QUERY, "language": "rust"},
+                "examples": [
+                    {"input": "fn f() { dbg!(1); }", "expected": "flag", "reason": "a dbg!", "path": "lib/a.rs"},
+                    {"input": "fn f() {}", "expected": "pass", "reason": "none", "path": "lib/a.rs"}
+                ],
+                "source": {"kind": "principle", "reference": "principle.lib"},
+                "paths": ["lib/**"]
+            },
+            {
+                "id": "rule.no-dbg",
+                "statement": "No dbg! is left in the source.",
+                "rationale": "Debug output is unfinished work.",
+                "strength": "tolerate",
+                "tolerated": 1,
+                "enforcer": {"kind": "ast", "query": DBG_QUERY, "language": "rust"},
+                "examples": [
+                    {"input": "fn f() { dbg!(1); }", "expected": "flag", "reason": "a dbg!", "path": "src/a.rs"},
+                    {"input": "fn f() {}", "expected": "pass", "reason": "none", "path": "src/a.rs"}
+                ],
+                "source": {"kind": "principle", "reference": "principle.finish"},
+                "paths": ["src/**"]
+            },
+            {
+                "id": "rule.small-functions",
+                "statement": "A function reads in one screen.",
+                "rationale": "Readers hold one screen at a time.",
+                "strength": "should",
+                "enforcer": {"kind": "rubric", "scope": "the diff's functions", "criteria": [
+                    criterion("Is each new function under 40 lines?"),
+                    criterion("Does each function do one thing?"),
+                    criterion("Does each name say what the function does?")
+                ]},
+                "source": {"kind": "principle", "reference": "principle.clear"},
+                "paths": ["src/**"]
+            }
+        ]
+    })
+}
+
+fn ids(list: &Value) -> Vec<String> {
+    list.as_array()
+        .expect("array")
+        .iter()
+        .map(|item| item["id"].as_str().expect("id").to_string())
+        .collect()
+}
+
+#[test]
+fn the_brief_holds_the_linked_principles_tradeoffs_in_play_and_served_campaigns() {
+    let repo = Repo::new(&book());
+    let brief = repo.wh(&["explain", "--for", "src/main.rs"]);
+    assert_eq!(brief["state"], "success", "{brief}");
+    let data = &brief["data"];
+    assert_eq!(ids(&data["rules"]), ["rule.no-dbg", "rule.small-functions"]);
+    // Linked only: principle.lib, .far and .speed are not briefed.
+    assert_eq!(
+        ids(&data["principles"]),
+        ["principle.clear", "principle.finish"]
+    );
+    let finish = &data["principles"][1];
+    assert_eq!(finish["rationale"], "The reason for principle.finish.");
+    assert_eq!(finish["category"], "quality");
+    assert_eq!(finish["owner"], "@team-quality");
+    assert_eq!(
+        finish["yields_to"],
+        json!([{"target": "principle.clear", "target_statement": "The statement of principle.clear.", "reason": "Clarity first."}])
+    );
+    // A pair whose yielding principle is not linked is in play through its
+    // target, and is read there once.
+    assert_eq!(
+        finish["yielded_by"],
+        json!([{"principle": "principle.speed", "statement": "The statement of principle.speed.", "reason": "Finish before speed."}])
+    );
+    assert!(data["principles"][0].get("yielded_by").is_none());
+    // Served by a linked principle, or measured by a covering rule.
+    assert_eq!(
+        ids(&data["campaigns"]),
+        ["campaign.finish", "campaign.debug"]
+    );
+    assert_eq!(
+        data["campaigns"][1]["measures"],
+        json!([{"rule": "rule.no-dbg", "target": 0, "count": 1}])
+    );
+    assert!(data.get("fallback").is_none(), "{data}");
+    // Each rule keeps its chain, which names its principle by id.
+    assert_eq!(
+        data["rules"][0]["chain"]["principle"]["id"],
+        "principle.finish"
+    );
+    assert!(data.get("tradeoffs").is_none() && data.get("has_rubrics").is_none());
+    let text = data["text"].as_str().expect("text");
+    assert!(
+        text.contains("yields to principle.clear: Clarity first."),
+        "{text}"
+    );
+    assert!(text.contains("principle.speed yields to it"), "{text}");
+}
+
+#[test]
+fn what_nothing_in_scope_leads_to_leaves_the_brief_byte_identical() {
+    let repo = Repo::new(&book());
+    let json_before = repo
+        .run(&["--json", "explain", "--for", "src/main.rs"])
+        .stdout;
+    let markdown_before = repo.markdown(&["explain", "--for", "src/main.rs"]);
+
+    let mut grown = book();
+    grown["principles"]
+        .as_array_mut()
+        .expect("principles")
+        .push(principle(
+            "principle.unrelated",
+            json!({"yields_to": [{"principle": "principle.lib", "reason": "Between two unlinked principles."}]}),
+        ));
+    grown["campaigns"].as_array_mut().expect("campaigns").push(
+        json!({"id": "campaign.unserved", "statement": "Nothing serves this.", "why": "Later."}),
+    );
+    repo.write_book(&grown);
+
+    assert_eq!(
+        String::from_utf8_lossy(
+            &repo
+                .run(&["--json", "explain", "--for", "src/main.rs"])
+                .stdout
+        ),
+        String::from_utf8_lossy(&json_before)
+    );
+    assert_eq!(
+        repo.markdown(&["explain", "--for", "src/main.rs"]),
+        markdown_before
+    );
+}
+
+#[test]
+fn an_unread_path_gets_the_purpose_and_a_bounded_fallback() {
+    let mut many = book();
+    for index in 0..9 {
+        many["principles"]
+            .as_array_mut()
+            .expect("principles")
+            .push(principle(&format!("principle.extra-{index}"), json!({})));
+    }
+    let repo = Repo::new(&many);
+    let brief = repo.wh(&["explain", "--for", "src/main.rs", "docs/new.md"]);
+    let data = &brief["data"];
+    assert_eq!(data["unread"], json!(["docs/new.md"]));
+    assert_eq!(
+        data["purpose"]["rationale"],
+        "Unfinished code costs the reader."
+    );
+    let fallback = &data["fallback"];
+    // 14 held, 2 briefed in full: 12 left, 7 shown, 5 counted.
+    assert_eq!(fallback["principles"].as_array().expect("list").len(), 7);
+    assert_eq!(fallback["more"], 5);
+    assert!(fallback["principles"][0].get("rationale").is_none());
+    let briefed = ids(&data["principles"]);
+    assert!(ids(&fallback["principles"])
+        .iter()
+        .all(|id| !briefed.contains(id)));
+
+    let markdown = repo.markdown(&["explain", "--for", "docs/new.md"]);
+    assert!(markdown.contains("## Uncovered paths"), "{markdown}");
+    assert!(
+        markdown.contains("No rule reads: `docs/new.md`."),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("7 more principle(s): run `wh` for the map."),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("The reason for principle.extra-0"));
+}
+
+#[test]
+fn base_briefs_the_branch_and_fails_closed_on_a_ref_it_cannot_read() {
+    let repo = Repo::new(&book());
+    let empty = repo.wh(&["explain", "--base", "main"]);
+    assert_eq!(empty["state"], "success", "{empty}");
+    assert_eq!(
+        empty["data"]["resolved"],
+        json!({"kind": "base", "base": "main", "paths": []})
+    );
+    assert_eq!(empty["data"]["rules"], json!([]));
+    assert!(empty["summary"]
+        .as_str()
+        .expect("summary")
+        .contains("Nothing changed since main"));
+    let markdown = repo.markdown(&["explain", "--base", "main"]);
+    assert!(markdown.contains("Nothing changed"), "{markdown}");
+
+    repo.git(&["checkout", "--quiet", "-b", "work"]);
+    repo.write("lib/core.rs", "fn core() {\n    let _ = 1;\n}\n");
+    repo.write("docs/plan.md", "# Plan\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "Work"]);
+    let brief = repo.wh(&["explain", "--base", "main"]);
+    assert_eq!(
+        brief["data"]["resolved"]["paths"],
+        json!(["docs/plan.md", "lib/core.rs"])
+    );
+    assert_eq!(ids(&brief["data"]["rules"]), ["rule.lib-no-dbg"]);
+    assert_eq!(ids(&brief["data"]["principles"]), ["principle.lib"]);
+    assert_eq!(ids(&brief["data"]["campaigns"]), ["campaign.lib"]);
+    assert_eq!(brief["data"]["unread"], json!(["docs/plan.md"]));
+    // Combined with --for, both are briefed.
+    let both = repo.wh(&["explain", "--base", "main", "--for", "src/main.rs"]);
+    assert_eq!(
+        ids(&both["data"]["rules"]),
+        ["rule.lib-no-dbg", "rule.no-dbg", "rule.small-functions"]
+    );
+
+    let unknown = repo.wh(&["explain", "--base", "no-such-branch"]);
+    assert_eq!(unknown["state"], "needs_input", "{unknown}");
+    let output = repo.run(&[
+        "explain",
+        "--base",
+        "no-such-branch",
+        "--format",
+        "markdown",
+    ]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn markdown_puts_tradeoffs_first_and_lists_criteria_and_hard_checks() {
+    let repo = Repo::new(&book());
+    let markdown = repo.markdown(&["explain", "--for", "src/main.rs", "README.md"]);
+    let order = [
+        "# Decision brief: 2 path(s)",
+        "## Purpose",
+        "## Trade-offs in play",
+        "## Principles",
+        "## Campaigns",
+        "## Judgement",
+        "## Hard checks",
+        "## Uncovered paths",
+    ];
+    let positions = order
+        .iter()
+        .map(|heading| {
+            markdown
+                .find(heading)
+                .unwrap_or_else(|| panic!("{heading} missing:\n{markdown}"))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{markdown}"
+    );
+    assert!(markdown.contains("- `principle.finish` yields to `principle.clear`: Clarity first."));
+    assert!(
+        markdown.contains("- `principle.speed` yields to `principle.finish`: Finish before speed.")
+    );
+    assert!(markdown.contains(
+        "1. Is each new function under 40 lines?\n   Unsure when: The diff does not show it."
+    ));
+    assert!(markdown.contains("3. Does each name say what the function does?"));
+    assert!(!markdown.contains("[ ]"), "criteria are not checkboxes");
+    assert!(!markdown.contains("yes case"), "examples stay in the JSON");
+    assert!(
+        markdown.contains(
+            "| `rule.no-dbg` | tolerate (1) | AST query | proven | `wh check --rule rule.no-dbg` |"
+        ),
+        "{markdown}"
+    );
+    assert!(markdown.contains("- `campaign.debug`: No debug output. (rule.no-dbg: 1 -> 0)"));
+    assert!(!markdown.contains("Out of play for src"), "{markdown}");
+    assert!(
+        !markdown.contains("The reason for principle.lib"),
+        "{markdown}"
+    );
+    // Deterministic, and the same selection as the JSON.
+    assert_eq!(
+        markdown,
+        repo.markdown(&["explain", "--for", "src/main.rs", "README.md"])
+    );
+}
+
+#[test]
+fn markdown_without_a_change_is_needs_input() {
+    let repo = Repo::new(&book());
+    let output = repo.run(&["explain", "--format", "markdown"]);
+    assert_eq!(output.status.code(), Some(6), "needs_input");
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--for <paths> or --base <ref>"));
+    let envelope = repo.wh(&["explain", "--format", "markdown"]);
+    assert_eq!(envelope["state"], "needs_input");
+}
+
+#[test]
+fn a_brief_over_whetstones_own_rulebook_is_selective_and_stable() {
+    let own: Value = serde_json::from_slice(
+        &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(RULEBOOK)).expect("own rulebook"),
+    )
+    .expect("JSON");
+    let repo = Repo::new(&own);
+    let markdown = repo.markdown(&["explain", "--for", "src/lib.rs"]);
+    assert!(markdown.starts_with("# Decision brief: 1 path(s)\n"));
+    assert!(markdown.contains("## Purpose"));
+    assert!(markdown.contains("## Hard checks"));
+    assert_eq!(markdown, repo.markdown(&["explain", "--for", "src/lib.rs"]));
+    let brief = repo.wh(&["explain", "--for", "src/lib.rs"]);
+    let linked = brief["data"]["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .filter_map(|rule| rule["chain"]["principle"]["id"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let briefed = ids(&brief["data"]["principles"]);
+    assert!(!briefed.is_empty());
+    assert!(briefed.iter().all(|id| linked.contains(id.as_str())));
+}
+
+#[test]
+fn restating_a_principle_to_add_a_tradeoff_keeps_its_source_and_reason() {
+    let mut pack = book();
+    pack["principles"][1]["source"] =
+        json!({"kind": "pstack", "id": "prove-it-works", "version": "0.15.5"});
+    let repo = Repo::new(&pack);
+    let change = repo.wh(&[
+        "change",
+        "--kind",
+        "principle",
+        "--record-id",
+        "principle.far",
+        "--content",
+        "The statement of principle.far.",
+        "--yields-to",
+        "principle.clear",
+        "--yields-reason",
+        "Clarity first.",
+    ]);
+    assert_eq!(change["state"], "success", "{change}");
+    let written: Value =
+        serde_json::from_slice(&fs::read(repo.root.join(RULEBOOK)).expect("read")).expect("JSON");
+    let far = written["principles"]
+        .as_array()
+        .expect("principles")
+        .iter()
+        .find(|entry| entry["id"] == "principle.far")
+        .expect("principle.far");
+    assert_eq!(far["source"]["kind"], "pstack", "{far}");
+    assert_eq!(far["rationale"], "The reason for principle.far.");
+    assert_eq!(far["yields_to"][0]["principle"], "principle.clear");
+}

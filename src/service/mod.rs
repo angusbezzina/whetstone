@@ -32,7 +32,7 @@ mod trail;
 
 pub use command_line::{change_command, quote};
 pub use dash::load_page;
-pub use explain::ExplainRequest;
+pub use explain::{brief_markdown, ExplainRequest};
 pub use pack_export::{pack_plan, pack_text, PackChoice};
 pub use packs::RulePack;
 pub use trail::{decision_trail, rulebook_log, rulebook_texts, RulebookCommit, TRAIL_HEADER};

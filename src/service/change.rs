@@ -1219,9 +1219,10 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
                     .iter()
                     .find(|entry| entry.id == id)
                     .map(|entry| entry.principle.clone());
-                let principle = match principle_of(root, request, content).and_then(|principle| {
-                    linked_principle(principle, current.as_ref(), &hierarchy, &after)
-                }) {
+                let principle = match principle_of(root, request, content, current.as_ref())
+                    .and_then(|principle| {
+                        linked_principle(principle, current.as_ref(), &hierarchy, &after)
+                    }) {
                     Ok(principle) => principle,
                     Err(question) => return ask(request_id, question),
                 };
@@ -1332,10 +1333,15 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
     response
 }
 
+/// The principle a change writes: its source is the pack entry the
+/// definition picks, or else the one it had (restating a pack principle to
+/// add a trade-off keeps its pack), or else the team's own; its rationale is
+/// the one given, or else the one it had.
 fn principle_of(
     root: &Path,
     request: &ChangeRequest,
     content: String,
+    current: Option<&Principle>,
 ) -> Result<Principle, String> {
     let (picked, rationale) = match request.definition.as_deref() {
         Some(ChangeDefinition::Principle {
@@ -1367,12 +1373,13 @@ fn principle_of(
             };
             entry.source()
         }
-        None => PrincipleSource::Custom,
+        None => current.map_or(PrincipleSource::Custom, |current| current.source.clone()),
     };
     let rationale = rationale
         .or_else(|| request.rationale.clone())
         .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
+        .filter(|value| !value.is_empty())
+        .or_else(|| current.and_then(|current| current.rationale.clone()));
     Ok(Principle::new(content, source, rationale))
 }
 

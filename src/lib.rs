@@ -26,3 +26,9 @@ pub mod wire;
 pub fn run() -> i32 {
     cli::run()
 }
+
+/// The clap definition of `wh`: what a documented invocation is parsed
+/// against, so the Skill and the agent contract cannot drift from the CLI.
+pub fn cli_command() -> clap::Command {
+    cli::command()
+}

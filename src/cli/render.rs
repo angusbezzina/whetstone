@@ -851,6 +851,7 @@ mod tests {
                 target: "rule.no-dbg".into(),
                 findings: None,
                 paths: Vec::new(),
+                base: None,
             }));
         let rendered = render(&response);
         assert!(
