@@ -411,7 +411,7 @@ fn from_diff(
         response.permitted_actions = vec![
             format!("wh change --from-diff {spec} --kind rule --record-id {id} --content <what must hold> --rationale <why> --strength should --ast <query> --language <language> --preview"),
             format!("wh change --from-diff {spec} --template <name> --param ... --record-id {id} --preview (wh change --template list)"),
-            format!("only if no mechanical enforcer fits: use the before/after hunks to seed 3-7 --criterion pass/flag examples with --rubric-scope 'the diff' --strength should --preview"),
+            "only if no mechanical enforcer fits: use the before/after hunks to seed 3-7 --criterion pass/flag examples with --rubric-scope 'the diff' --strength should --preview".to_string(),
         ];
         let (matching, follow_ups) = matching_rules(root, spec, &paths);
         if !matching.is_empty() {
