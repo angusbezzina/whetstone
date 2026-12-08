@@ -439,6 +439,18 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             "\nPrinciples: {sentence} (wh explain <principle id>; wh change --kind rule ... --serves <principle id>)."
         ));
     }
+    // Like the chain's gaps, the rules worth retiring are a fact about the
+    // rulebook reported beside the result: they never change the state and
+    // never enter findings.json.
+    let retire_candidates = coverage
+        .is_some()
+        .then(|| crate::retire::for_repository(&project, &rulebook));
+    if let Some(sentence) = retire_candidates
+        .as_deref()
+        .and_then(crate::retire::sentence)
+    {
+        summary.push_str(&format!("\n{sentence}"));
+    }
     let mut response = ServiceResponse::new(request_id, "check", state, summary);
     response.required_snapshot = Some(RequiredSnapshot {
         code_digest: Some(report.snapshot.code_tree.as_str().into()),
@@ -479,6 +491,9 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
     });
     if let Some(coverage) = &coverage {
         response.data["coverage"] = coverage_json(coverage);
+    }
+    if let Some(candidates) = &retire_candidates {
+        response.data["retire_candidates"] = crate::retire::to_json(candidates);
     }
     attach_findings(&mut response, sweep_findings.as_ref());
     attach_judgement(&mut response, &rulebook, &request, &selection);

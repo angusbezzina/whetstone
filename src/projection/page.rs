@@ -181,7 +181,7 @@ pub fn link_changes(before: Option<&Rulebook>, after: &Rulebook) -> LinkChanges 
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HealthItem {
-    /// `gates`, `ci`, `rulebook`, `coverage` or `principles`.
+    /// `gates`, `ci`, `rulebook`, `retire`, `coverage` or `principles`.
     pub kind: &'static str,
     /// `fail` (the rulebook cannot be read) or `warn`.
     pub tone: &'static str,
@@ -489,6 +489,9 @@ pub struct PageView {
     pub principle_coverage: CoverageView,
     pub groups: Vec<RuleGroup>,
     pub retired: Vec<RetiredView>,
+    /// The rules worth retiring, each with its reason (`crate::retire`);
+    /// empty when none is.
+    pub retire_candidates: Vec<crate::retire::Candidate>,
     pub suggestions: Vec<Suggestion>,
     pub history: Vec<HistoryEntry>,
     pub setup: Option<Setup>,
@@ -516,6 +519,8 @@ pub struct PageInput<'a> {
     pub ci_wired: bool,
     /// Uncovered files and rules that read nothing (`crate::coverage`).
     pub coverage: Option<Value>,
+    /// The rules worth retiring (`crate::retire`).
+    pub retire_candidates: Vec<crate::retire::Candidate>,
     pub starters: Vec<crate::starter::Starter>,
     pub catalogue: crate::catalogue::Catalogue,
     /// The rulebook's Git history, newest first.
@@ -689,43 +694,39 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
             records: Vec::new(),
         });
     }
-    if let Some(coverage) = &input.coverage {
-        let dead = coverage["dead_rules"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if !dead.is_empty() {
-            items.push(HealthItem {
-                kind: "coverage",
-                tone: "warn",
-                text: format!(
-                    "{} no files in this repository (scope rot).",
-                    plural(dead.len(), "rule matches", "rules match")
-                ),
-                fix: dead
-                    .first()
-                    .and_then(|rule| rule["rule"].as_str())
-                    .map(|id| {
-                        format!(
-                            "wh change --kind rule --record-id {id} --path <glob>  (or wh change --retire {id} --rationale \"<why>\")"
-                        )
-                    }),
-                detail: dead
+    if let Some(first) = input.retire_candidates.first() {
+        let candidates = &input.retire_candidates;
+        items.push(HealthItem {
+            kind: "retire",
+            tone: "warn",
+            text: format!(
+                "{} worth retiring: {}. Only a person retires a rule.",
+                plural(candidates.len(), "rule is", "rules are"),
+                candidates
                     .iter()
-                    .map(|rule| {
-                        format!(
-                            "{}: {}",
-                            rule["rule"].as_str().unwrap_or_default(),
-                            rule["why"].as_str().unwrap_or_default()
-                        )
+                    .map(|candidate| match &candidate.reason {
+                        crate::retire::Reason::Duplicate { of } => {
+                            format!("{} repeats {of}", candidate.rule)
+                        }
+                        crate::retire::Reason::ScopeRot => {
+                            format!("{} reads no file", candidate.rule)
+                        }
                     })
-                    .collect(),
-                records: dead
-                    .iter()
-                    .filter_map(|rule| rule["rule"].as_str().map(str::to_owned))
-                    .collect(),
-            });
-        }
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            fix: Some(format!("{}  (or {})", first.retire, first.instead)),
+            detail: candidates
+                .iter()
+                .map(|candidate| format!("{}: {}", candidate.rule, candidate.why))
+                .collect(),
+            records: candidates
+                .iter()
+                .map(|candidate| candidate.rule.clone())
+                .collect(),
+        });
+    }
+    if let Some(coverage) = &input.coverage {
         let uncovered = coverage["uncovered"]
             .as_array()
             .map(|groups| {
@@ -1402,6 +1403,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
         principle_coverage: coverage_view(book),
         groups,
         retired,
+        retire_candidates: input.retire_candidates.clone(),
         suggestions: suggestions(&input, book),
         history: input.history.clone(),
         setup,

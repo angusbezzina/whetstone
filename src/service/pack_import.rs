@@ -600,13 +600,18 @@ pub(super) fn import(
         }
         // The same enforcer over the same files is one check under two ids:
         // drafting it would run it twice at every gate and double a sweep's
-        // findings.
-        if let Some(same) = book.rules.iter().find(|entry| {
-            entry.rule.enforcer == candidate.rule.enforcer
-                && entry.rule.paths == candidate.rule.paths
-                && entry.rule.exclude == candidate.rule.exclude
-                && entry.rule.mode == candidate.rule.mode
-        }) {
+        // findings. A script the pack carries is judged by the text it
+        // carries.
+        let reads_rule_id = |script: &str| match pack.files.iter().find(|file| file.path == script)
+        {
+            Some(file) => file.text.contains("WH_RULE"),
+            None => crate::retire::script_reads_rule_id(root, script),
+        };
+        if let Some(same) = book
+            .rules
+            .iter()
+            .find(|entry| crate::retire::same_check(&entry.rule, &candidate.rule, &reads_rule_id))
+        {
             skipped.push(json!({
                 "id": name,
                 "reason": format!("{} already runs this check", same.id.as_str()),

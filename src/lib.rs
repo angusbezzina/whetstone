@@ -14,6 +14,7 @@ mod output;
 pub mod probe;
 pub mod projection;
 pub mod proof;
+pub mod retire;
 pub mod rulebook;
 pub mod scripts;
 pub mod service;

@@ -146,7 +146,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         Ok(decisions) => decisions,
         Err(error) => return unknown_response("explain", request_id, error),
     };
-    let trajectory = {
+    let (trajectory, retire_candidates) = {
         let log = rulebook_log(root).unwrap_or_default();
         let commits: Vec<&str> = log.iter().map(|c| c.commit.as_str()).collect();
         let versions: Vec<Option<Value>> = super::rulebook_texts(root, &commits)
@@ -159,13 +159,29 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
             .retain(|path| !crate::wire::is_generated(path));
         let in_scope = crate::coverage::files_in_scope_in_fileset(rule, &files);
         let suppressions = crate::suppressions::count_in_fileset(rule, &files);
-        crate::projection::trajectory::RuleTrajectory::compute(
-            &rule_id,
-            rule,
-            &log,
-            &versions,
-            in_scope,
-            suppressions,
+        // The candidates that name this rule, as the one that repeats a
+        // check or as the one whose check is repeated.
+        let candidates = crate::retire::candidates(
+            &book,
+            &|entry| crate::coverage::files_in_scope_in_fileset(&entry.rule, &files) > 0,
+            &|script| crate::retire::script_reads_rule_id(root, script),
+        )
+        .into_iter()
+        .filter(|candidate| {
+            candidate.rule == rule_id
+                || matches!(&candidate.reason, crate::retire::Reason::Duplicate { of } if *of == rule_id)
+        })
+        .collect::<Vec<_>>();
+        (
+            crate::projection::trajectory::RuleTrajectory::compute(
+                &rule_id,
+                rule,
+                &log,
+                &versions,
+                in_scope,
+                suppressions,
+            ),
+            candidates,
         )
     };
     let lifecycle = lifecycle(root, entry);
@@ -202,14 +218,11 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "trajectory": trajectory,
     });
     let chain = crate::projection::brief::chain(&book, rule);
-    let trajectory_text = if trajectory.scope_rot {
-        format!(
-            "Trajectory: {}\nWarning: scope rot — no files match this rule's paths. Fix: wh change --kind rule --record-id {rule_id} --path <glob> (or wh change --retire {rule_id} --rationale \"<why>\")\n",
-            trajectory.summary_line()
-        )
-    } else {
-        format!("Trajectory: {}\n", trajectory.summary_line())
-    };
+    let trajectory_text = format!(
+        "Trajectory: {}\n{}",
+        trajectory.summary_line(),
+        retire_text(&rule_id, &retire_candidates)
+    );
     let text = render_text(
         &rule_id,
         rule,
@@ -249,7 +262,35 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "last_changed": decisions.last(),
         "text": text,
     });
+    if !retire_candidates.is_empty() {
+        response.data["retire_candidates"] = crate::retire::to_json(&retire_candidates);
+        for candidate in &retire_candidates {
+            if candidate.rule == rule_id {
+                response
+                    .permitted_actions
+                    .push(format!("{} (a person decides)", candidate.retire));
+            }
+        }
+    }
     response
+}
+
+/// Why the rule is worth retiring, or why another rule that repeats its
+/// check is, with what to run; empty when neither is.
+fn retire_text(rule_id: &str, candidates: &[crate::retire::Candidate]) -> String {
+    candidates
+        .iter()
+        .map(|candidate| match &candidate.reason {
+            crate::retire::Reason::Duplicate { of } if of == rule_id => format!(
+                "Worth retiring: {}, which repeats this rule's check; {}. Retire it: {} (a person decides).\n",
+                candidate.rule, candidate.why, candidate.retire
+            ),
+            _ => format!(
+                "Worth retiring: {}. Retire it: {} (a person decides), or keep it: {}.\n",
+                candidate.why, candidate.retire, candidate.instead
+            ),
+        })
+        .collect()
 }
 
 /// A campaign: its statement and why, its status, what serves it (the

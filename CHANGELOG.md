@@ -9,6 +9,24 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Added
+
+- The rules worth retiring are named, each with one mechanical reason and
+  the `wh change --retire` command a person runs: a **duplicate** (it runs
+  the same enforcer over the same files in the same mode as another rule,
+  so every break is reported twice) or **scope rot** (it reads no file, so
+  it cannot flag). `wh check` ends with one `Worth retiring:` line, `wh
+  dash` and the bare `wh` map carry one Health item, and `wh explain <rule>`
+  gives the reason; the JSON is `data.retire_candidates` (in
+  `data.current` for `wh dash` and bare `wh`). A candidate never changes a
+  verdict and never enters `findings.json`, and nothing is said when there
+  are none. The scope-rot Health item is folded into this one.
+- `wh change` refuses a rule draft that would run the same check as a rule
+  the rulebook holds, naming that rule; `--from-text`, `--from-file` and
+  `wh init --starter` skip such a rule by name instead of drafting it. A
+  `whetstone/checks/` script that reads `$WH_RULE` checks each rule apart,
+  so rules sharing one are not repeats.
+
 ### Changed
 
 - A finding for one flag names the flagged line in its `title`
@@ -24,9 +42,10 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
   rule and the reason it was retired, with or without `--findings`, where it
   used to say no rule produces the finding.
 - `wh change --import-pack` skips a pack rule whose check the rulebook
-  already runs under another id (the same enforcer, paths, exclusions and
-  mode) and names the rule that holds it in `data.skipped`, so one command
-  no longer runs twice at every gate.
+  already runs under another id (the same enforcer, paths in any order,
+  exclusions as the rule applies them, and mode, unless the check is a
+  script that reads `$WH_RULE`) and names the rule that holds it in
+  `data.skipped`, so one command no longer runs twice at every gate.
 - A check result that lists only the first 256 of a rule's findings in
   `data.report.results[].findings` says so in its summary, with the total
   and the number left out. `data.findings` still carries every finding.

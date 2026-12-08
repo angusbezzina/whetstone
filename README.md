@@ -145,6 +145,12 @@ wh change --from-diff HEAD --append-criterion 2 --kind rule --record-id rule.api
   --rationale "A noun-only name hides the side effect." --preview
 ```
 
+### Keeping the rulebook small
+
+A rule that runs the same check as another (the same enforcer over the same files in the same mode) is refused when it is drafted, naming the rule that already runs it; prose and starter drafts skip it by name. A `whetstone/checks/` script that reads `$WH_RULE` runs a different check for each rule that names it, so rules sharing one are not repeats.
+
+Rules already in the rulebook that are worth retiring are named once wherever you look: a closing `Worth retiring:` line in `wh check`, a Health item in `wh dash` and the bare `wh` map, and the reason with the exact command in `wh explain <rule>` (`data.retire_candidates` in the JSON). Each carries one mechanical reason, never a score: **duplicate** (it repeats another rule's check, so every break is reported twice) or **scope rot** (it reads no file, so it cannot flag). A candidate never changes a verdict or enters `findings.json`, nothing is said when there are none, and only a person retires a rule (`wh change --retire <id> --rationale <why>`).
+
 You can also seed rules from built-in templates (`wh change --template list`), prose (`--from-file CONTRIBUTING.md`), diffs (`--from-diff HEAD`), findings (`--from-finding <fingerprint>`), or shareable rule packs (`--import-pack rust|typescript|python|<path-or-url>` and `--export-pack`; [schema](references/rule-pack-v2.schema.json)). See [CLI patterns](skills/whetstone/references/cli-patterns.md) for the full recipe reference.
 
 ---

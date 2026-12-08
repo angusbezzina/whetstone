@@ -286,7 +286,7 @@ fn a_draft_that_reaims_a_rule_shows_the_links_it_moves_and_the_gap_it_opens() {
     repo.principle("principle.ship-small", "Ship the smallest change.");
     repo.principle("principle.prove-it-works", "Prove it works.");
     repo.rule("rule.passes", "must", "true", Some("ship-small"));
-    repo.rule("rule.other", "must", "true", Some("prove-it-works"));
+    repo.rule("rule.other", "must", "true other", Some("prove-it-works"));
     repo.ok(&[
         "change",
         "--accept",

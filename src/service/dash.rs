@@ -306,6 +306,10 @@ fn build_view(
         _ => None,
     };
     let coverage = book.map(|book| crate::coverage::coverage(root, book));
+    let retire_candidates = match (book, &coverage) {
+        (Some(book), Some(coverage)) => crate::retire::from_coverage(root, book, coverage),
+        _ => Vec::new(),
+    };
     let trajectories = match (book, log) {
         (Some(book), Ok(log)) => {
             let files = crate::gates::FileSet::repository(root)
@@ -333,6 +337,7 @@ fn build_view(
             hooks: crate::wire::git_hooks(root),
             ci_wired: crate::wire::ci_wired(root),
             coverage: coverage.clone(),
+            retire_candidates,
             starters: crate::starter::starters(root),
             catalogue: crate::catalogue::catalogue(root),
             history,

@@ -145,6 +145,21 @@ pub(super) fn compile(
             already.push(json!({"line": candidate.line, "prose": candidate.prose, "record_id": existing.id.as_str()}));
             continue;
         }
+        // A sentence whose check a held rule already runs is not drafted
+        // again under a second id; the rule that runs it is named.
+        if let Some(existing) = after.rules.iter().find(|entry| {
+            crate::retire::same_check(&entry.rule, &rule, &|script| {
+                crate::retire::script_reads_rule_id(root, script)
+            })
+        }) {
+            already.push(json!({
+                "line": candidate.line,
+                "prose": candidate.prose,
+                "record_id": existing.id.as_str(),
+                "reason": format!("{} already runs this check", existing.id.as_str()),
+            }));
+            continue;
+        }
         let id = fresh_id(&after, &mut taken, &candidate.prose);
         let report = crate::probe::probe(layout, &id, &rule);
         let summary = json!({
