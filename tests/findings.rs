@@ -145,7 +145,8 @@ fn a_sweep_reads_the_rulebook_file_and_its_findings_are_byte_stable_and_below_mu
     // Findings for the rules below must only (a sweep prints them by
     // default), byte-identical across runs and to the findings contract:
     // fingerprint sha256(rule \0 origin \0 subject), the flagged line's
-    // digest, class, priority, title, responsibility and unsure.
+    // digest, class, priority, title (the statement and the flagged line),
+    // responsibility and unsure.
     let first = run_with_system_tools(root, &["check", "--sweep"]);
     assert_eq!(
         first.status.code(),
@@ -164,7 +165,7 @@ fn a_sweep_reads_the_rulebook_file_and_its_findings_are_byte_stable_and_below_mu
         "print('one')",
         "draft_pr",
         0,
-        "Prefer logging to print. (src/app.py)",
+        "Prefer logging to print. (src/app.py:1)",
         None,
     );
     assert_eq!(
@@ -177,7 +178,7 @@ fn a_sweep_reads_the_rulebook_file_and_its_findings_are_byte_stable_and_below_mu
                 "print('one')",
                 "discuss",
                 2,
-                "Print is a smell. (src/app.py)",
+                "Print is a smell. (src/app.py:1)",
                 Some("a one-off print in a demo is borderline"),
             ),
         ]),
@@ -202,19 +203,19 @@ fn a_sweep_reads_the_rulebook_file_and_its_findings_are_byte_stable_and_below_mu
         "print('two')",
         "draft_pr",
         0,
-        "Prefer logging to print. (src/app.py)",
+        "Prefer logging to print. (src/app.py:1)",
         None,
     );
     assert_eq!(should_two.0, should_one.0);
     assert_ne!(should_two.1, should_one.1);
-    let doubtful_two = |subject: &str| {
+    let doubtful_two = |subject: &str, line: u8| {
         finding_line(
             "rule.print-doubtful",
             subject,
             "print('two')",
             "discuss",
             2,
-            "Print is a smell. (src/app.py)",
+            &format!("Print is a smell. (src/app.py:{line})"),
             None,
         )
     };
@@ -228,11 +229,11 @@ fn a_sweep_reads_the_rulebook_file_and_its_findings_are_byte_stable_and_below_mu
                 "print('two')",
                 "draft_pr",
                 0,
-                "Prefer logging to print. (src/app.py)",
+                "Prefer logging to print. (src/app.py:3)",
                 None,
             ),
-            doubtful_two("src/app.py"),
-            doubtful_two("src/app.py#2"),
+            doubtful_two("src/app.py", 1),
+            doubtful_two("src/app.py#2", 3),
         ])
     );
 

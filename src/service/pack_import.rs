@@ -598,6 +598,21 @@ pub(super) fn import(
             skipped.push(json!({"id": name, "reason": "the rulebook already holds this id"}));
             continue;
         }
+        // The same enforcer over the same files is one check under two ids:
+        // drafting it would run it twice at every gate and double a sweep's
+        // findings.
+        if let Some(same) = book.rules.iter().find(|entry| {
+            entry.rule.enforcer == candidate.rule.enforcer
+                && entry.rule.paths == candidate.rule.paths
+                && entry.rule.exclude == candidate.rule.exclude
+                && entry.rule.mode == candidate.rule.mode
+        }) {
+            skipped.push(json!({
+                "id": name,
+                "reason": format!("{} already runs this check", same.id.as_str()),
+            }));
+            continue;
+        }
         if !candidate.conflicts.is_empty() {
             file_conflicts.push(json!({"id": name, "files": candidate.conflicts}));
             continue;
@@ -642,7 +657,7 @@ pub(super) fn import(
                   waiting: usize,
                   conflicts: usize| {
         format!(
-            "The {provenance} pack: {count} draft(s) {verb}, {skipped} skipped because the rulebook already holds the id, {not_validatable} not validatable here{}{}. Nothing takes force until a person accepts it.",
+            "The {provenance} pack: {count} draft(s) {verb}, {skipped} skipped because the rulebook already holds the id or the check, {not_validatable} not validatable here{}{}. Nothing takes force until a person accepts it.",
             if waiting > 0 { format!(", {waiting} waiting for a person's consent to run its command") } else { String::new() },
             if conflicts > 0 { format!(", {conflicts} left out because a file here differs") } else { String::new() },
         )

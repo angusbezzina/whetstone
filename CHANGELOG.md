@@ -7,6 +7,30 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This log starts with the rebuilt product. Release notes for the previous
 product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.md`.
 
+## [Unreleased]
+
+### Changed
+
+- A finding for one flag names the flagged line in its `title`
+  (`Prefer logging to print. (src/app.py:3)`), so two flags of one rule in
+  one file no longer share a title. The fingerprint still rests on the path
+  and the flag's order in it, so a line that moves keeps its finding; a host
+  that shows a stored title shows the line the finding was first seen at. A
+  batched or tolerate rule's finding is unchanged.
+
+### Fixed
+
+- `wh explain <fingerprint>` on a finding a retired rule raised names the
+  rule and the reason it was retired, with or without `--findings`, where it
+  used to say no rule produces the finding.
+- `wh change --import-pack` skips a pack rule whose check the rulebook
+  already runs under another id (the same enforcer, paths, exclusions and
+  mode) and names the rule that holds it in `data.skipped`, so one command
+  no longer runs twice at every gate.
+- A check result that lists only the first 256 of a rule's findings in
+  `data.report.results[].findings` says so in its summary, with the total
+  and the number left out. `data.findings` still carries every finding.
+
 ## [0.23.1] - 2026-12-07
 
 ### Changed

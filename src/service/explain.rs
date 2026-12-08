@@ -84,18 +84,8 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         .collect::<Vec<_>>();
     let (rule_id, resolved) = if rule_ids.contains(&target) {
         (target.clone(), json!({"kind": "rule", "rule": target}))
-    } else if let Some(retired) = book
-        .retired
-        .iter()
-        .find(|entry| entry.id.as_str() == target)
-    {
-        return needs(
-            request_id,
-            format!(
-                "{target} was retired from {RULEBOOK_PATH}: {}",
-                retired.reason
-            ),
-        );
+    } else if let Some(retired) = retired_summary(&book, &target) {
+        return needs(request_id, retired);
     } else if let Some(principle) = book.principle_named(&target) {
         return explain_principle(request_id, &layout, &book, principle);
     } else if target == "purpose" || target == "mission" {
@@ -110,17 +100,27 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         };
         let found = found.or_else(|| recompute(root, &book, &fingerprint));
         let Some((rule, subject, source)) = found else {
+            let retired = recompute_retired(root, &book, &fingerprint)
+                .and_then(|rule| retired_summary(&book, &rule));
             return needs(
                 request_id,
-                format!(
-                    "No rule here produces the finding {fingerprint}. Pass the sweep's findings file with --findings, or check that this is the repository the sweep ran on."
-                ),
+                match retired {
+                    Some(retired) => format!("The finding {fingerprint} came from a retired rule. {retired}"),
+                    None => format!(
+                        "No rule here produces the finding {fingerprint}. Pass the sweep's findings file with --findings, or check that this is the repository the sweep ran on."
+                    ),
+                },
             );
         };
         if !rule_ids.contains(&rule) {
             return needs(
                 request_id,
-                format!("The finding names {rule}, which is not a rule in {RULEBOOK_PATH}."),
+                match retired_summary(&book, &rule) {
+                    Some(retired) => format!("The finding came from a retired rule. {retired}"),
+                    None => {
+                        format!("The finding names {rule}, which is not a rule in {RULEBOOK_PATH}.")
+                    }
+                },
             );
         }
         (
@@ -953,6 +953,62 @@ pub(crate) fn from_findings_file(
     })
 }
 
+/// Why `id` is no longer in the rulebook, when it was retired from it.
+fn retired_summary(book: &Rulebook, id: &str) -> Option<String> {
+    book.retired
+        .iter()
+        .find(|entry| entry.id.as_str() == id)
+        .map(|retired| format!("{id} was retired from {RULEBOOK_PATH}: {}", retired.reason))
+}
+
+/// The rule among `ids` whose fingerprint over one of `subjects` (or a
+/// repeat of it) matches: `(rule, subject)`.
+fn unbatched_match<'a>(
+    repository: &str,
+    subjects: &[String],
+    ids: impl Iterator<Item = &'a str> + Clone,
+    fingerprint: &str,
+) -> Option<(String, String)> {
+    for repeat in 1..=MAX_SUBJECT_REPEATS {
+        for rule in ids.clone() {
+            for subject in subjects {
+                let subject = if repeat == 1 {
+                    subject.clone()
+                } else {
+                    format!("{subject}#{repeat}")
+                };
+                if findings::fingerprint(rule, repository, &subject).starts_with(fingerprint) {
+                    return Some((rule.to_string(), subject));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The retired rule a fingerprint came from, where it can still be told: a
+/// finding on a file the repository holds or on the repository as a whole.
+/// A batched rule's finding cannot be, because its batching went with it.
+fn recompute_retired(root: &Path, book: &Rulebook, fingerprint: &str) -> Option<String> {
+    let mut subjects = vec![
+        "repository".to_string(),
+        findings::TOLERATED_SUBJECT.to_string(),
+    ];
+    subjects.extend(
+        crate::gates::FileSet::repository(root)
+            .map(|files| files.paths().map(str::to_owned).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    );
+    let ids = book.retired.iter().map(|entry| entry.id.as_str());
+    unbatched_match(
+        &findings::repository_identity(root),
+        &subjects,
+        ids,
+        fingerprint,
+    )
+    .map(|(rule, _)| rule)
+}
+
 /// Recompute fingerprints for every rule over every subject a sweep could
 /// have named (a batched rule's batches included), and return the one that
 /// matches: `(rule, subject, how)`.
@@ -971,20 +1027,9 @@ pub(crate) fn recompute(
         findings::TOLERATED_SUBJECT.to_string(),
     ];
     subjects.extend(files.iter().cloned());
-    for repeat in 1..=MAX_SUBJECT_REPEATS {
-        for entry in &book.rules {
-            let rule = entry.id.as_str();
-            for subject in &subjects {
-                let subject = if repeat == 1 {
-                    subject.clone()
-                } else {
-                    format!("{subject}#{repeat}")
-                };
-                if findings::fingerprint(rule, &repository, &subject).starts_with(fingerprint) {
-                    return Some((rule.to_string(), subject, "recomputed".into()));
-                }
-            }
-        }
+    let ids = book.rules.iter().map(|entry| entry.id.as_str());
+    if let Some((rule, subject)) = unbatched_match(&repository, &subjects, ids, fingerprint) {
+        return Some((rule, subject, "recomputed".into()));
     }
     for entry in &book.rules {
         let Some(batch) = entry.rule.batch else {

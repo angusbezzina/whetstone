@@ -159,7 +159,14 @@ impl CheckReport {
         results.sort_by(|left, right| left.requirement_id.cmp(&right.requirement_id));
         for result in &mut results {
             result.summary = bounded(&result.summary);
-            result.findings.truncate(MAX_FINDINGS);
+            let total = result.findings.len();
+            if total > MAX_FINDINGS {
+                result.findings.truncate(MAX_FINDINGS);
+                result.summary.push_str(&format!(
+                    " The first {MAX_FINDINGS} of {total} findings are listed here; {} are left out.",
+                    total - MAX_FINDINGS
+                ));
+            }
             for finding in &mut result.findings {
                 for text in [
                     &mut finding.observed,
@@ -536,6 +543,39 @@ mod tests {
         assert!(summary.contains("\nFAIL rule.must: ran"), "{summary}");
         assert!(summary.contains("\nWARN rule.should: ran"), "{summary}");
         assert!(summary.contains("\nPASS rule.ok: ran"), "{summary}");
+    }
+
+    #[test]
+    fn a_result_that_lists_only_some_findings_says_how_many_it_left_out() {
+        let finding = |line| Finding {
+            file: Some("src/a.rs".into()),
+            line: Some(line),
+            column: None,
+            rule_id: "rule.should".into(),
+            observed: "seen".into(),
+            expected: "wanted".into(),
+            rationale: "why".into(),
+            repair_direction: "repair".into(),
+            permitted_next_action: "repair".into(),
+            recheck_command: "wh check".into(),
+        };
+        let listed = |count: u32| {
+            let mut result = result("rule.should", false, CheckState::Violated);
+            result.findings = (1..=count).map(finding).collect();
+            let report = CheckReport::new("subject".into(), snapshot(), vec![result], 1);
+            (
+                report.results[0].findings.len(),
+                report.results[0].summary.clone(),
+            )
+        };
+        assert_eq!(listed(256), (256, "ran".into()));
+        assert_eq!(
+            listed(300),
+            (
+                256,
+                "ran The first 256 of 300 findings are listed here; 44 are left out.".into()
+            )
+        );
     }
 
     #[test]

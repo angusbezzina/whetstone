@@ -1554,6 +1554,38 @@ fn explain_resolves_a_sweep_finding_and_a_rule_id_to_the_rule_and_the_commits_th
         .as_str()
         .expect("summary")
         .contains("No rule here produces the finding"));
+
+    // A retired rule's finding names the retirement and its reason, with
+    // and without the findings file.
+    repo.wh(&[
+        "change",
+        "--retire",
+        "rule.no-unwrap",
+        "--rationale",
+        "Too noisy in the parser.",
+    ]);
+    repo.wh(&["change", "--accept"]);
+    let retired =
+        "rule.no-unwrap was retired from whetstone/rulebook.json: Too noisy in the parser.";
+    for arguments in [
+        vec!["explain", fingerprint],
+        vec![
+            "explain",
+            fingerprint,
+            "--findings",
+            file.to_str().expect("path"),
+        ],
+    ] {
+        let explained = repo.wh_json(&arguments);
+        assert_eq!(explained["state"], "needs_input", "{explained}");
+        assert!(
+            explained["summary"]
+                .as_str()
+                .expect("summary")
+                .contains(retired),
+            "{explained}"
+        );
+    }
 }
 
 const TEAM_PACK: &str = r#"{
