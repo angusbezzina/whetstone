@@ -75,10 +75,25 @@
       "items": { "type": "string", "minLength": 1 }
     },
     "data": {
-      "description": "The workflow's own payload. Shapes shared across workflows are in $defs: wh change puts the fixtures of every rule it adds or changes in data.fixtures (fixture_report[]); wh check --fixtures puts one fixture_gate per rule in data.gates; wh check --ci --base puts the fixtures of the rules the change touched in data.fixtures ({gates: fixture_gate[], seconds}); wh check --dry-run lists the fixtures that would run in data.fixtures ([{id, command, runs_a_command}]); wh explain <rule id> carries the rule's fixture_report in data.rule.proof; wh dash --json and bare wh carry it as proof on every rule in data.current. wh check puts the rubric rules in scope in data.judgement (a host judges them; they never change the state); wh explain --for <paths> (or --base <ref>, the paths changed since it, with data.resolved {kind: base, base, paths}) lists the rules that apply in data.rules and the paths no rule reads in data.unread; data.principles holds the principles those rules serve ({id, statement, rationale, category?, owner?, yields_to: [{target, target_statement, reason}], yielded_by?: [{principle, statement, reason}] for a trade-off whose yielding principle is not briefed}), data.campaigns the active campaigns they or those principles serve or that a covering rule measures ({id, statement, why, measures?: [{rule, target, count}]}), and data.fallback, only when a path is unread, at most seven other principles' statements ({principles: [{id, statement}], more})."
+      "description": "The workflow's own payload. Shapes shared across workflows are in $defs: wh change puts the fixtures of every rule it adds or changes in data.fixtures (fixture_report[]); wh check --fixtures puts one fixture_gate per rule in data.gates; wh check --ci --base puts the fixtures of the rules the change touched in data.fixtures ({gates: fixture_gate[], seconds}); wh check --dry-run lists the fixtures that would run in data.fixtures ([{id, command, runs_a_command}]); wh explain <rule id> carries the rule's fixture_report in data.rule.proof; wh dash --json and bare wh carry it as proof on every rule in data.current. wh check puts the rubric rules in scope in data.judgement (a host judges them; they never change the state); wh explain --for <paths> (or --base <ref>, the paths changed since it, with data.resolved {kind: base, base, paths}) lists the rules that apply in data.rules and the paths no rule reads in data.unread; data.principles holds the principles those rules serve ({id, statement, rationale, category?, owner?, yields_to: [{target, target_statement, reason}], yielded_by?: [{principle, statement, reason}] for a trade-off whose yielding principle is not briefed}), data.campaigns the active campaigns they or those principles serve or that a covering rule measures ({id, statement, why, measures?: [{rule, target, count}]}), and data.fallback, only when a path is unread, at most seven other principles' statements ({principles: [{id, statement}], more}). wh check (a whole-tree or changed check) and wh explain <rule id> put the rules worth retiring in data.retire_candidates (retire_candidate[]; for wh explain, only those naming that rule), and wh dash --json and bare wh in data.current.retire_candidates; like a coverage gap, a candidate never changes the state and never enters findings.json."
     }
   },
   "$defs": {
+    "retire_candidate": {
+      "type": "object",
+      "description": "A rule worth retiring, with one mechanical reason (never a score). Only a person retires a rule.",
+      "required": ["rule", "reason", "why", "retire", "instead"],
+      "properties": {
+        "rule": { "type": "string", "description": "The rule worth retiring." },
+        "reason": { "enum": ["duplicate", "scope_rot", "fought_not_followed"], "description": "duplicate: it runs the same check (enforcer, paths, exclusions and mode) as the rule in of, unless that check is a whetstone/checks/ script that reads $WH_RULE; scope_rot: it reads no file in the repository, so it cannot flag; fought_not_followed: a lint rule whose exact-code inline suppressions in scope (suppressions) outnumber the files in scope that carry none (held)." },
+        "suppressions": { "type": "integer", "minimum": 0, "description": "For fought_not_followed: the inline suppressions of its code in scope." },
+        "held": { "type": "integer", "minimum": 0, "description": "For fought_not_followed: the files in scope that carry no suppression." },
+        "of": { "type": "string", "description": "For a duplicate: the rule already running the same check." },
+        "why": { "type": "string", "description": "The reason as a sentence, with its evidence." },
+        "retire": { "type": "string", "description": "The wh change --retire command a person runs to retire it." },
+        "instead": { "type": "string", "description": "What keeps it by changing it instead." }
+      }
+    },
     "proof_state": {
       "description": "Computed, never stored in the rulebook. Only proven is good. judged_by_host: a rubric rule, which no tool proves; a host judges it.",
       "enum": ["proven", "failing", "no_evidence", "unknown", "not_run", "judged_by_host"]

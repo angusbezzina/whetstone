@@ -374,7 +374,11 @@ fn a_sweep_files_no_finding_for_it_and_keeps_the_others() {
 #[test]
 fn the_probe_refuses_a_rule_that_reached_no_verdict_and_says_why() {
     let repo = Repo::new();
-    rulebook::add_rule(&repo.root, "rule.other", "Other.", &script_rule("should"));
+    // Another rule runs the script over other files, so the draft below is
+    // a new check rather than a repeat of this one.
+    let mut other = script_rule("should");
+    other["paths"] = json!(["a.txt"]);
+    rulebook::add_rule(&repo.root, "rule.other", "Other.", &other);
     repo.status(0);
     repo.commit_unchecked("base");
     repo.status(69);

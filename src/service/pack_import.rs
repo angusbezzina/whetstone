@@ -598,6 +598,26 @@ pub(super) fn import(
             skipped.push(json!({"id": name, "reason": "the rulebook already holds this id"}));
             continue;
         }
+        // The same enforcer over the same files is one check under two ids:
+        // drafting it would run it twice at every gate and double a sweep's
+        // findings. A script the pack carries is judged by the text it
+        // carries.
+        let reads_rule_id = |script: &str| match pack.files.iter().find(|file| file.path == script)
+        {
+            Some(file) => file.text.contains("WH_RULE"),
+            None => crate::retire::script_reads_rule_id(root, script),
+        };
+        if let Some(same) = book
+            .rules
+            .iter()
+            .find(|entry| crate::retire::same_check(&entry.rule, &candidate.rule, &reads_rule_id))
+        {
+            skipped.push(json!({
+                "id": name,
+                "reason": format!("{} already runs this check", same.id.as_str()),
+            }));
+            continue;
+        }
         if !candidate.conflicts.is_empty() {
             file_conflicts.push(json!({"id": name, "files": candidate.conflicts}));
             continue;
@@ -642,7 +662,7 @@ pub(super) fn import(
                   waiting: usize,
                   conflicts: usize| {
         format!(
-            "The {provenance} pack: {count} draft(s) {verb}, {skipped} skipped because the rulebook already holds the id, {not_validatable} not validatable here{}{}. Nothing takes force until a person accepts it.",
+            "The {provenance} pack: {count} draft(s) {verb}, {skipped} skipped because the rulebook already holds the id or the check, {not_validatable} not validatable here{}{}. Nothing takes force until a person accepts it.",
             if waiting > 0 { format!(", {waiting} waiting for a person's consent to run its command") } else { String::new() },
             if conflicts > 0 { format!(", {conflicts} left out because a file here differs") } else { String::new() },
         )

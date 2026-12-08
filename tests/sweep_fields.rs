@@ -180,11 +180,14 @@ fn a_rules_sweep_fields_are_set_through_change_into_the_rulebook() {
             "{name}: {refused}"
         );
     }
-    for (id, strength) in [
-        ("rule.print-doubtful", "should"),
-        ("rule.print-must", "must"),
+    // Each reads its own files: one check under two ids is refused.
+    for (id, strength, paths) in [
+        ("rule.print-doubtful", "should", "src/*.py"),
+        ("rule.print-must", "must", "**/*.py"),
     ] {
-        let drafted = draft_rule(root, id, "Print is a smell.", rule(strength, None));
+        let mut definition = rule(strength, None);
+        definition["paths"] = json!([paths]);
+        let drafted = draft_rule(root, id, "Print is a smell.", definition);
         assert_eq!(drafted["state"], "success", "{drafted}");
     }
 

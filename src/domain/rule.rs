@@ -124,16 +124,22 @@ impl Enforcer {
     /// validator or test command that names one. Scripts read the in-scope
     /// file list (`WH_PATHS`).
     pub fn is_script(&self) -> bool {
+        self.script().is_some()
+    }
+
+    /// The repository path of the `whetstone/checks/` script a validator or
+    /// test command names first, when it names one.
+    pub fn script(&self) -> Option<&str> {
         match self {
             Self::Validator { command } | Self::Test { command } => command
                 .split(|character: char| character.is_whitespace() || character == '&')
-                .any(|token| {
+                .map(|token| {
                     token
                         .trim_matches(|character| character == '\'' || character == '"')
                         .trim_start_matches("./")
-                        .starts_with(SCRIPTS_DIR)
-                }),
-            _ => false,
+                })
+                .find(|token| token.starts_with(SCRIPTS_DIR)),
+            _ => None,
         }
     }
 

@@ -1105,6 +1105,9 @@ pub(super) fn draft(
     let checked = rulebook::render(after)
         .and_then(|text| rulebook::parse(&text, Revision::Uncommitted))
         .map_err(|error| Box::new(invalid_change(request_id.clone(), &error)))?;
+    if let Some((rule, held)) = duplicate_made(root, &checked) {
+        return Err(Box::new(duplicate(request_id, &checked, &rule, &held)));
+    }
     let probes = probe_changed(root, &checked, probing.known);
     if !probing.allow_unvalidated && probes.iter().any(|probed| !probed.report.validatable) {
         return Err(Box::new(unvalidated(request_id, &probes)));
@@ -1203,6 +1206,84 @@ pub(super) fn draft(
     ];
     note(&mut response);
     Ok((written, response, probes))
+}
+
+/// The first pair of rules the change makes the same check, as the rule it
+/// drafts or edits and the rule already holding that check, when the
+/// rulebook on disk did not already hold them as a pair. A pair the rulebook
+/// already holds is a retire candidate, not a reason to refuse an unrelated
+/// edit.
+fn duplicate_made(root: &Path, after: &Rulebook) -> Option<(String, String)> {
+    let pairs = |book: &Rulebook| {
+        crate::retire::candidates(book, &|_| true, &|_| None, &|script| {
+            crate::retire::script_reads_rule_id(root, script)
+        })
+        .into_iter()
+        .filter_map(|candidate| match candidate.reason {
+            crate::retire::Reason::Duplicate { of } => Some((candidate.rule, of)),
+            crate::retire::Reason::ScopeRot | crate::retire::Reason::FoughtNotFollowed { .. } => {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+    };
+    let before = rulebook::load(root).ok();
+    let held = before.as_ref().map(&pairs).unwrap_or_default();
+    // A rule the change leaves exactly as it was is the one holding the
+    // check; the other is the one the change drafts or edits.
+    let unchanged = |id: &str| {
+        let digest = |book: &Rulebook| {
+            book.rules
+                .iter()
+                .find(|entry| entry.id.as_str() == id)
+                .map(|entry| entry.digest.clone())
+        };
+        before.as_ref().and_then(digest).is_some()
+            && before.as_ref().and_then(digest) == digest(after)
+    };
+    pairs(after)
+        .into_iter()
+        .find(|(rule, of)| {
+            !held
+                .iter()
+                .any(|(a, b)| (a == rule && b == of) || (a == of && b == rule))
+        })
+        .map(|(rule, of)| {
+            if unchanged(&rule) {
+                (of, rule)
+            } else {
+                (rule, of)
+            }
+        })
+}
+
+/// Why a change that would run one check under two ids is refused.
+fn duplicate(request_id: String, after: &Rulebook, rule: &str, held: &str) -> ServiceResponse {
+    let kind = after
+        .rules
+        .iter()
+        .find(|entry| entry.id.as_str() == held)
+        .map_or("enforcer", |entry| entry.rule.enforcer.kind());
+    let mut response = ServiceResponse::new(
+        request_id,
+        "change",
+        ServiceState::Conflict,
+        format!(
+            "{rule} would run the same check as {held} (the same {kind} over the same files in the same mode), so every break would be reported twice; the rulebook was not changed. Change {held} instead, or give {rule} other paths or another enforcer."
+        ),
+    );
+    response.blocking_questions = vec![format!(
+        "{held} already runs this check: should {held} change instead?"
+    )];
+    response.permitted_actions = vec![
+        format!(
+            "wh change --kind rule --record-id {held} ... (change the rule that holds the check)"
+        ),
+        format!("repeat the request for {rule} with other --path globs or another enforcer"),
+        format!("wh explain {held}"),
+    ];
+    response.data = json!({"duplicate": {"rule": rule, "of": held}});
+    response
 }
 
 fn invalid_change(request_id: String, error: &RulebookError) -> ServiceResponse {

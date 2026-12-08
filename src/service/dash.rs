@@ -306,19 +306,18 @@ fn build_view(
         _ => None,
     };
     let coverage = book.map(|book| crate::coverage::coverage(root, book));
+    let files = crate::gates::FileSet::repository(root)
+        .unwrap_or_default()
+        .retain(|path| !crate::wire::is_generated(path));
+    let retire_candidates = match (book, &coverage) {
+        (Some(book), Some(coverage)) => crate::retire::from_coverage(root, book, coverage, &files),
+        _ => Vec::new(),
+    };
     let trajectories = match (book, log) {
         (Some(book), Ok(log)) => {
-            let files = crate::gates::FileSet::repository(root)
-                .unwrap_or_default()
-                .retain(|path| !crate::wire::is_generated(path));
             crate::projection::trajectory::compute_all(book, log, &versions, &files)
         }
-        (Some(book), Err(_)) => {
-            let files = crate::gates::FileSet::repository(root)
-                .unwrap_or_default()
-                .retain(|path| !crate::wire::is_generated(path));
-            crate::projection::trajectory::compute_all(book, &[], &[], &files)
-        }
+        (Some(book), Err(_)) => crate::projection::trajectory::compute_all(book, &[], &[], &files),
         (None, _) => std::collections::BTreeMap::new(),
     };
     let view = page::page_view(
@@ -333,6 +332,7 @@ fn build_view(
             hooks: crate::wire::git_hooks(root),
             ci_wired: crate::wire::ci_wired(root),
             coverage: coverage.clone(),
+            retire_candidates,
             starters: crate::starter::starters(root),
             catalogue: crate::catalogue::catalogue(root),
             history,

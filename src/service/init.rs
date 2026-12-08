@@ -341,6 +341,7 @@ fn agree(
             ),
         );
     }
+    let mut repeated = Vec::new();
     for starter in starters.into_iter().filter(|starter| wanted(starter.id)) {
         let entry = RecordId::new(starter.id)
             .map_err(|error| error.to_string())
@@ -352,15 +353,30 @@ fn agree(
         if has(&after, &entry.id) {
             continue;
         }
+        // A starter whose check a held rule already runs is not drafted
+        // again under a second id.
+        if let Some(held) = after.rules.iter().find(|held| {
+            crate::retire::same_check(&held.rule, &entry.rule, &|script| {
+                crate::retire::script_reads_rule_id(root, script)
+            })
+        }) {
+            repeated.push(format!(
+                "{} was not drafted: {} already runs its check.",
+                entry.id.as_str(),
+                held.id.as_str()
+            ));
+            continue;
+        }
         drafted.push(entry.id.as_str().to_string());
         after.retired.retain(|retired| retired.id != entry.id);
         after.rules.push(entry);
     }
     if drafted.is_empty() {
-        return ask(
-            request_id,
-            "Nothing new to draft: add a principle (--principle <id>), your own (--custom-principle <text>) or a starter rule (--starter all).".into(),
-        );
+        let mut question = "Nothing new to draft: add a principle (--principle <id>), your own (--custom-principle <text>) or a starter rule (--starter all).".to_string();
+        for line in &repeated {
+            question = format!("{line} {question}");
+        }
+        return ask(request_id, question);
     }
     let (written, mut response, probes) = match draft(
         root,
@@ -378,6 +394,9 @@ fn agree(
         }
     };
     response.workflow = "init".into();
+    for line in &repeated {
+        response.summary.push_str(&format!(" {line}"));
+    }
     if !request.dry_run {
         response.permitted_actions = vec![
             "wh change --accept".into(),

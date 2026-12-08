@@ -625,6 +625,45 @@ fn a_built_in_pack_needs_no_consent_but_its_preview_is_inert_too() {
     assert_eq!(applied["data"]["needs_consent"], json!([]));
 }
 
+#[test]
+fn a_pack_rule_whose_check_the_rulebook_already_runs_is_skipped_by_name() {
+    let repo = Repo::new(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("src/main.rs", "fn main() {}\n"),
+        (".gitignore", "target/\n"),
+    ]);
+    // The same command the rust pack's rule.rust-tests-pass runs, under
+    // another id.
+    let own = repo.rule(
+        "rule.tests-pass",
+        r#"{"type":"rule","strength":"must","enforcer":{"kind":"test","command":"cargo test"}}"#,
+    );
+    assert_eq!(own["state"], "success", "{own}");
+
+    let applied = repo.wh(&["change", "--import-pack", "rust"]);
+    assert_eq!(applied["state"], "success", "{applied}");
+    assert_eq!(
+        applied["data"]["skipped"],
+        json!([{"id": "rule.rust-tests-pass", "reason": "rule.tests-pass already runs this check"}]),
+        "{applied}"
+    );
+    let ids = repo.rulebook()["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .map(|rule| rule["id"].as_str().expect("id").to_string())
+        .collect::<Vec<_>>();
+    assert!(ids.contains(&"rule.tests-pass".to_string()), "{ids:?}");
+    assert!(ids.contains(&"rule.rust-no-dbg".to_string()), "{ids:?}");
+    assert!(
+        !ids.contains(&"rule.rust-tests-pass".to_string()),
+        "{ids:?}"
+    );
+}
+
 /// A repository with principles, an AST rule, a scoped script rule with a
 /// support file, and a file a pack can read.
 fn source_repository() -> Repo {

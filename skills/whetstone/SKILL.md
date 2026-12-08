@@ -53,6 +53,7 @@ When a repository has no committed rulebook:
 Always start new rules as `should` (or `tolerate <count>` when adopting on existing debt) and prove them with examples before promoting to `must`.
 
 **Hard rules (mechanical enforcers):**
+0. Prune before you add: read `data.current.retire_candidates` from `wh --json` (each rule worth retiring, its `reason`, `why` and `retire` command) and `wh explain --for <paths> --json` for the rules already reading those files. Tighten or replace a held rule before drafting another; a draft that repeats a held rule's check is refused, naming that rule. Propose a candidate's retirement to the person with its reason; draft it (`wh change --retire <rule-id> --rationale "<why>"`) only when they ask, and they accept it.
 1. Pick the narrowest enforcer: native `formatter` / `lint` (`--lint <cmd> --code <code>`) → `test` → `ast` (`--ast <query> --language <lang>`) → script `validator` under `whetstone/checks/`.
 2. Draft with `--preview --json` and at least one `--flag-example` and one `--pass-example` (plus `--serves <principle-id>`):
    ```bash
@@ -126,9 +127,9 @@ Never overwrite a rule's existing regression corpus when fixing a false positive
 ### 6. Project Rulebook Effectiveness Audit
 When asked whether rules are working, noisy, stale, or ready to graduate (`should -> must`):
 1. Print `wh dash --format markdown` **verbatim** first.
-2. Collect zero-DB diagnostics: `wh check --json` (`duration_ms`, `files_in_scope`, `finding_count`, `suppression_count`, `suppression_delta`), `wh explain <rule-id> --json` (`data.trajectory`: scope rot, inline suppressions, `exclude`/`sweep_unsure` narrowing churn, `tolerate` burn-down, strength trajectory, proof depth), and for AST/`whetstone/checks/` script rules, `wh check --rule <rule-id> --history 50 --json` (and `wh change --preview --history 50 --json` for candidate edits).
+2. Collect zero-DB diagnostics: `wh check --json` (`data.retire_candidates`: each rule worth retiring with one mechanical reason, `duplicate`, `scope_rot` or `fought_not_followed`; `duration_ms`, `files_in_scope`, `finding_count`, `suppression_count`, `suppression_delta`), `wh explain <rule-id> --json` (`data.trajectory`: scope rot, inline suppressions, `exclude`/`sweep_unsure` narrowing churn, `tolerate` burn-down, strength trajectory, proof depth), and for AST/`whetstone/checks/` script rules, `wh check --rule <rule-id> --history 50 --json` (and `wh change --preview --history 50 --json` for candidate edits).
 3. Report raw, honest per-rule facts — **never** compute a blended health score or A–F grade, and **never** treat 0 flags on `main` as a dead `must` rule (check `files_in_scope` and `--history` scope activity instead).
-4. Propose concrete next commands: `--add-pass-example` to tighten false positives, `--from-diff <commit> --append-examples` (or `--append-criterion <N>` for a rubric) for escaped bugs, promote proven low-noise `should` rules (`< 10%` historical flag rate) to `must`, or `--retire` dead weight.
+4. Propose concrete next commands: `--add-pass-example` to tighten false positives, `--from-diff <commit> --append-examples` (or `--append-criterion <N>` for a rubric) for escaped bugs, promote proven low-noise `should` rules (`< 10%` historical flag rate) to `must`, or `--retire` dead weight, starting with the `retire_candidates` (a person decides and accepts).
 
 ### 7. Held-Out Soft Rubric Calibration
 To verify soft rubrics stay grounded instead of becoming theatre:

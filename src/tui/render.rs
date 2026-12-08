@@ -2037,6 +2037,14 @@ fn health_title(item: &crate::projection::page::HealthItem) -> String {
     if let Some(rec) = item.records.first() {
         match item.kind {
             "principles" => format!("Unserved: {}", title_case(rec)),
+            "retire" if item.records.len() > 1 => {
+                format!(
+                    "Worth retiring: {} and {} more",
+                    title_case(rec),
+                    item.records.len() - 1
+                )
+            }
+            "retire" => format!("Worth retiring: {}", title_case(rec)),
             _ => title_case(rec),
         }
     } else {
@@ -2054,6 +2062,7 @@ fn health_tag(item: &crate::projection::page::HealthItem) -> &'static str {
     match item.kind {
         "principles" => "unserved",
         "coverage" => "uncovered",
+        "retire" => "retire",
         "gates" => "hooks",
         "ci" => "ci",
         _ => "to fix",

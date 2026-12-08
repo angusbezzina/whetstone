@@ -380,7 +380,13 @@ fn flags(project: &Path, rule: &Rule, outcome: &GateOutcome) -> Vec<Flag> {
                     subject: path.clone(),
                     position: line.map_or((usize::MAX, index), |line| (line, column.unwrap_or(0))),
                     subject_digest: digest(&content),
-                    place: path.clone(),
+                    // The line tells two flags in one file apart for a
+                    // reader; the fingerprint stays on the path, so a
+                    // line that moves keeps its finding.
+                    place: match line {
+                        Some(line) if line > 0 => format!("{path}:{line}"),
+                        _ => path.clone(),
+                    },
                     unsure: doubt(Some(&path), &text),
                     site: Some(Site {
                         path: path.clone(),
