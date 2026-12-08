@@ -1215,13 +1215,15 @@ pub(super) fn draft(
 /// edit.
 fn duplicate_made(root: &Path, after: &Rulebook) -> Option<(String, String)> {
     let pairs = |book: &Rulebook| {
-        crate::retire::candidates(book, &|_| true, &|script| {
+        crate::retire::candidates(book, &|_| true, &|_| None, &|script| {
             crate::retire::script_reads_rule_id(root, script)
         })
         .into_iter()
         .filter_map(|candidate| match candidate.reason {
             crate::retire::Reason::Duplicate { of } => Some((candidate.rule, of)),
-            crate::retire::Reason::ScopeRot => None,
+            crate::retire::Reason::ScopeRot | crate::retire::Reason::FoughtNotFollowed { .. } => {
+                None
+            }
         })
         .collect::<Vec<_>>()
     };

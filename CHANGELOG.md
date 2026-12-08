@@ -14,8 +14,10 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 - The rules worth retiring are named, each with one mechanical reason and
   the `wh change --retire` command a person runs: a **duplicate** (it runs
   the same enforcer over the same files in the same mode as another rule,
-  so every break is reported twice) or **scope rot** (it reads no file, so
-  it cannot flag). `wh check` ends with one `Worth retiring:` line, `wh
+  so every break is reported twice), **scope rot** (it reads no file, so
+  it cannot flag) or **fought, not followed** (a lint rule whose exact-code
+  inline suppressions in scope outnumber the files in scope that carry
+  none). `wh check` ends with one `Worth retiring:` line, `wh
   dash` and the bare `wh` map carry one Health item, and `wh explain <rule>`
   gives the reason; the JSON is `data.retire_candidates` (in
   `data.current` for `wh dash` and bare `wh`). A candidate never changes a

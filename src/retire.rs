@@ -3,10 +3,14 @@
 //!
 //! - **duplicate**: it runs the same check as another rule (the same
 //!   enforcer over the same files in the same mode), so every break is
-//!   reported twice. Of the two, the one later in the rulebook is named. A `whetstone/checks/` script that reads
-//!   `$WH_RULE` runs a different check for each rule that names it, so rules
-//!   sharing one are not duplicates.
+//!   reported twice. Of the two, the one later in the rulebook is named. A
+//!   `whetstone/checks/` script that reads `$WH_RULE` runs a different
+//!   check for each rule that names it, so rules sharing one are not
+//!   duplicates.
 //! - **scope rot**: it reads no file in the repository, so it cannot flag.
+//! - **fought, not followed**: a lint rule whose exact-code inline
+//!   suppressions in scope outnumber the files in scope that hold it with
+//!   none, so the code turns it off more often than it keeps it.
 //!
 //! A rule drafted into the working rulebook and not yet accepted is judged
 //! like any other, and `wh change` refuses a draft that would repeat a held
@@ -29,6 +33,10 @@ pub enum Reason {
     Duplicate { of: String },
     /// It reads no file in the repository.
     ScopeRot,
+    /// A lint rule suppressed inline more often than it is held: its
+    /// `suppressions` in scope outnumber the `held` files in scope that
+    /// carry none.
+    FoughtNotFollowed { suppressions: usize, held: usize },
 }
 
 /// One rule worth retiring, with its reason and what to run.
@@ -70,11 +78,46 @@ pub fn script_reads_rule_id(project_root: &Path, script: &str) -> bool {
     std::fs::read_to_string(project_root.join(script)).is_ok_and(|text| text.contains("WH_RULE"))
 }
 
+/// A lint rule's exact-code inline suppressions in scope and the files in
+/// scope that carry none, when the suppressions outnumber those files; `None`
+/// for any other rule.
+pub fn fought(rule: &Rule, files: &crate::gates::FileSet) -> Option<(usize, usize)> {
+    let crate::domain::Enforcer::Lint { code, .. } = &rule.enforcer else {
+        return None;
+    };
+    let code = code.trim();
+    if code.is_empty() {
+        return None;
+    }
+    let (mut suppressions, mut held) = (0usize, 0usize);
+    for path in files.paths() {
+        if crate::wire::is_generated(path) || !crate::coverage::in_scope(rule, path) {
+            continue;
+        }
+        let found = files
+            .contents(path)
+            .and_then(|bytes| {
+                std::str::from_utf8(bytes.as_ref())
+                    .ok()
+                    .map(|text| crate::suppressions::count_in_text(path, text, code))
+            })
+            .unwrap_or(0);
+        suppressions += found;
+        if found == 0 {
+            held += 1;
+        }
+    }
+    (suppressions > held).then_some((suppressions, held))
+}
+
 /// The rules in `book` worth retiring, in rulebook order. `reads_files` says
-/// whether a rule reads at least one repository file.
+/// whether a rule reads at least one repository file, and `fought` gives a
+/// lint rule's suppressions and held files when the first outnumber the
+/// second (see [`fought`]).
 pub fn candidates(
     book: &Rulebook,
     reads_files: &dyn Fn(&RuleEntry) -> bool,
+    fought: &dyn Fn(&RuleEntry) -> Option<(usize, usize)>,
     reads_rule_id: &dyn Fn(&str) -> bool,
 ) -> Vec<Candidate> {
     let mut named = Vec::new();
@@ -116,6 +159,22 @@ pub fn candidates(
                 retire,
                 instead: format!("wh change --kind rule --record-id {id} --path <glob>"),
             });
+            continue;
+        }
+        if let Some((suppressions, held)) = fought(entry) {
+            named.push(Candidate {
+                rule: id.to_string(),
+                reason: Reason::FoughtNotFollowed { suppressions, held },
+                why: format!(
+                    "the code suppresses it inline {suppressions} {} and holds it in only {held} {} in scope with no suppression, so it is fought more than followed",
+                    if suppressions == 1 { "time" } else { "times" },
+                    if held == 1 { "file" } else { "files" }
+                ),
+                retire,
+                instead: format!(
+                    "wh change --kind rule --record-id {id} --exclude <glob> (narrow it to where it holds)"
+                ),
+            });
         }
     }
     named
@@ -125,6 +184,15 @@ pub fn candidates(
 /// its working tree.
 pub fn for_repository(project_root: &Path, book: &Rulebook) -> Vec<Candidate> {
     let files = crate::gates::FileSet::repository(project_root).unwrap_or_default();
+    in_files(project_root, book, &files)
+}
+
+/// The rules worth retiring, read from `files` (the repository's files).
+pub fn in_files(
+    project_root: &Path,
+    book: &Rulebook,
+    files: &crate::gates::FileSet,
+) -> Vec<Candidate> {
     candidates(
         book,
         &|entry| {
@@ -132,13 +200,19 @@ pub fn for_repository(project_root: &Path, book: &Rulebook) -> Vec<Candidate> {
                 !crate::wire::is_generated(path) && crate::coverage::in_scope(&entry.rule, path)
             })
         },
+        &|entry| fought(&entry.rule, files),
         &|script| script_reads_rule_id(project_root, script),
     )
 }
 
 /// The rules worth retiring, given the coverage already computed for the
 /// repository (its `files_in_scope` counts), so the tree is walked once.
-pub fn from_coverage(project_root: &Path, book: &Rulebook, coverage: &Value) -> Vec<Candidate> {
+pub fn from_coverage(
+    project_root: &Path,
+    book: &Rulebook,
+    coverage: &Value,
+    files: &crate::gates::FileSet,
+) -> Vec<Candidate> {
     candidates(
         book,
         &|entry| {
@@ -146,8 +220,14 @@ pub fn from_coverage(project_root: &Path, book: &Rulebook, coverage: &Value) -> 
                 .as_u64()
                 .map_or(true, |count| count > 0)
         },
+        &|entry| fought(&entry.rule, files),
         &|script| script_reads_rule_id(project_root, script),
     )
+}
+
+/// `count` with the word for it.
+pub fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// The candidates as the envelope carries them (`data.retire_candidates`).
@@ -164,6 +244,12 @@ pub fn sentence(candidates: &[Candidate]) -> Option<String> {
         .map(|candidate| match &candidate.reason {
             Reason::Duplicate { of } => format!("{} (duplicates {of})", candidate.rule),
             Reason::ScopeRot => format!("{} (reads no file)", candidate.rule),
+            Reason::FoughtNotFollowed { suppressions, held } => format!(
+                "{} (suppressed {}, held in {})",
+                candidate.rule,
+                counted(*suppressions, "time", "times"),
+                counted(*held, "file", "files")
+            ),
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -202,9 +288,12 @@ mod tests {
     }
 
     fn named(book: &Rulebook, empty: &[&str], dispatching: bool) -> Vec<(String, Reason)> {
-        candidates(book, &|entry| !empty.contains(&entry.id.as_str()), &|_| {
-            dispatching
-        })
+        candidates(
+            book,
+            &|entry| !empty.contains(&entry.id.as_str()),
+            &|_| None,
+            &|_| dispatching,
+        )
         .into_iter()
         .map(|candidate| (candidate.rule, candidate.reason))
         .collect()
@@ -237,7 +326,7 @@ mod tests {
             rule("rule.b", script, &["src/**"]),
         ]));
         assert!(named(&book, &[], true).is_empty());
-        let found = candidates(&book, &|_| true, &|_| false);
+        let found = candidates(&book, &|_| true, &|_| None, &|_| false);
         assert_eq!(
             found[0].instead,
             "have whetstone/checks/comments.sh read $WH_RULE and check only rule.b's part"
@@ -286,7 +375,12 @@ mod tests {
                 &[]
             ),
         ]));
-        let found = candidates(&book, &|entry| entry.id.as_str() != "rule.a", &|_| false);
+        let found = candidates(
+            &book,
+            &|entry| entry.id.as_str() != "rule.a",
+            &|_| None,
+            &|_| false,
+        );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule, "rule.a");
         assert_eq!(found[0].reason, Reason::ScopeRot);
@@ -314,7 +408,7 @@ mod tests {
                 &["src/**"]
             ),
         ]));
-        let found = candidates(&book, &|_| true, &|_| false);
+        let found = candidates(&book, &|_| true, &|_| None, &|_| false);
         assert!(found.is_empty());
         assert_eq!(sentence(&found), None);
         assert_eq!(to_json(&found), json!([]));
@@ -332,13 +426,84 @@ mod tests {
                 &["lib/**"]
             ),
         ]));
-        let found = candidates(&book, &|entry| entry.id.as_str() != "rule.c", &|_| false);
+        let found = candidates(
+            &book,
+            &|entry| entry.id.as_str() != "rule.c",
+            &|_| None,
+            &|_| false,
+        );
         let line = sentence(&found).expect("a sentence");
         assert!(line.contains("rule.b (duplicates rule.a)"), "{line}");
         assert!(line.contains("rule.c (reads no file)"), "{line}");
         assert!(
             line.contains("wh change --retire rule.b --rationale"),
             "{line}"
+        );
+    }
+
+    #[test]
+    fn a_lint_rule_suppressed_more_often_than_held_is_fought_not_followed() {
+        let lint = |id: &str| {
+            rule(
+                id,
+                json!({"kind": "lint", "tool": "cargo clippy", "code": "dead_code"}),
+                &["src/**"],
+            )
+        };
+        let book = book(json!([lint("rule.fought"), lint("rule.kept")]));
+        // rule.kept repeats rule.fought's check and is named for that first.
+        let found = candidates(
+            &book,
+            &|_| true,
+            &|entry| (entry.id.as_str() == "rule.fought").then_some((3, 1)),
+            &|_| false,
+        );
+        assert_eq!(
+            found[0].reason,
+            Reason::FoughtNotFollowed {
+                suppressions: 3,
+                held: 1
+            }
+        );
+        assert!(found[0].why.contains("3 times"), "{}", found[0].why);
+        assert_eq!(to_json(&found)[0]["reason"], "fought_not_followed");
+        assert_eq!(to_json(&found)[0]["suppressions"], 3);
+        assert!(sentence(&found)
+            .expect("a sentence")
+            .contains("rule.fought (suppressed 3 times, held in 1 file)"));
+    }
+
+    #[test]
+    fn suppressions_are_weighed_against_the_files_that_carry_none() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("src")).expect("src");
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).expect("write");
+        write(
+            "src/a.rs",
+            "#[allow(dead_code)]\nfn a() {}\n#[allow(dead_code)]\nfn b() {}\n",
+        );
+        write("src/b.rs", "#[allow(dead_code)]\nfn c() {}\n");
+        write("src/c.rs", "fn d() {}\n");
+        let names = ["src/a.rs", "src/b.rs", "src/c.rs"].map(String::from);
+        let files = crate::gates::FileSet::working(root, &names);
+        let lint: Rule = serde_json::from_value(json!({
+            "schema": "whetstone.rule.v2",
+            "statement": "s",
+            "rationale": "r",
+            "strength": "must",
+            "enforcer": {"kind": "lint", "tool": "cargo clippy", "code": "dead_code"},
+            "source": {"kind": "owner"},
+            "paths": ["src/**"],
+        }))
+        .expect("rule");
+        assert_eq!(fought(&lint, &files), Some((3, 1)));
+        write("src/d.rs", "fn e() {}\n");
+        write("src/e.rs", "fn f() {}\n");
+        let more = ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs"].map(String::from);
+        assert_eq!(
+            fought(&lint, &crate::gates::FileSet::working(root, &more)),
+            None
         );
     }
 }

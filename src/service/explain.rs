@@ -164,6 +164,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         let candidates = crate::retire::candidates(
             &book,
             &|entry| crate::coverage::files_in_scope_in_fileset(&entry.rule, &files) > 0,
+            &|entry| crate::retire::fought(&entry.rule, &files),
             &|script| crate::retire::script_reads_rule_id(root, script),
         )
         .into_iter()

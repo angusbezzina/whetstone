@@ -711,6 +711,14 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
                         crate::retire::Reason::ScopeRot => {
                             format!("{} reads no file", candidate.rule)
                         }
+                        crate::retire::Reason::FoughtNotFollowed { suppressions, held } => {
+                            format!(
+                                "{} is suppressed {} and held in {}",
+                                candidate.rule,
+                                crate::retire::counted(*suppressions, "time", "times"),
+                                crate::retire::counted(*held, "file", "files")
+                            )
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join("; ")

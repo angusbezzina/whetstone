@@ -1,5 +1,6 @@
-//! The rules worth retiring: a rule that repeats another rule's check and a
-//! rule that reads no file are named, with their reason and the retire
+//! The rules worth retiring: a rule that repeats another rule's check, a
+//! rule that reads no file and a lint rule suppressed more often than held
+//! are named, with their reason and the retire
 //! command, by `wh check`, the bare `wh` map, `wh dash` and `wh explain`;
 //! nothing is said when there are none, and a check's verdict never moves.
 //! `wh change` refuses a draft that repeats a held rule's check, and the
@@ -282,6 +283,23 @@ fn each_surface_names_the_rules_worth_retiring_and_the_verdict_holds() {
     repo.hand_written("rule.held", "true", &["src/**"]);
     repo.hand_written("rule.again", "true", &["src/**"]);
     repo.hand_written("rule.nowhere", "true", &["lib/**"]);
+    // A lint rule the code turns off twice and keeps in one file.
+    std::fs::write(
+        repo.root.join("src/old.rs"),
+        "#[allow(dead_code)]\nfn a() {}\n#[allow(dead_code)]\nfn b() {}\n",
+    )
+    .expect("write");
+    rulebook::add_rule(
+        &repo.root,
+        "rule.suppressed",
+        "No dead code.",
+        &json!({
+            "type": "rule",
+            "strength": "should",
+            "enforcer": {"kind": "lint", "tool": "true", "code": "dead_code"},
+            "paths": ["src/**"],
+        }),
+    );
 
     let expected = json!([
         {
@@ -299,6 +317,15 @@ fn each_surface_names_the_rules_worth_retiring_and_the_verdict_holds() {
             "retire": "wh change --retire rule.nowhere --rationale \"<why>\"",
             "instead": "wh change --kind rule --record-id rule.nowhere --path <glob>",
         },
+        {
+            "rule": "rule.suppressed",
+            "reason": "fought_not_followed",
+            "suppressions": 2,
+            "held": 1,
+            "why": "the code suppresses it inline 2 times and holds it in only 1 file in scope with no suppression, so it is fought more than followed",
+            "retire": "wh change --retire rule.suppressed --rationale \"<why>\"",
+            "instead": "wh change --kind rule --record-id rule.suppressed --exclude <glob> (narrow it to where it holds)",
+        },
     ]);
 
     // wh check: one closing line, the field, and the verdict unmoved.
@@ -310,7 +337,7 @@ fn each_surface_names_the_rules_worth_retiring_and_the_verdict_holds() {
     let summary = check["summary"].as_str().expect("summary");
     assert!(
         summary.contains(
-            "Worth retiring: rule.again (duplicates rule.held), rule.nowhere (reads no file)."
+            "Worth retiring: rule.again (duplicates rule.held), rule.nowhere (reads no file), rule.suppressed (suppressed 2 times, held in 1 file)."
         ),
         "{summary}"
     );
@@ -329,12 +356,15 @@ fn each_surface_names_the_rules_worth_retiring_and_the_verdict_holds() {
             .filter(|item| item["kind"] == "retire")
             .collect::<Vec<_>>();
         assert_eq!(retire.len(), 1, "{items:?}");
-        assert_eq!(retire[0]["records"], json!(["rule.again", "rule.nowhere"]));
+        assert_eq!(
+            retire[0]["records"],
+            json!(["rule.again", "rule.nowhere", "rule.suppressed"])
+        );
         assert!(
             retire[0]["text"]
                 .as_str()
                 .expect("text")
-                .contains("rule.again repeats rule.held; rule.nowhere reads no file"),
+                .contains("rule.again repeats rule.held; rule.nowhere reads no file; rule.suppressed is suppressed 2 times and held in 1 file"),
             "{}",
             retire[0]
         );
@@ -348,7 +378,7 @@ fn each_surface_names_the_rules_worth_retiring_and_the_verdict_holds() {
     let page = repo.run(&["dash", "--format", "markdown"]);
     let page = String::from_utf8_lossy(&page.stdout);
     assert!(
-        page.contains("**[retire]** 2 rules are worth retiring"),
+        page.contains("**[retire]** 3 rules are worth retiring"),
         "{page}"
     );
 
@@ -374,6 +404,11 @@ fn each_surface_names_the_rules_worth_retiring_and_the_verdict_holds() {
     );
     let nowhere = repo.ok(&["explain", "rule.nowhere"]);
     assert_eq!(nowhere["data"]["retire_candidates"], json!([expected[1]]));
+    let suppressed = repo.ok(&["explain", "rule.suppressed"]);
+    assert_eq!(
+        suppressed["data"]["retire_candidates"],
+        json!([expected[2]])
+    );
 }
 
 #[test]

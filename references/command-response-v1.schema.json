@@ -85,7 +85,9 @@
       "required": ["rule", "reason", "why", "retire", "instead"],
       "properties": {
         "rule": { "type": "string", "description": "The rule worth retiring." },
-        "reason": { "enum": ["duplicate", "scope_rot"], "description": "duplicate: it runs the same check (enforcer, paths, exclusions and mode) as the rule in of, unless that check is a whetstone/checks/ script that reads $WH_RULE; scope_rot: it reads no file in the repository, so it cannot flag." },
+        "reason": { "enum": ["duplicate", "scope_rot", "fought_not_followed"], "description": "duplicate: it runs the same check (enforcer, paths, exclusions and mode) as the rule in of, unless that check is a whetstone/checks/ script that reads $WH_RULE; scope_rot: it reads no file in the repository, so it cannot flag; fought_not_followed: a lint rule whose exact-code inline suppressions in scope (suppressions) outnumber the files in scope that carry none (held)." },
+        "suppressions": { "type": "integer", "minimum": 0, "description": "For fought_not_followed: the inline suppressions of its code in scope." },
+        "held": { "type": "integer", "minimum": 0, "description": "For fought_not_followed: the files in scope that carry no suppression." },
         "of": { "type": "string", "description": "For a duplicate: the rule already running the same check." },
         "why": { "type": "string", "description": "The reason as a sentence, with its evidence." },
         "retire": { "type": "string", "description": "The wh change --retire command a person runs to retire it." },
