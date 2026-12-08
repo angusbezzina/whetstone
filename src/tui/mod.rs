@@ -17,7 +17,9 @@ pub mod render;
 pub mod theme;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
@@ -26,6 +28,7 @@ use crate::domain::{
     ActorKind, Criterion, Enforcer, ExampleVerdict, RuleExample, Strength, RUBRIC_CRITERIA,
 };
 use crate::projection::page::PageView;
+use crate::service::check::history::LastFlaggedNote;
 use crate::service::{
     ChangeDefinition, ChangeKind, ChangeRequest, CheckRequest, CommandService, GateMode,
     InitAction, InitRequest, RuleFields, ServiceRequest, ServiceResponse, ServiceState,
@@ -123,6 +126,63 @@ pub enum Overlay {
     Help { scroll: u16 },
 }
 
+/// When each rule last flagged (`wh explain <rule>`'s `last_flagged`), keyed
+/// by rule digest. The replay takes up to a second per AST rule, so it never
+/// runs as the dashboard opens: it runs on a thread when a rule's own view is
+/// opened, and the view shows nothing for the rule until it is back.
+#[derive(Debug, Default)]
+pub struct LastFlaggedCache {
+    notes: HashMap<String, Option<LastFlaggedNote>>,
+    pending: Option<(String, mpsc::Receiver<Option<LastFlaggedNote>>)>,
+}
+
+impl LastFlaggedCache {
+    /// The note for a rule's digest, when it has come back with one.
+    pub fn note(&self, digest: &str) -> Option<&LastFlaggedNote> {
+        self.notes.get(digest).and_then(Option::as_ref)
+    }
+
+    /// Whether a replay is still running.
+    pub fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Take a finished replay, then start one for the rule on view
+    /// (`id` at `digest`) when it has none and none is running.
+    fn refresh(&mut self, project_dir: &Path, on_view: Option<(&str, &str)>) {
+        if let Some((digest, receiver)) = &self.pending {
+            match receiver.try_recv() {
+                Ok(note) => {
+                    self.notes.insert(digest.clone(), note);
+                    self.pending = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.notes.insert(digest.clone(), None);
+                    self.pending = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+            }
+        }
+        let Some((id, digest)) = on_view else {
+            return;
+        };
+        if self.notes.contains_key(digest) {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let root = project_dir.to_path_buf();
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            let note = crate::rulebook::load(&root).ok().and_then(|book| {
+                let entry = book.rules.iter().find(|entry| entry.id.as_str() == id)?;
+                crate::service::check::history::last_flagged(&root, &entry.id, &entry.rule)
+            });
+            let _ = sender.send(note);
+        });
+        self.pending = Some((digest.to_string(), receiver));
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepAction {
     Continue,
@@ -154,6 +214,7 @@ pub struct App {
     pub status: Option<StatusBanner>,
     pub refused_draft: Option<String>,
     pub anim: Animator,
+    pub last_flagged: LastFlaggedCache,
 }
 
 impl App {
@@ -198,7 +259,25 @@ impl App {
             status: None,
             refused_draft: None,
             anim,
+            last_flagged: LastFlaggedCache::default(),
         }
+    }
+
+    /// Take a finished last-flagged replay and start one for the rule on
+    /// view, when it is a rule's own view (never a list or the overview).
+    pub fn refresh_last_flagged(&mut self) {
+        let on_view = match &self.current {
+            Page::Rule { id, .. } => {
+                find_rule(&self.page, id).map(|r| (r.id.clone(), r.digest.clone()))
+            }
+            _ => None,
+        };
+        self.last_flagged.refresh(
+            &self.project_dir,
+            on_view
+                .as_ref()
+                .map(|(id, digest)| (id.as_str(), digest.as_str())),
+        );
     }
 
     pub fn editable(&self) -> bool {
@@ -1769,6 +1848,7 @@ pub fn run(project_dir: &Path, read_only: bool, actor: ActorKind) -> i32 {
     };
     let mut terminal = ratatui::init();
     let result = loop {
+        app.refresh_last_flagged();
         if let Err(error) = terminal.draw(|frame| app.draw(frame)) {
             break Err(error.to_string());
         }

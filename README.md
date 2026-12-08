@@ -151,6 +151,8 @@ A rule that runs the same check as another (the same enforcer over the same file
 
 Rules already in the rulebook that are worth retiring are named once wherever you look: a closing `Worth retiring:` line in `wh check`, a Health item in `wh dash` and the bare `wh` map, and the reason with the exact command in `wh explain <rule>` (`data.retire_candidates` in the JSON). Each carries one mechanical reason, never a score: **duplicate** (it repeats another rule's check, so every break is reported twice), **scope rot** (it reads no file, so it cannot flag) or **fought, not followed** (a lint rule whose inline suppressions outnumber the files that hold it without one). A candidate never changes a verdict or enters `findings.json`, nothing is said when there are none, and only a person retires a rule (`wh change --retire <id> --rationale <why>`).
 
+To see which rules do the work, `wh explain <rule>` says when an AST rule last flagged in the last 50 commits (`Last flagged: <sha> (<date>) <subject>`, `data.last_flagged`), and the bottom of the rule's view in `wh dash` shows the same line; a `whetstone/checks/` script rule gets the `wh check --rule <id> --history 50` command instead, and other enforcers get nothing. It is information only: it never makes a rule worth retiring or changes a verdict.
+
 You can also seed rules from built-in templates (`wh change --template list`), prose (`--from-file CONTRIBUTING.md`), diffs (`--from-diff HEAD`), findings (`--from-finding <fingerprint>`), or shareable rule packs (`--import-pack rust|typescript|python|<path-or-url>` and `--export-pack`; [schema](references/rule-pack-v2.schema.json)). See [CLI patterns](skills/whetstone/references/cli-patterns.md) for the full recipe reference.
 
 ---

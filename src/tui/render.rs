@@ -1396,6 +1396,48 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
         }
     }
 
+    // 5. When the rule last flagged, last on the view: one line, and nothing
+    //    at all for an enforcer history cannot replay.
+    if let Some(note) = app.last_flagged.note(&r.digest) {
+        use crate::service::check::history::{not_in_last, short_sha, LastFlaggedNote};
+        const LABEL: &str = "  Last flagged  ";
+        let note_w = width.saturating_sub(LABEL.chars().count() + 2).max(16);
+        lines.push(Line::from(""));
+        match note {
+            LastFlaggedNote::Flagged {
+                commit,
+                at,
+                subject,
+                ..
+            } => {
+                let text = format!(
+                    "{} · {} · {subject}",
+                    short_sha(commit),
+                    at.get(..10).unwrap_or(at)
+                );
+                lines.push(Line::from(vec![
+                    Span::styled(LABEL, theme.dim()),
+                    Span::styled(truncate(&text, note_w), theme.fg()),
+                ]));
+            }
+            LastFlaggedNote::NotFlagged { commits_inspected } => {
+                let text = not_in_last(*commits_inspected).replacen('n', "N", 1);
+                lines.push(Line::from(vec![
+                    Span::styled(LABEL, theme.dim()),
+                    Span::styled(text, theme.dim()),
+                ]));
+            }
+            LastFlaggedNote::NotReplayed { command } => push_wrapped_styled_prefix(
+                &mut lines,
+                command,
+                note_w,
+                Span::styled(LABEL, theme.dim()),
+                Span::raw(" ".repeat(LABEL.chars().count())),
+                theme.code(),
+            ),
+        }
+    }
+
     (lines, selected_line)
 }
 
