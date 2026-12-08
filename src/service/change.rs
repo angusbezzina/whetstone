@@ -420,7 +420,17 @@ fn from_diff(
                 matching.len()
             ));
         }
+        let draft = matching
+            .is_empty()
+            .then(|| uncovered_draft(spec, &hunks, &paths, request.record_id.as_deref(), left_out));
         let mut actions = follow_ups;
+        if let Some(draft) = &draft {
+            response.summary.push_str(&format!(
+                " No rule reads the corrected files: complete the draft of a new rule (data.draft_rule) with what only you can say, then preview it.{}",
+                draft_gap(spec, draft)
+            ));
+            actions.push(draft["command"].as_str().unwrap_or_default().to_string());
+        }
         actions.append(&mut response.permitted_actions);
         response.permitted_actions = actions;
         response.data = json!({
@@ -437,6 +447,9 @@ fn from_diff(
             "left_out": left_out,
             "written": false,
         });
+        if let Some(draft) = draft {
+            response.data["draft_rule"] = draft;
+        }
         return response;
     };
     if response.data.is_null() {
@@ -629,6 +642,97 @@ fn matching_rules(root: &Path, spec: &str, paths: &[String]) -> (Vec<Value>, Vec
         actions.push(command);
     }
     (matching, actions)
+}
+
+/// The command that drafts a new rule from a correction no rule reads: the
+/// lines each hunk removed as flag examples and the lines it added as pass
+/// examples, each at its hunk's file, `--path` set to the diff's files, and
+/// `<...>` placeholders for what only the author can say (the statement, the
+/// reason, the principle, the strength and the enforcer). Nothing is
+/// guessed. The hunks are taken as `--append-examples` takes them: the first
+/// [`MAX_DIFF_HUNKS`].
+fn uncovered_draft(
+    spec: &str,
+    hunks: &[Hunk],
+    paths: &[String],
+    record_id: Option<&str>,
+    left_out: usize,
+) -> Value {
+    use super::command_line::quote;
+    let id = record_id.map_or_else(|| "rule.<name>".to_string(), quote);
+    let mut command = format!(
+        "wh change --kind rule --record-id {id} --content <what must hold> --rationale <why> --serves <principle id> --strength <must|should> --ast <query with @match> --language <language>"
+    );
+    for path in paths {
+        command.push_str(&format!(" --path {}", quote(path)));
+    }
+    let mut flags = 0;
+    let mut passes = 0;
+    for (verdict, count, reason) in [
+        (
+            "flag",
+            &mut flags,
+            format!("What the reviewer corrected in {spec}."),
+        ),
+        ("pass", &mut passes, format!("The correction in {spec}.")),
+    ] {
+        for hunk in hunks.iter().take(MAX_DIFF_HUNKS) {
+            let lines = if verdict == "flag" {
+                &hunk.removed
+            } else {
+                &hunk.added
+            };
+            if lines.trim().is_empty() {
+                continue;
+            }
+            command.push_str(&format!(
+                " --{verdict}-example {} --{verdict}-path {} --{verdict}-reason {}",
+                quote(lines.trim_end_matches('\n')),
+                quote(&hunk.path),
+                quote(&reason)
+            ));
+            *count += 1;
+        }
+    }
+    command.push_str(" --preview");
+    let missing = [("flag", flags), ("pass", passes)]
+        .into_iter()
+        .filter(|(_, count)| *count == 0)
+        .map(|(verdict, _)| verdict)
+        .collect::<Vec<_>>();
+    json!({
+        "source": spec,
+        "command": command,
+        "paths": paths,
+        "flag_examples": flags,
+        "pass_examples": passes,
+        "missing": missing,
+        "left_out": left_out,
+        "placeholders": [
+            "--record-id: the rule's id, when none was given",
+            "--content: what must hold",
+            "--rationale: why it holds",
+            "--serves: the principle it serves (drop the flag when it serves none)",
+            "--strength: must or should",
+            "--ast and --language: the enforcer that tells the removed lines from the added ones, or the --lint/--code, --formatter, --test or --validator flag that fits",
+        ],
+    })
+}
+
+/// What a draft from a diff cannot hold: the side of the correction the diff
+/// does not state, which the author adds.
+fn draft_gap(spec: &str, draft: &Value) -> String {
+    let missing = |verdict: &str| {
+        draft["missing"]
+            .as_array()
+            .is_some_and(|missing| missing.iter().any(|value| value == verdict))
+    };
+    match (missing("flag"), missing("pass")) {
+        (true, true) => format!(" {spec} changes only blank lines, so the draft has no example: add a --flag-example and a --pass-example."),
+        (true, false) => format!(" {spec} removes no line, so the draft has no flag example: add a --flag-example of what the rule must flag."),
+        (false, true) => format!(" {spec} adds no line, so the draft has no pass example: add a --pass-example of what the rule must pass."),
+        (false, false) => String::new(),
+    }
 }
 
 /// The unified diff a spec names: a patch file, a range, or a commit

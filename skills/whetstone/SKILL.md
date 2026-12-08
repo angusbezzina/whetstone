@@ -113,7 +113,7 @@ Never overwrite a rule's existing regression corpus when fixing a false positive
        wh change --from-diff <spec> --append-criterion <N> --kind rule --record-id <rubric-id> --rationale "<why the before flags>" --preview --json
        ```
      - The correction is a trade-off, not a pattern (the reviewer preferred one principle over another): add the `yields_to`, with its reason, to the principle with `wh change --kind principle` (the pointer in `permitted_actions` restates its current trade-offs); a diff has nothing to add there.
-     - A new concern: draft a narrow hard rule (or a boundary validator or lint), or split residual judgment into a soft rubric; validate with `--preview --history 50`.
+     - A new concern: draft a narrow hard rule (or a boundary validator or lint), or split residual judgment into a soft rubric; validate with `--preview --history 50`. When no rule reads the files, `data.draft_rule.command` (also first in `permitted_actions`) already carries the removed lines as `--flag-example`, the added lines as `--pass-example` and the diff's files as `--path`: replace each `<...>` placeholder (id, `--content`, `--rationale`, `--serves`, strength, and the enforcer: `--ast`/`--language` or the flag that fits) and run it. Nothing is guessed: a diff that only adds lines has no flag example (`data.draft_rule.missing`), so add one.
   3. Write the draft and hand off acceptance to a person (Workflow 8).
 - **Soft rubric disagreement (no diff to hand):**
   Append the real boundary case directly to criterion `N` without disturbing other criteria:

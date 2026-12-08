@@ -11,6 +11,17 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ### Added
 
+- `wh change --from-diff <commit>` offers the draft of a new rule when no
+  rule reads the corrected files: the summary says so, and
+  `data.draft_rule.command` (first in `permitted_actions`) is a
+  `wh change --kind rule ... --preview` with the diff's removed lines as
+  flag examples, its added lines as pass examples, each at its file, and
+  `--path` set to the diff's files. What only the author can say (the id,
+  the statement, the reason, the principle, the strength and the enforcer)
+  is a `<...>` placeholder; nothing is guessed. A diff that only adds lines
+  drafts its pass examples and says the flag example is the author's to
+  add. The first 8 hunks are taken, as `--append-examples` takes them.
+  Output for a correction a rule already reads is unchanged.
 - The rules worth retiring are named, each with one mechanical reason and
   the `wh change --retire` command a person runs: a **duplicate** (it runs
   the same enforcer over the same files in the same mode as another rule,
