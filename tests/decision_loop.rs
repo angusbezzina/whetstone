@@ -633,6 +633,145 @@ fn a_correction_finds_the_rules_that_already_read_its_files() {
     assert!(actions
         .iter()
         .any(|action| action.contains("--record-id rule.<name>")));
+    // A covered correction gets no draft of a new rule.
+    assert!(found["data"].get("draft_rule").is_none(), "{found}");
+    assert!(!found["summary"]
+        .as_str()
+        .expect("summary")
+        .contains("No rule reads"));
+    assert!(!actions
+        .iter()
+        .any(|action| action.starts_with("wh change --kind rule")));
+}
+
+/// A rulebook with a principle and no rule, so no rule reads any file.
+fn no_rules() -> Value {
+    json!({
+        "schema": "whetstone.rulebook.v1",
+        "purpose": {"statement": "Ship finished code.", "rationale": "Unfinished code costs the reader."},
+        "principles": [principle("principle.finish", json!({}))],
+        "rules": []
+    })
+}
+
+fn texts(list: &Value) -> Vec<String> {
+    list.as_array()
+        .expect("array")
+        .iter()
+        .map(|item| item.as_str().expect("text").to_string())
+        .collect()
+}
+
+#[test]
+fn a_correction_no_rule_reads_offers_the_draft_of_a_new_rule() {
+    let repo = Repo::new(&no_rules());
+    repo.git(&["checkout", "--quiet", "-b", "review"]);
+    repo.write("src/main.rs", "fn main() {\n    let total = 1;\n}\n");
+    repo.git(&["commit", "--quiet", "-am", "Drop the dbg!"]);
+
+    let found = repo.wh(&["change", "--from-diff", "HEAD"]);
+    assert_eq!(found["state"], "needs_input", "{found}");
+    let summary = found["summary"].as_str().expect("summary");
+    assert!(
+        summary.contains("No rule reads the corrected files"),
+        "{summary}"
+    );
+    assert_eq!(found["data"]["matching_rules"], json!([]));
+    let draft = &found["data"]["draft_rule"];
+    let command = draft["command"].as_str().expect("command");
+    assert_eq!(
+        command,
+        "wh change --kind rule --record-id rule.<name> --content <what must hold> --rationale <why> --serves <principle id> --strength <must|should> --ast <query with @match> --language <language> --path src/main.rs --flag-example '    dbg!(1);' --flag-path src/main.rs --flag-reason 'What the reviewer corrected in HEAD.' --pass-example '    let total = 1;' --pass-path src/main.rs --pass-reason 'The correction in HEAD.' --preview"
+    );
+    assert_eq!(draft["flag_examples"], 1);
+    assert_eq!(draft["pass_examples"], 1);
+    assert_eq!(draft["missing"], json!([]));
+    assert_eq!(draft["paths"], json!(["src/main.rs"]));
+    let actions = texts(&found["permitted_actions"]);
+    assert_eq!(actions[0], command, "{actions:?}");
+
+    // Filled in, the draft runs as it stands and its examples prove the rule.
+    let filled = command
+        .replacen("wh change", "--json change", 1)
+        .replace("rule.<name>", "rule.no-dbg")
+        .replace("<what must hold>", "'No dbg! is left in the source.'")
+        .replace("<why>", "'Debug output is unfinished work.'")
+        .replace("<principle id>", "principle.finish")
+        .replace("<must|should>", "should")
+        .replace("<query with @match>", &format!("'{DBG_QUERY}'"))
+        .replace("<language>", "rust");
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(format!("\"$WH\" {filled}"))
+        .env("WH", env!("CARGO_BIN_EXE_whetstone"))
+        .current_dir(&repo.root)
+        .env("HOME", &repo.home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("run the draft");
+    let previewed: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "expected JSON ({error})\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert_eq!(previewed["state"], "needs_decision", "{previewed:#}");
+    assert_eq!(
+        previewed["data"]["fixtures"][0]["state"], "proven",
+        "{previewed:#}"
+    );
+}
+
+#[test]
+fn a_correction_that_only_adds_lines_drafts_a_pass_example_and_says_so() {
+    let repo = Repo::new(&no_rules());
+    corrected(&repo);
+    let found = repo.wh(&["change", "--from-diff", "HEAD"]);
+    let summary = found["summary"].as_str().expect("summary");
+    assert!(
+        summary.contains("No rule reads the corrected files"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("HEAD removes no line, so the draft has no flag example"),
+        "{summary}"
+    );
+    let draft = &found["data"]["draft_rule"];
+    assert_eq!(draft["flag_examples"], 0);
+    assert_eq!(draft["pass_examples"], 1);
+    assert_eq!(draft["missing"], json!(["flag"]));
+    let command = draft["command"].as_str().expect("command");
+    assert!(!command.contains("--flag-example"), "{command}");
+    assert!(command.ends_with(
+        "--pass-example '    let total = 2;' --pass-path src/main.rs --pass-reason 'The correction in HEAD.' --preview"
+    ), "{command}");
+}
+
+#[test]
+fn a_draft_from_a_large_correction_takes_the_first_hunks_and_says_how_many_it_left_out() {
+    let repo = Repo::new(&no_rules());
+    for index in 0..10 {
+        repo.write(&format!("src/many/f{index}.rs"), "fn a() {}\n");
+    }
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "many files"]);
+    for index in 0..10 {
+        repo.write(&format!("src/many/f{index}.rs"), "fn b() {}\n");
+    }
+    repo.git(&["commit", "--quiet", "-am", "rename them all"]);
+    let found = repo.wh(&["change", "--from-diff", "HEAD"]);
+    assert!(found["summary"]
+        .as_str()
+        .expect("summary")
+        .contains("2 more hunk(s) were left out (the first 8 are taken)."));
+    let draft = &found["data"]["draft_rule"];
+    assert_eq!(draft["flag_examples"], 8);
+    assert_eq!(draft["pass_examples"], 8);
+    assert_eq!(draft["left_out"], 2);
+    assert_eq!(draft["paths"].as_array().expect("paths").len(), 10);
+    let command = draft["command"].as_str().expect("command");
+    assert_eq!(command.matches("--flag-example").count(), 8);
+    assert!(!command.contains("--flag-path src/many/f9.rs"), "{command}");
 }
 
 #[test]

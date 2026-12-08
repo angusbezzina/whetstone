@@ -185,6 +185,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
             candidates,
         )
     };
+    let last_flagged = super::check::history::last_flagged(root, &entry.id, rule);
     let lifecycle = lifecycle(root, entry);
     let principle = principle_of(&book, rule);
     let proof = crate::proof::read(&layout, &entry.id, rule, entry.digest.as_str());
@@ -220,8 +221,12 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     });
     let chain = crate::projection::brief::chain(&book, rule);
     let trajectory_text = format!(
-        "Trajectory: {}\n{}",
+        "Trajectory: {}\n{}{}",
         trajectory.summary_line(),
+        last_flagged
+            .as_ref()
+            .map(|note| format!("{}\n", note.line()))
+            .unwrap_or_default(),
         retire_text(&rule_id, &retire_candidates)
     );
     let text = render_text(
@@ -263,6 +268,9 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "last_changed": decisions.last(),
         "text": text,
     });
+    if let Some(note) = &last_flagged {
+        response.data["last_flagged"] = json!(note);
+    }
     if !retire_candidates.is_empty() {
         response.data["retire_candidates"] = crate::retire::to_json(&retire_candidates);
         for candidate in &retire_candidates {

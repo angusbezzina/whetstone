@@ -56,6 +56,18 @@ pub struct HistoryReport {
     pub truncated: bool,
     pub duration_ms: u64,
     pub samples: Vec<FlaggedCommitSample>,
+    /// The newest commit in the window at which the rule flagged, whether or
+    /// not `samples` (capped, oldest first) still holds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_flagged: Option<LastFlagged>,
+}
+
+/// The newest commit in a replay's window at which the rule flagged.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LastFlagged {
+    pub commit: String,
+    pub at: String,
+    pub subject: String,
 }
 
 impl HistoryReport {
@@ -74,8 +86,13 @@ impl HistoryReport {
             .historical_flag_rate
             .map(|r| format!("{:.1}%", r * 100.0))
             .unwrap_or_else(|| "n/a".into());
+        let last = self
+            .last_flagged
+            .as_ref()
+            .map(|last| format!(", last at {} ({})", short_sha(&last.commit), day(&last.at)))
+            .unwrap_or_default();
         format!(
-            "{}: {}/{} commits in scope, {}/{} flagged ({}), {} fixed later, {} survived to HEAD ({} ms)",
+            "{}: {}/{} commits in scope, {}/{} flagged ({}){last}, {} fixed later, {} survived to HEAD ({} ms)",
             self.rule,
             self.commits_in_scope,
             self.commits_inspected,
@@ -135,6 +152,7 @@ pub fn replay_rule(
             truncated: false,
             duration_ms: started.elapsed().as_millis() as u64,
             samples: Vec::new(),
+            last_flagged: None,
         });
     }
 
@@ -155,6 +173,7 @@ pub fn replay_rule(
             truncated: false,
             duration_ms: started.elapsed().as_millis() as u64,
             samples: Vec::new(),
+            last_flagged: None,
         });
     }
 
@@ -230,6 +249,7 @@ pub fn replay_rule(
     let mut truncated = false;
     let mut seen_signatures: BTreeSet<(String, String)> = BTreeSet::new();
     let mut samples: Vec<FlaggedCommitSample> = Vec::new();
+    let mut last_flagged: Option<LastFlagged> = None;
 
     // Walk oldest -> newest.
     for (commit, map) in per_commit_blobs.into_iter().rev() {
@@ -246,6 +266,11 @@ pub fn replay_rule(
             continue;
         }
         commits_flagged += 1;
+        last_flagged = Some(LastFlagged {
+            commit: commit.sha[..commit.sha.len().min(12)].to_string(),
+            at: commit.date.clone(),
+            subject: commit.subject.clone(),
+        });
         let sigs: BTreeSet<(String, String)> =
             failures.iter().cloned().map(failure_signature).collect();
         let newly_introduced: Vec<(String, String)> =
@@ -294,7 +319,123 @@ pub fn replay_rule(
         truncated,
         duration_ms: started.elapsed().as_millis() as u64,
         samples,
+        last_flagged,
     })
+}
+
+/// How many commits `wh explain <rule>` and the dashboard's rule view replay
+/// to say when a rule last flagged.
+pub const LAST_FLAGGED_WINDOW: usize = 50;
+
+/// When a rule last flagged, as `wh explain <rule>` and the dashboard's rule
+/// view say it. Information only: it never changes a check's verdict, never
+/// makes a rule worth retiring and never runs at a gate.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LastFlaggedNote {
+    /// The newest commit inspected at which an AST rule flagged.
+    Flagged {
+        commit: String,
+        at: String,
+        subject: String,
+        commits_inspected: usize,
+    },
+    /// An AST rule that flagged at none of the commits inspected.
+    NotFlagged { commits_inspected: usize },
+    /// A `whetstone/checks/` script, which is not replayed here because it
+    /// can take many seconds; `command` replays it.
+    NotReplayed { command: String },
+}
+
+impl LastFlaggedNote {
+    /// The one line `wh explain <rule>` prints.
+    pub fn line(&self) -> String {
+        match self {
+            Self::Flagged {
+                commit,
+                at,
+                subject,
+                ..
+            } => format!(
+                "Last flagged: {} ({}) {subject}",
+                short_sha(commit),
+                day(at)
+            ),
+            Self::NotFlagged { commits_inspected } => {
+                format!("Last flagged: {}.", not_in_last(*commits_inspected))
+            }
+            Self::NotReplayed { command } => {
+                format!("Last flagged: a script rule is not replayed here; run {command}")
+            }
+        }
+    }
+}
+
+/// `not in the last N commits`, singular for one.
+pub fn not_in_last(commits: usize) -> String {
+    if commits == 1 {
+        "not in the last commit".into()
+    } else {
+        format!("not in the last {commits} commits")
+    }
+}
+
+/// The first seven characters of a commit id.
+pub fn short_sha(commit: &str) -> &str {
+    &commit[..commit.len().min(7)]
+}
+
+/// The date of an ISO timestamp (`2026-12-01T10:00:00Z` -> `2026-12-01`).
+fn day(at: &str) -> &str {
+    at.get(..10).unwrap_or(at)
+}
+
+/// When `rule` last flagged in the last `LAST_FLAGGED_WINDOW` commits: an
+/// AST rule is replayed, a `whetstone/checks/` script gets the command that
+/// replays it, and every other enforcer gets nothing. Nothing either outside
+/// a Git repository, in a shallow clone, without commits or when the replay
+/// fails.
+pub fn last_flagged(project_root: &Path, id: &RecordId, rule: &Rule) -> Option<LastFlaggedNote> {
+    if !rule.enforcer.runs_staged() || !full_history(project_root) {
+        return None;
+    }
+    if rule.enforcer.is_script() {
+        return Some(LastFlaggedNote::NotReplayed {
+            command: format!(
+                "wh check --rule {} --history {LAST_FLAGGED_WINDOW}",
+                id.as_str()
+            ),
+        });
+    }
+    let report = replay_rule(project_root, id, rule, LAST_FLAGGED_WINDOW).ok()?;
+    if !report.replayable || report.commits_inspected == 0 {
+        return None;
+    }
+    Some(match report.last_flagged {
+        Some(last) => LastFlaggedNote::Flagged {
+            commit: last.commit,
+            at: last.at,
+            subject: last.subject,
+            commits_inspected: report.commits_inspected,
+        },
+        None => LastFlaggedNote::NotFlagged {
+            commits_inspected: report.commits_inspected,
+        },
+    })
+}
+
+/// Whether `project_root` is in a Git repository with its full history.
+fn full_history(project_root: &Path) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(project_root)
+        .args(["rev-parse", "--is-shallow-repository"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "false"
+        })
 }
 
 fn failure_signature(failure: ArtifactFailure) -> (String, String) {
