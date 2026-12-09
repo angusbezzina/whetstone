@@ -291,7 +291,7 @@ pub(crate) fn findings(
                 .campaign_for(rule)
                 .map(|entry| entry.id.as_str().to_string()),
             category: category.map(|category| category.id.clone()),
-            owner: category.and_then(|category| category.owner.clone()),
+            owner: category.and_then(|category| category.first_owner().map(str::to_string)),
             count: None,
             tolerated: None,
             sites: Vec::new(),

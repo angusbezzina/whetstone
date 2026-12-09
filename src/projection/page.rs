@@ -1115,7 +1115,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 .iter()
                 .map(|category| CategoryView {
                     id: category.id.clone(),
-                    owner: category.owner.clone(),
+                    owner: category.first_owner().map(str::to_string),
                     statement: category.statement.clone(),
                     principles: book
                         .principles
@@ -1138,7 +1138,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
             category: entry.principle.category.clone(),
             owner: book
                 .and_then(|book| book.category(entry.principle.category.as_deref()?))
-                .and_then(|category| category.owner.clone()),
+                .and_then(|category| category.first_owner().map(str::to_string)),
             campaign: entry
                 .principle
                 .campaign

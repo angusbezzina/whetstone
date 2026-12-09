@@ -211,3 +211,71 @@ fn mode_and_batch_read_and_write_their_file_names() {
         "by-file"
     );
 }
+
+#[test]
+fn category_owners_read_write_and_validate() {
+    // (a) single owner string reads and writes back unchanged.
+    let single_raw = r#"{"id":"quality","owner":"@a"}"#;
+    let single: Category = serde_json::from_str(single_raw).expect("single owner");
+    assert_eq!(single.owners, vec!["@a"]);
+    assert_eq!(single.first_owner(), Some("@a"));
+    single.validate().expect("valid");
+    assert_eq!(serde_json::to_string(&single).expect("write"), single_raw);
+
+    // (b) multiple owners round-trip byte-identical in order.
+    let multi_raw = r#"{"id":"quality","owners":["@b","@a"]}"#;
+    let multi: Category = serde_json::from_str(multi_raw).expect("multiple owners");
+    assert_eq!(multi.owners, vec!["@b", "@a"]);
+    assert_eq!(multi.first_owner(), Some("@b"));
+    multi.validate().expect("valid");
+    assert_eq!(serde_json::to_string(&multi).expect("write"), multi_raw);
+
+    // (g) one-element owners list reads and normalises to owner on write.
+    let one_list: Category =
+        serde_json::from_str(r#"{"id":"quality","owners":["@a"]}"#).expect("one-element list");
+    assert_eq!(one_list.owners, vec!["@a"]);
+    assert_eq!(serde_json::to_string(&one_list).expect("write"), single_raw);
+
+    // Unowned category omits both keys.
+    let unowned: Category = serde_json::from_str(r#"{"id":"quality"}"#).expect("unowned");
+    assert!(unowned.owners.is_empty());
+    assert_eq!(unowned.first_owner(), None);
+    assert_eq!(
+        serde_json::to_string(&unowned).expect("write"),
+        r#"{"id":"quality"}"#
+    );
+
+    // (c) empty owners list is refused.
+    let empty_err = serde_json::from_str::<Category>(r#"{"id":"quality","owners":[]}"#)
+        .expect_err("empty owners refused")
+        .to_string();
+    assert!(empty_err.contains("must not be empty"), "{empty_err}");
+
+    // (d) owner and owners together are refused.
+    let both_err =
+        serde_json::from_str::<Category>(r#"{"id":"quality","owner":"@a","owners":["@b"]}"#)
+            .expect_err("both owner and owners refused")
+            .to_string();
+    assert!(both_err.contains("not both"), "{both_err}");
+
+    // (e) duplicate owners are refused with the uniqueness message.
+    let dup: Category =
+        serde_json::from_str(r#"{"id":"quality","owners":["@a","@a"]}"#).expect("parse dup");
+    let dup_err = dup.validate().expect_err("dup refused").to_string();
+    assert!(dup_err.contains("unique"), "{dup_err}");
+
+    // (f) 16 owners accepted, 17 owners refused.
+    let sixteen = Category {
+        id: "quality".into(),
+        owners: (1..=16).map(|n| format!("@owner-{n}")).collect(),
+        statement: None,
+    };
+    sixteen.validate().expect("16 owners allowed");
+    let seventeen = Category {
+        id: "quality".into(),
+        owners: (1..=17).map(|n| format!("@owner-{n}")).collect(),
+        statement: None,
+    };
+    let max_err = seventeen.validate().expect_err("17 refused").to_string();
+    assert!(max_err.contains("at most 16"), "{max_err}");
+}

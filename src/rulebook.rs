@@ -1359,4 +1359,76 @@ mod tests {
         assert!(error(&value)
             .starts_with("principles[0].source.id: not-a-principle is not a principle"));
     }
+
+    #[test]
+    fn category_owners_round_trip_and_reject_invalid_shapes() {
+        // Single-owner category in a rulebook is byte-identical on read + write.
+        let single_fixture = r#"{
+  "schema": "whetstone.rulebook.v1",
+  "purpose": {
+    "statement": "Keep the build green."
+  },
+  "categories": [
+    {
+      "id": "quality",
+      "owner": "@a",
+      "statement": "Code quality."
+    }
+  ],
+  "principles": [],
+  "rules": []
+}
+"#;
+        let book = parse(single_fixture, Revision::Uncommitted).expect("single owner rulebook");
+        assert_eq!(book.categories[0].owners, vec!["@a"]);
+        assert_eq!(render(&book).expect("render"), single_fixture);
+
+        // Two-owner category round-trips byte-identical in order.
+        let multi_fixture = r#"{
+  "schema": "whetstone.rulebook.v1",
+  "purpose": {
+    "statement": "Keep the build green."
+  },
+  "categories": [
+    {
+      "id": "quality",
+      "owners": ["@a", "@b"],
+      "statement": "Code quality."
+    }
+  ],
+  "principles": [],
+  "rules": []
+}
+"#;
+        let book = parse(multi_fixture, Revision::Uncommitted).expect("multi owner rulebook");
+        assert_eq!(book.categories[0].owners, vec!["@a", "@b"]);
+        assert_eq!(render(&book).expect("render"), multi_fixture);
+
+        // One-element owners list reads and normalises to owner on write.
+        let mut value = rulebook();
+        value["categories"] = json!([{"id": "quality", "owners": ["@a"]}]);
+        let book = read(&value).expect("one-element owners");
+        assert_eq!(book.categories[0].owners, vec!["@a"]);
+        let rendered = render(&book).expect("render");
+        assert!(rendered.contains("\"owner\": \"@a\""), "{rendered}");
+        assert!(!rendered.contains("\"owners\""), "{rendered}");
+
+        // Invalid shapes are refused with clear paths/messages.
+        let mut value = rulebook();
+        value["categories"] = json!([{"id": "quality", "owners": []}]);
+        assert!(error(&value).contains("must not be empty"));
+
+        let mut value = rulebook();
+        value["categories"] = json!([{"id": "quality", "owner": "@a", "owners": ["@b"]}]);
+        assert!(error(&value).contains("not both"));
+
+        let mut value = rulebook();
+        value["categories"] = json!([{"id": "quality", "owners": ["@a", "@a"]}]);
+        assert!(error(&value).contains("unique"));
+
+        let mut value = rulebook();
+        let seventeen: Vec<String> = (1..=17).map(|n| format!("@u{n}")).collect();
+        value["categories"] = json!([{"id": "quality", "owners": seventeen}]);
+        assert!(error(&value).contains("at most 16"));
+    }
 }

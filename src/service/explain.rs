@@ -585,8 +585,7 @@ fn explain_principle(
             "Category: {}{}\n",
             category.id,
             category
-                .owner
-                .as_deref()
+                .first_owner()
                 .map(|owner| format!(", owned by {owner}"))
                 .unwrap_or_default()
         ));
@@ -658,7 +657,7 @@ fn explain_principle(
         "resolved": {"kind": "principle", "principle": id},
         "principle": rulebook::principle_value(principle),
         "category": category.map(category_value),
-        "owner": category.and_then(|category| category.owner.clone()),
+        "owner": category.and_then(|category| category.first_owner().map(str::to_string)),
         "yields_to": principle.principle.yields_to,
         "yielded_by": yielded_by,
         "chain": chain,
@@ -802,7 +801,7 @@ fn purpose_value(book: &Rulebook) -> Value {
 }
 
 fn category_value(category: &crate::domain::Category) -> Value {
-    json!({"id": category.id, "owner": category.owner, "statement": category.statement})
+    json!({"id": category.id, "owner": category.first_owner(), "statement": category.statement})
 }
 
 /// The commits that set or changed the purpose (`mission` in a file written

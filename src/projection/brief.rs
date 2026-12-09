@@ -587,7 +587,7 @@ fn brief_principle(
         statement: entry.principle.statement.clone(),
         rationale: entry.principle.rationale.clone(),
         category: category.map(|category| category.id.clone()),
-        owner: category.and_then(|category| category.owner.clone()),
+        owner: category.and_then(|category| category.first_owner().map(str::to_string)),
         yields_to: entry
             .principle
             .yields_to
@@ -627,7 +627,7 @@ pub fn chain(book: &Rulebook, rule: &Rule) -> Value {
     let purpose = json!({"statement": book.purpose.statement, "rationale": book.purpose.rationale});
     json!({
         "principle": book.principle_for(rule).map(|entry| json!({"id": entry.id.as_str(), "statement": entry.principle.statement})),
-        "category": book.category_for(rule).map(|category| json!({"id": category.id, "owner": category.owner, "statement": category.statement})),
+        "category": book.category_for(rule).map(|category| json!({"id": category.id, "owner": category.first_owner(), "statement": category.statement})),
         "campaign": book.campaign_for(rule).map(|entry| json!({"id": entry.id.as_str(), "statement": entry.campaign.statement})),
         "purpose": purpose,
         "mission": purpose,

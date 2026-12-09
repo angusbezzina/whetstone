@@ -1918,9 +1918,12 @@ fn category_of(
     let current = book.category(id);
     let category = Category {
         id: id.to_string(),
-        owner: match cleared(hierarchy.owner.as_deref()) {
-            Some(owner) => owner.map(str::to_string),
-            None => current.and_then(|current| current.owner.clone()),
+        owners: match cleared(hierarchy.owner.as_deref()) {
+            Some(Some(owner)) => vec![owner.to_string()],
+            Some(None) => Vec::new(),
+            None => current
+                .map(|current| current.owners.clone())
+                .unwrap_or_default(),
         },
         statement: match request.content.as_deref().map(str::trim) {
             Some("") | None => current.and_then(|current| current.statement.clone()),

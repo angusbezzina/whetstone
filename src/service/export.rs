@@ -324,7 +324,7 @@ pub fn render(
             };
             let owner = book
                 .and_then(|b| b.category(principle.category.as_deref()?))
-                .and_then(|cat| cat.owner.as_deref());
+                .and_then(|cat| cat.first_owner());
             let _ = write!(
                 out,
                 "<div class=principle id=\"{}\"><h3>{}</h3><div class=meta>",
