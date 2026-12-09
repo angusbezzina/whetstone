@@ -789,8 +789,11 @@ fn render_category_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>
         Span::raw("  "),
         Span::styled(chap.title.clone(), theme.bold()),
     ];
-    if let Some(owner) = &chap.owner {
-        head.push(Span::styled(format!(" · {owner}"), theme.dim()));
+    if !chap.owners.is_empty() {
+        head.push(Span::styled(
+            format!(" · {}", chap.owners.join(", ")),
+            theme.dim(),
+        ));
     }
 
     let mut lines = vec![Line::from(""), Line::from(head)];
@@ -2067,9 +2070,10 @@ fn campaign_measure_label(camp: &crate::projection::page::CampaignView) -> Strin
 }
 
 fn category_summary(chap: &Chapter) -> String {
-    match (&chap.owner, &chap.statement) {
-        (Some(owner), Some(stmt)) => format!("{owner} · {stmt}"),
-        (Some(owner), None) => owner.clone(),
+    let owners = (!chap.owners.is_empty()).then(|| chap.owners.join(", "));
+    match (owners, &chap.statement) {
+        (Some(owners), Some(stmt)) => format!("{owners} · {stmt}"),
+        (Some(owners), None) => owners,
         (None, Some(stmt)) => stmt.clone(),
         (None, None) => String::new(),
     }

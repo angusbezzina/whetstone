@@ -175,11 +175,12 @@ holds, the gates enforce the principles through the rules.
   `wh change --accept` refuse a rulebook with a gap.
 - Principles carry no strength, priority or metric. Decided by the owner
   on 2026-12-04: a principle may carry a category (a tag, not a level of
-  the tree; the rulebook lists each category with an optional owner, an
-  opaque handle a host resolves) and the principles it yields to, each
-  with a reason. A conflict between two principles is read there, not in
-  the purpose; a yields-to cycle is refused, naming both ids. A finding
-  carries its principle's category and that category's owner.
+  the tree; the rulebook lists each category with optional owners — ordered
+  opaque handles a host resolves, any one of whom may answer) and the
+  principles it yields to, each with a reason. A conflict between two
+  principles is read there, not in the purpose; a yields-to cycle is refused,
+  naming both ids. A finding carries its principle's category and that
+  category's owners (with singular `owner` kept as the first for compatibility).
 - Decided by the owner on 2026-11-30, after a trial that decomposed a
   fuzzy principle into narrow proven rules: what no checker covers stays in
   the principle's text and each rule's rationale, never in a field that
@@ -217,8 +218,9 @@ source order for repeats), `subjectDigest`, `class`, `priority`, `title`,
 `responsibility`, `principle` (the id of the principle the rule serves,
 when the rulebook names one) and, where `sweep_unsure` covers the flag,
 `unsure` with its reason. Added 2026-12-04: `campaign` (the campaign the
-rule or its principle serves), `category` and `owner` (its principle's
-category and that category's owner) where the rulebook names them, and
+rule or its principle serves), `category`, `owners` (its principle's
+category and that category's owners, any one of whom may answer; `owner` is
+the first and kept for compatibility) where the rulebook names them, and
 `count` and `tolerated` on a tolerate rule's one finding.
 
 ### Hosts

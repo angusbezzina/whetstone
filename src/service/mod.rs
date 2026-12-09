@@ -185,23 +185,70 @@ pub enum ChangeKind {
 /// The links of the rulebook's hierarchy, given one by one (`wh change
 /// --campaign ... --category ... --owner ...`, or the page's form): what a
 /// rule or principle serves, a principle's category and what it yields to,
-/// a category's owner and a campaign's status and measures. An edit changes
-/// only the fields given; `none` clears a campaign or a category.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+/// a category's owners and a campaign's status and measures. An edit changes
+/// only the fields given; `none` clears a campaign, a category or a
+/// category's owners.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct HierarchyFields {
     /// The campaign a rule or principle serves, or `none`.
     pub campaign: Option<String>,
     /// A principle's category, or `none`.
     pub category: Option<String>,
-    /// A category's owner (an opaque handle), or `none`.
-    pub owner: Option<String>,
+    /// A category's owners (ordered opaque handles), replacing the ones it
+    /// has; `Some(vec![])` clears them.
+    pub owners: Option<Vec<String>>,
     /// The principles a principle yields to, replacing the ones it has.
     pub yields_to: Option<Vec<crate::domain::YieldsTo>>,
     /// A campaign's status.
     pub status: Option<crate::domain::CampaignStatus>,
     /// The rules a campaign is measured by, replacing the ones it has.
     pub measures: Option<Vec<crate::domain::Measure>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawHierarchyFields {
+    campaign: Option<String>,
+    category: Option<String>,
+    owner: Option<String>,
+    owners: Option<Vec<String>>,
+    yields_to: Option<Vec<crate::domain::YieldsTo>>,
+    status: Option<crate::domain::CampaignStatus>,
+    measures: Option<Vec<crate::domain::Measure>>,
+}
+
+impl<'de> Deserialize<'de> for HierarchyFields {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawHierarchyFields::deserialize(deserializer)?;
+        let owners = match (raw.owner, raw.owners) {
+            (Some(_), Some(_)) => {
+                return Err(serde::de::Error::custom(
+                    "hierarchy has either `owner` or `owners`, not both",
+                ));
+            }
+            (Some(owner), None) => {
+                let trimmed = owner.trim();
+                if trimmed.is_empty() || trimmed == "none" {
+                    Some(Vec::new())
+                } else {
+                    Some(vec![trimmed.to_string()])
+                }
+            }
+            (None, Some(owners)) => Some(owners),
+            (None, None) => None,
+        };
+        Ok(Self {
+            campaign: raw.campaign,
+            category: raw.category,
+            owners,
+            yields_to: raw.yields_to,
+            status: raw.status,
+            measures: raw.measures,
+        })
+    }
 }
 
 impl HierarchyFields {

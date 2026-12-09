@@ -1787,7 +1787,7 @@ fn linked_principle(
         Some(Some(category)) => {
             if book.category(category).is_none() {
                 return Err(format!(
-                    "{category} is not a category in the rulebook; add it first: wh change --kind category --record-id {category} [--owner <handle>]."
+                    "{category} is not a category in the rulebook; add it first: wh change --kind category --record-id {category} [--owner <handle> ...]."
                 ));
             }
             Some(category.to_string())
@@ -1908,7 +1908,7 @@ fn campaign_of(
 }
 
 /// A category as `wh change --kind category` writes it: its id, the
-/// statement given (or the one it had) and its owner.
+/// statement given (or the one it had) and its owners.
 fn category_of(
     request: &ChangeRequest,
     hierarchy: &super::HierarchyFields,
@@ -1916,12 +1916,47 @@ fn category_of(
 ) -> Result<Category, String> {
     let id = request.record_id.as_deref().unwrap_or_default().trim();
     let current = book.category(id);
+    let owners = match &hierarchy.owners {
+        Some(given) => match given.as_slice() {
+            [] => Vec::new(),
+            [single] if matches!(single.trim(), "" | "none") => Vec::new(),
+            handles => {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut parsed = Vec::with_capacity(handles.len());
+                for raw in handles {
+                    let trimmed = raw.trim();
+                    if trimmed == "none" {
+                        return Err(
+                            "--owner: `none` clears owners and cannot be combined with another handle."
+                                .into(),
+                        );
+                    }
+                    if trimmed.is_empty() {
+                        return Err(
+                            "--owner: an owner handle cannot be empty; pass `--owner none` to clear."
+                                .into(),
+                        );
+                    }
+                    if !seen.insert(trimmed.to_string()) {
+                        return Err(format!(
+                            "--owner: duplicate handle `{trimmed}`; a category's owners are unique."
+                        ));
+                    }
+                    parsed.push(trimmed.to_string());
+                }
+                if parsed.len() > 16 {
+                    return Err("--owner: a category has at most 16 owners.".into());
+                }
+                parsed
+            }
+        },
+        None => current
+            .map(|current| current.owners.clone())
+            .unwrap_or_default(),
+    };
     let category = Category {
         id: id.to_string(),
-        owner: match cleared(hierarchy.owner.as_deref()) {
-            Some(owner) => owner.map(str::to_string),
-            None => current.and_then(|current| current.owner.clone()),
-        },
+        owners,
         statement: match request.content.as_deref().map(str::trim) {
             Some("") | None => current.and_then(|current| current.statement.clone()),
             Some(statement) => Some(statement.to_string()),

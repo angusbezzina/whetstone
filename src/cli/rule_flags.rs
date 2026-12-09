@@ -26,7 +26,7 @@ pub(super) enum StatusArg {
 }
 
 /// The hierarchy's links as plain flags: what a rule or principle serves,
-/// a principle's category and what it yields to, a category's owner, a
+/// a principle's category and what it yields to, a category's owners, a
 /// campaign's status and measures.
 #[derive(Debug, Default, Args)]
 pub(super) struct HierarchyFlags {
@@ -38,9 +38,10 @@ pub(super) struct HierarchyFlags {
     #[arg(long, value_name = "CATEGORY", help_heading = "Hierarchy")]
     category: Option<String>,
     /// With --kind category: who is asked about a finding or a decision
-    /// under it (an opaque handle a host reads), or `none`.
-    #[arg(long, value_name = "HANDLE", help_heading = "Hierarchy")]
-    owner: Option<String>,
+    /// under it (an opaque handle a host reads; repeatable, any one may
+    /// answer; the ones given replace the ones it has; none clears them).
+    #[arg(long = "owner", value_name = "HANDLE", help_heading = "Hierarchy")]
+    owners: Vec<String>,
     /// With --kind principle: a principle this one gives way to when they
     /// conflict (repeatable; the ones given replace the ones it has; `none`
     /// clears them). Each needs a --yields-reason, in order.
@@ -116,10 +117,43 @@ impl HierarchyFlags {
                 Some(measures)
             }
         };
+        let owners = match self.owners.as_slice() {
+            [] => None,
+            [single] if matches!(single.trim(), "" | "none") => Some(Vec::new()),
+            given => {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut owners = Vec::with_capacity(given.len());
+                for raw in given {
+                    let trimmed = raw.trim();
+                    if trimmed == "none" {
+                        return Err(
+                            "--owner: `none` clears owners and cannot be combined with another handle."
+                                .into(),
+                        );
+                    }
+                    if trimmed.is_empty() {
+                        return Err(
+                            "--owner: an owner handle cannot be empty; pass `--owner none` to clear."
+                                .into(),
+                        );
+                    }
+                    if !seen.insert(trimmed.to_string()) {
+                        return Err(format!(
+                            "--owner: duplicate handle `{trimmed}`; a category's owners are unique."
+                        ));
+                    }
+                    owners.push(trimmed.to_string());
+                }
+                if owners.len() > 16 {
+                    return Err("--owner: a category has at most 16 owners.".into());
+                }
+                Some(owners)
+            }
+        };
         let fields = HierarchyFields {
             campaign: self.campaign,
             category: self.category,
-            owner: self.owner,
+            owners,
             yields_to,
             status: self.status.map(|status| match status {
                 StatusArg::Active => CampaignStatus::Active,

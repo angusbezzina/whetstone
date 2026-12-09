@@ -97,6 +97,8 @@ pub struct BriefPrinciple {
     pub category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<String>,
     pub yields_to: Vec<BriefYield>,
     /// Pairs whose yielding principle is not briefed, so they are read here
     /// and nowhere else.
@@ -396,9 +398,11 @@ impl BriefView {
         if !self.principles.is_empty() {
             out.push_str("\n## Principles\n\n");
             for principle in &self.principles {
-                let tag = match (&principle.category, &principle.owner) {
-                    (Some(category), Some(owner)) => format!(" ({category}, {owner})"),
-                    (Some(category), None) => format!(" ({category})"),
+                let tag = match (&principle.category, principle.owners.is_empty()) {
+                    (Some(category), false) => {
+                        format!(" ({category}, {})", principle.owners.join(", "))
+                    }
+                    (Some(category), true) => format!(" ({category})"),
                     _ => String::new(),
                 };
                 let _ = writeln!(
@@ -587,7 +591,10 @@ fn brief_principle(
         statement: entry.principle.statement.clone(),
         rationale: entry.principle.rationale.clone(),
         category: category.map(|category| category.id.clone()),
-        owner: category.and_then(|category| category.owner.clone()),
+        owner: category.and_then(|category| category.first_owner().map(str::to_string)),
+        owners: category
+            .map(|category| category.owners.clone())
+            .unwrap_or_default(),
         yields_to: entry
             .principle
             .yields_to
@@ -627,25 +634,36 @@ pub fn chain(book: &Rulebook, rule: &Rule) -> Value {
     let purpose = json!({"statement": book.purpose.statement, "rationale": book.purpose.rationale});
     json!({
         "principle": book.principle_for(rule).map(|entry| json!({"id": entry.id.as_str(), "statement": entry.principle.statement})),
-        "category": book.category_for(rule).map(|category| json!({"id": category.id, "owner": category.owner, "statement": category.statement})),
+        "category": book.category_for(rule).map(|category| json!({"id": category.id, "owner": category.first_owner(), "owners": category.owners, "statement": category.statement})),
         "campaign": book.campaign_for(rule).map(|entry| json!({"id": entry.id.as_str(), "statement": entry.campaign.statement})),
         "purpose": purpose,
         "mission": purpose,
     })
 }
 
-/// The chain on one line: principle (category, owner), campaign.
+/// The chain on one line: principle (category, owners), campaign.
 fn chain_line(chain: &Value) -> String {
     let mut parts = Vec::new();
     match chain["principle"]["id"].as_str() {
         Some(id) => parts.push(match chain["category"]["id"].as_str() {
-            Some(category) => format!(
-                "{id} ({category}{})",
-                chain["category"]["owner"]
-                    .as_str()
-                    .map(|owner| format!(", {owner}"))
-                    .unwrap_or_default()
-            ),
+            Some(category) => {
+                let owners = chain["category"]["owners"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .filter(|joined| !joined.is_empty())
+                    .or_else(|| chain["category"]["owner"].as_str().map(str::to_string));
+                format!(
+                    "{id} ({category}{})",
+                    owners
+                        .map(|owners| format!(", {owners}"))
+                        .unwrap_or_default()
+                )
+            }
             None => id.to_string(),
         }),
         None => parts.push("no principle".into()),

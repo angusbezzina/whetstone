@@ -52,9 +52,12 @@ pub(crate) struct SweepFinding {
     /// The category of the principle the rule serves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) category: Option<String>,
-    /// Who is asked about the category: an opaque handle a host reads.
+    /// Who is asked about the category (first owner, kept for compatibility).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) owner: Option<String>,
+    /// Everyone who may be asked about the category, in order; any one may answer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) owners: Vec<String>,
     /// For a tolerate rule's one finding: the breaks over the tree, and the
     /// count the rule holds.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -291,7 +294,10 @@ pub(crate) fn findings(
                 .campaign_for(rule)
                 .map(|entry| entry.id.as_str().to_string()),
             category: category.map(|category| category.id.clone()),
-            owner: category.and_then(|category| category.owner.clone()),
+            owner: category.and_then(|category| category.first_owner().map(str::to_string)),
+            owners: category
+                .map(|category| category.owners.clone())
+                .unwrap_or_default(),
             count: None,
             tolerated: None,
             sites: Vec::new(),
@@ -593,6 +599,7 @@ mod tests {
             campaign: None,
             category: None,
             owner: None,
+            owners: Vec::new(),
             count: None,
             tolerated: None,
             sites: Vec::new(),

@@ -166,12 +166,12 @@ fn render_hierarchy(out: &mut String, view: &PageView, detail: bool) {
         let _ = writeln!(out, "\n## Categories & Principles");
         let mut categorized_ids = std::collections::BTreeSet::new();
         for category in &view.categories {
-            let owner = category
-                .owner
-                .as_deref()
-                .map(|o| format!(" ({o})"))
-                .unwrap_or_default();
-            let _ = writeln!(out, "\n### Category: `{}`{owner}", category.id);
+            let owners = if category.owners.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", category.owners.join(", "))
+            };
+            let _ = writeln!(out, "\n### Category: `{}`{owners}", category.id);
             if let Some(stmt) = category
                 .statement
                 .as_deref()

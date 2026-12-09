@@ -186,7 +186,10 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         "purpose": {"statement": "Ship code people can trust.", "rationale": "Trust is the product."},
         "campaigns": [{"id": "campaign.green", "statement": "A green tree.", "why": "Red hides news.",
             "status": "retired", "measures": [{"rule": "rule.full", "target": 0}]}],
-        "categories": [{"id": "quality", "owner": "@quality", "statement": "How the code holds up."}],
+        "categories": [
+            {"id": "quality", "owner": "@quality", "statement": "How the code holds up."},
+            {"id": "security", "owners": ["@sec-a", "@sec-b"], "statement": "How the code stays safe."}
+        ],
         "principles": [full_principle, ship],
         "rules": [full_rule],
         "retired": [{"id": "rule.retired", "reason": "Superseded by rule.full."}],
@@ -207,10 +210,13 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         keys(&defs["campaign"]["properties"]),
         keys(&book["campaigns"][0])
     );
-    assert_eq!(
-        keys(&defs["category"]["properties"]),
-        keys(&book["categories"][0])
-    );
+    // A category holds either `owner` or `owners`, not both; together the two
+    // fixture categories cover every property the schema lists.
+    let category_keys: BTreeSet<String> = keys(&book["categories"][0])
+        .into_iter()
+        .chain(keys(&book["categories"][1]))
+        .collect();
+    assert_eq!(keys(&defs["category"]["properties"]), category_keys);
     assert_eq!(keys(&defs["rule"]["properties"]), keys(&book["rules"][0]));
     assert_eq!(
         keys(&defs["principle"]["properties"]),

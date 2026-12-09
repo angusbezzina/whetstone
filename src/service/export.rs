@@ -322,9 +322,10 @@ pub fn render(
                 PrincipleSource::Pack { pack, id, version } => format!("{pack} {id} {version}"),
                 PrincipleSource::Custom => "our own".into(),
             };
-            let owner = book
+            let owners = book
                 .and_then(|b| b.category(principle.category.as_deref()?))
-                .and_then(|cat| cat.owner.as_deref());
+                .map(|cat| cat.owners.as_slice())
+                .unwrap_or(&[]);
             let _ = write!(
                 out,
                 "<div class=principle id=\"{}\"><h3>{}</h3><div class=meta>",
@@ -332,12 +333,19 @@ pub fn render(
                 escape(&principle.statement),
             );
             if let Some(cat) = &principle.category {
-                let _ = write!(
-                    out,
-                    "<span>Category: {}{}</span>",
-                    escape(cat),
-                    owner.map_or_else(String::new, |o| format!(" · {}", escape(o)))
-                );
+                let owners_html = if owners.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " · {}",
+                        owners
+                            .iter()
+                            .map(|o| escape(o))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                let _ = write!(out, "<span>Category: {}{owners_html}</span>", escape(cat));
             }
             if let Some(campaign) = &principle.campaign {
                 let _ = write!(out, "<span>Campaign: {}</span>", escape(campaign.as_str()));
@@ -465,5 +473,30 @@ mod tests {
         assert!(page.contains("&lt;demo&gt; rulebook"));
         assert!(page.contains("a &amp; b"));
         assert_eq!(counts["changelog"], 1);
+    }
+
+    #[test]
+    fn static_export_renders_and_escapes_all_category_owners() {
+        let book = crate::rulebook::parse(
+            r#"{
+                "schema": "whetstone.rulebook.v1",
+                "purpose": {"statement": "Keep code clean."},
+                "categories": [{"id": "quality", "owners": ["@a", "@b", "<team>"]}],
+                "principles": [{
+                    "id": "principle.clean",
+                    "statement": "Stay clean.",
+                    "source": {"kind": "custom"},
+                    "category": "quality"
+                }],
+                "rules": []
+            }"#,
+            crate::rulebook::Revision::Uncommitted,
+        )
+        .expect("parse");
+        let (page, _) = render(Some(&book), "demo", &[]);
+        assert!(
+            page.contains("Category: quality · @a, @b, &lt;team&gt;"),
+            "{page}"
+        );
     }
 }

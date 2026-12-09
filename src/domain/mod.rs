@@ -185,31 +185,108 @@ impl Campaign {
 }
 
 /// A tag principles share (not a level of the tree), and who is asked
-/// about a finding or a decision under it: an opaque handle a host reads.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// about a finding or a decision under it: ordered opaque handles a host
+/// reads; any one may answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Category {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
+    pub owners: Vec<String>,
     /// What the category covers, in a line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statement: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCategory {
+    id: String,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    owners: Option<Vec<String>>,
+    #[serde(default)]
+    statement: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for Category {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawCategory::deserialize(deserializer)?;
+        let owners = match (raw.owner, raw.owners) {
+            (Some(_), Some(_)) => {
+                return Err(serde::de::Error::custom(
+                    "a category has either `owner` or `owners`, not both",
+                ));
+            }
+            (Some(owner), None) => vec![owner],
+            (None, Some(owners)) => {
+                if owners.is_empty() {
+                    return Err(serde::de::Error::custom(
+                        "a category's `owners` list must not be empty; omit it when unowned",
+                    ));
+                }
+                owners
+            }
+            (None, None) => Vec::new(),
+        };
+        Ok(Self {
+            id: raw.id,
+            owners,
+            statement: raw.statement,
+        })
+    }
+}
+
+impl Serialize for Category {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        let field_count =
+            1 + usize::from(!self.owners.is_empty()) + usize::from(self.statement.is_some());
+        let mut state = serializer.serialize_struct("Category", field_count)?;
+        state.serialize_field("id", &self.id)?;
+        match self.owners.as_slice() {
+            [] => {}
+            [owner] => state.serialize_field("owner", owner)?,
+            owners => state.serialize_field("owners", owners)?,
+        }
+        if let Some(statement) = &self.statement {
+            state.serialize_field("statement", statement)?;
+        }
+        state.end()
+    }
+}
+
 impl Category {
+    /// The first owner handle, if any.
+    pub fn first_owner(&self) -> Option<&str> {
+        self.owners.first().map(String::as_str)
+    }
+
     pub(crate) fn validate(&self) -> Result<(), DomainError> {
         if !valid_tag(&self.id) {
             return Err(DomainError::InvalidField(
                 "a category id is 1 to 64 lowercase letters, digits, dots, dashes or underscores",
             ));
         }
-        if let Some(owner) = &self.owner {
+        if self.owners.len() > 16 {
+            return Err(DomainError::InvalidField(
+                "a category has at most 16 owners",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for owner in &self.owners {
             require_text(owner)?;
             if owner.len() > 200 || owner.contains('\n') {
                 return Err(DomainError::InvalidField(
                     "a category owner is one line of at most 200 bytes",
                 ));
+            }
+            if !seen.insert(owner.trim()) {
+                return Err(DomainError::InvalidField("a category's owners are unique"));
             }
         }
         if let Some(statement) = &self.statement {

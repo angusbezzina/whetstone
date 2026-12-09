@@ -46,7 +46,7 @@
       "items": {
         "$ref": "#/$defs/category"
       },
-      "description": "Tags principles share, each with the owner asked about a finding or decision under it. Absent when none."
+      "description": "Tags principles share, each with the owners asked about a finding or decision under it. Absent when none."
     },
     "principles": {
       "type": "array",
@@ -644,6 +644,12 @@
       "required": [
         "id"
       ],
+      "not": {
+        "required": [
+          "owner",
+          "owners"
+        ]
+      },
       "properties": {
         "id": {
           "type": "string",
@@ -653,7 +659,19 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
-          "description": "Who is asked: an opaque handle a host reads."
+          "description": "Who is asked when there is one owner: an opaque handle a host reads."
+        },
+        "owners": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "description": "Who is asked, in order: opaque handles a host reads; any one may answer."
         },
         "statement": {
           "$ref": "#/$defs/nonempty"

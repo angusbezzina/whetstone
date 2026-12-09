@@ -47,7 +47,7 @@ and what must not move.
 - **Findings.** `src/service/check/findings.rs` writes `findings.json`
   ([schema](references/findings-v1.schema.json)): `fingerprint`,
   `subjectDigest`, `class`, `priority`, `title`, `responsibility`, and when
-  present `principle`, `unsure`, `campaign`, `category`, `owner`, `count`
+  present `principle`, `unsure`, `campaign`, `category`, `owner`, `owners`, `count`
   and `tolerated` (a tolerate rule's one finding), `sites` (a batched or
   tolerate rule's finding) and `fix`. The shape is a contract: add fields, never change one.
 - **The envelope.** `src/service/mod.rs` builds

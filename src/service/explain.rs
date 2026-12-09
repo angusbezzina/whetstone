@@ -581,15 +581,12 @@ fn explain_principle(
         .as_deref()
         .and_then(|category| book.category(category));
     if let Some(category) = category {
-        text.push_str(&format!(
-            "Category: {}{}\n",
-            category.id,
-            category
-                .owner
-                .as_deref()
-                .map(|owner| format!(", owned by {owner}"))
-                .unwrap_or_default()
-        ));
+        let owned = if category.owners.is_empty() {
+            String::new()
+        } else {
+            format!(", owned by {}", category.owners.join(", "))
+        };
+        text.push_str(&format!("Category: {}{owned}\n", category.id));
     }
     for yielded in &principle.principle.yields_to {
         text.push_str(&format!(
@@ -658,7 +655,8 @@ fn explain_principle(
         "resolved": {"kind": "principle", "principle": id},
         "principle": rulebook::principle_value(principle),
         "category": category.map(category_value),
-        "owner": category.and_then(|category| category.owner.clone()),
+        "owner": category.and_then(|category| category.first_owner().map(str::to_string)),
+        "owners": category.map(|category| category.owners.clone()).unwrap_or_default(),
         "yields_to": principle.principle.yields_to,
         "yielded_by": yielded_by,
         "chain": chain,
@@ -802,7 +800,7 @@ fn purpose_value(book: &Rulebook) -> Value {
 }
 
 fn category_value(category: &crate::domain::Category) -> Value {
-    json!({"id": category.id, "owner": category.owner, "statement": category.statement})
+    json!({"id": category.id, "owner": category.first_owner(), "owners": category.owners, "statement": category.statement})
 }
 
 /// The commits that set or changed the purpose (`mission` in a file written
@@ -861,11 +859,20 @@ fn chain_text(chain: &Value) -> String {
     let category = chain["category"]["id"]
         .as_str()
         .map(|category| {
+            let owners = chain["category"]["owners"]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .filter(|joined| !joined.is_empty())
+                .or_else(|| chain["category"]["owner"].as_str().map(str::to_string));
             format!(
                 " (category {category}{})",
-                chain["category"]["owner"]
-                    .as_str()
-                    .map(|owner| format!(", owned by {owner}"))
+                owners
+                    .map(|owners| format!(", owned by {owners}"))
                     .unwrap_or_default()
             )
         })

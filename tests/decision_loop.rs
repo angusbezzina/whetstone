@@ -1042,3 +1042,64 @@ fn the_decision_loop_walks_brief_check_capture_and_ci() {
     let quiet = repo.run(&["--json", "explain", "--for", "docs/new.md"]);
     assert!(!summary_wanted(&quiet.stdout));
 }
+
+#[test]
+fn check_judgement_carries_category_owner_and_owners() {
+    let mut multi = book();
+    multi["categories"] = json!([
+        {"id": "quality", "owners": ["@a", "@b"]}
+    ]);
+    // Give principle.clear (which rule.small-functions serves) the quality category.
+    multi["principles"][0]["category"] = json!("quality");
+    let repo = Repo::new(&multi);
+
+    let check = repo.wh(&["check"]);
+    assert_eq!(check["state"], "success", "{check}");
+    let judgement = check["data"]["judgement"].as_array().expect("judgement");
+    assert_eq!(judgement.len(), 1, "{judgement:?}");
+    assert_eq!(judgement[0]["id"], "rule.small-functions");
+    assert_eq!(judgement[0]["category"], "quality");
+    assert_eq!(judgement[0]["owner"], "@a");
+    assert_eq!(judgement[0]["owners"], json!(["@a", "@b"]));
+
+    // When the rubric's principle has no category, category/owner are null and owners is [].
+    let uncat_repo = Repo::new(&book());
+    let uncat_check = uncat_repo.wh(&["check"]);
+    let uncat_j = &uncat_check["data"]["judgement"][0];
+    assert!(uncat_j["category"].is_null(), "{uncat_j}");
+    assert!(uncat_j["owner"].is_null(), "{uncat_j}");
+    assert_eq!(uncat_j["owners"], json!([]));
+}
+
+#[test]
+fn brief_markdown_and_explain_text_list_every_category_owner() {
+    let mut multi = book();
+    multi["categories"] = json!([
+        {"id": "quality", "owners": ["@a", "@b"]}
+    ]);
+    let repo = Repo::new(&multi);
+
+    let markdown = repo.markdown(&["explain", "--for", "src/main.rs"]);
+    assert!(
+        markdown.contains("`principle.finish` (quality, @a, @b)"),
+        "{markdown}"
+    );
+
+    let brief_json = repo.wh(&["explain", "--for", "src/main.rs"]);
+    let brief_text = brief_json["data"]["text"].as_str().expect("text");
+    assert!(
+        brief_text.contains("principle.finish (quality, @a, @b)"),
+        "{brief_text}"
+    );
+
+    let explained = repo.wh(&["explain", "principle.finish"]);
+    let explain_text = explained["data"]["text"].as_str().expect("text");
+    assert!(
+        explain_text.contains("Category: quality, owned by @a, @b"),
+        "{explain_text}"
+    );
+    assert!(
+        explain_text.contains("(category quality, owned by @a, @b)"),
+        "{explain_text}"
+    );
+}

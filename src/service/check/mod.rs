@@ -620,6 +620,7 @@ pub(crate) fn judgement_json(rulebook: &Rulebook, selected: &SelectedRule) -> Va
         Enforcer::Rubric { scope, criteria } => (scope.as_str(), criteria.as_slice()),
         _ => ("", &[][..]),
     };
+    let category = rulebook.category_for(rule);
     json!({
         "id": selected.id.as_str(),
         "statement": rule.statement,
@@ -633,6 +634,9 @@ pub(crate) fn judgement_json(rulebook: &Rulebook, selected: &SelectedRule) -> Va
         "exclude": rule.exclusions(),
         "principle": rulebook.principle_for(rule).map(|entry| entry.id.as_str()),
         "campaign": rulebook.campaign_for(rule).map(|entry| entry.id.as_str()),
+        "category": category.map(|category| category.id.as_str()),
+        "owner": category.and_then(|category| category.first_owner()),
+        "owners": category.map(|category| category.owners.as_slice()).unwrap_or(&[]),
     })
 }
 

@@ -9,6 +9,37 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Added
+
+- **Several owners on a rulebook category:** a category now holds an ordered,
+  unique list of up to 16 opaque owner handles, any one of whom may answer.
+  `wh change --kind category --record-id <id> --owner @a --owner @b` replaces
+  the category's owners in the order given, `--owner none` clears them, and
+  omitting `--owner` keeps the current list; duplicate handles, empty handles,
+  `none` combined with another handle, or more than 16 handles are refused
+  before writing. In `whetstone/rulebook.json`, a single-owner category keeps
+  writing `"owner": "<handle>"` byte-for-byte unchanged, two or more owners
+  write `"owners": [...]`, and legacy `"owner"` keeps reading. Compatibility:
+  a binary older than this release refuses a rulebook whose category uses
+  `owners`; single-owner rulebooks are unaffected.
+- **Emitted `owners` across contracts and rubric judgement:** every record
+  that carries `owner` (`findings.json`, `wh explain --for`/`--base`,
+  `wh explain <principle|rule>`, and `wh dash --json` / bare `wh`) now carries
+  `owners` (the full ordered list) beside `owner`. Each `wh check --json`
+  `data.judgement` entry also carries `category`, `owner`, and `owners` so a
+  host can route a rubric question to any owner without a second call.
+- **Human surfaces show and edit every owner:** the interactive `wh dash` TUI
+  (category views, search, inline form, and `$EDITOR` draft), `wh dash --format
+  markdown`, `wh explain` text and `--format markdown`, the bare `wh` map, and
+  `wh dash --export` static HTML all display every owner in order, and the TUI
+  category form accepts comma-separated handles (blank clears).
+
+### Deprecated
+
+- The singular `owner` field in `findings.json` and the command envelope is
+  the category's first owner and is kept for at least one release for
+  compatibility; hosts should read `owners` and route to any of them.
+
 ## [0.24.0] - 2026-12-08
 
 ### Added

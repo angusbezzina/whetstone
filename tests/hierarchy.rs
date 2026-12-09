@@ -609,3 +609,258 @@ fn a_campaign_only_measured_is_not_idle_and_one_with_nothing_is() {
     let explained = repo.wh(&["explain", "campaign.no-debug"]);
     assert_eq!(explained["data"]["idle"], true, "{explained}");
 }
+
+#[test]
+fn category_owner_flag_is_repeatable_replaces_clears_and_refuses_bad_input() {
+    let repo = Repo::new(&book(vec![tolerate_rule(2)]), &dbg_lines(0));
+
+    // Setting two owners writes "owners": ["@a", "@b"].
+    let two = repo.wh(&[
+        "change",
+        "--kind",
+        "category",
+        "--record-id",
+        "quality",
+        "--owner",
+        "@a",
+        "--owner",
+        "@b",
+    ]);
+    assert_eq!(two["state"], "success", "{two}");
+    let cat = &repo.rulebook()["categories"][0];
+    assert_eq!(cat["id"], "quality");
+    assert_eq!(cat["owners"], json!(["@a", "@b"]));
+    assert!(cat.get("owner").is_none(), "{cat}");
+
+    // Editing statement without --owner keeps ["@a", "@b"].
+    let keep = repo.wh(&[
+        "change",
+        "--kind",
+        "category",
+        "--record-id",
+        "quality",
+        "--content",
+        "New statement",
+    ]);
+    assert_eq!(keep["state"], "success", "{keep}");
+    let cat = &repo.rulebook()["categories"][0];
+    assert_eq!(cat["owners"], json!(["@a", "@b"]));
+    assert_eq!(cat["statement"], "New statement");
+
+    // Commit so we can check git diff stays empty on refused commands.
+    let accept = repo.wh(&["change", "--accept", "--rationale", "Set two owners."]);
+    assert_eq!(accept["state"], "success", "{accept}");
+
+    // Duplicate handle exits non-zero, rulebook unchanged, error names --owner and duplicate.
+    let dup_out = Command::new(env!("CARGO_BIN_EXE_whetstone"))
+        .args([
+            "change",
+            "--kind",
+            "category",
+            "--record-id",
+            "quality",
+            "--owner",
+            "@a",
+            "--owner",
+            "@a",
+        ])
+        .current_dir(&repo.root)
+        .env("HOME", &repo.home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("run wh");
+    assert!(!dup_out.status.success(), "duplicate must fail");
+    let dup_msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&dup_out.stdout),
+        String::from_utf8_lossy(&dup_out.stderr)
+    );
+    assert!(
+        dup_msg.contains("--owner") && dup_msg.contains("@a"),
+        "{dup_msg}"
+    );
+    assert!(repo.git(&["diff"]).is_empty(), "rulebook must be unchanged");
+
+    // `none` combined with another handle exits non-zero and names `none`.
+    let none_mix_out = Command::new(env!("CARGO_BIN_EXE_whetstone"))
+        .args([
+            "change",
+            "--kind",
+            "category",
+            "--record-id",
+            "quality",
+            "--owner",
+            "none",
+            "--owner",
+            "@a",
+        ])
+        .current_dir(&repo.root)
+        .env("HOME", &repo.home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("run wh");
+    assert!(!none_mix_out.status.success(), "none + handle must fail");
+    let none_mix_msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&none_mix_out.stdout),
+        String::from_utf8_lossy(&none_mix_out.stderr)
+    );
+    assert!(none_mix_msg.contains("none"), "{none_mix_msg}");
+    assert!(repo.git(&["diff"]).is_empty(), "rulebook must be unchanged");
+
+    // Single owner replaces the list and writes "owner": "@c" (no "owners").
+    let one = repo.wh(&[
+        "change",
+        "--kind",
+        "category",
+        "--record-id",
+        "quality",
+        "--owner",
+        "@c",
+    ]);
+    assert_eq!(one["state"], "success", "{one}");
+    let cat = &repo.rulebook()["categories"][0];
+    assert_eq!(cat["owner"], "@c");
+    assert!(cat.get("owners").is_none(), "{cat}");
+
+    // `--owner none` leaves neither owner nor owners key.
+    let cleared = repo.wh(&[
+        "change",
+        "--kind",
+        "category",
+        "--record-id",
+        "quality",
+        "--owner",
+        "none",
+    ]);
+    assert_eq!(cleared["state"], "success", "{cleared}");
+    let cat = &repo.rulebook()["categories"][0];
+    assert!(cat.get("owner").is_none(), "{cat}");
+    assert!(cat.get("owners").is_none(), "{cat}");
+
+    // `wh change --help` documents --owner as repeatable.
+    let help = Command::new(env!("CARGO_BIN_EXE_whetstone"))
+        .args(["change", "--help"])
+        .output()
+        .expect("help");
+    assert!(help.status.success());
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help_text.contains("--owner <HANDLE>")
+            && help_text.contains("repeatable")
+            && help_text.contains("any one may answer"),
+        "{help_text}"
+    );
+}
+
+#[test]
+fn emitted_json_carries_owners_beside_owner_for_multi_single_and_unowned_categories() {
+    let findings_schema: Value =
+        serde_json::from_str(include_str!("../references/findings-v1.schema.json"))
+            .expect("findings schema");
+    let schema_props = findings_schema["items"]["properties"]
+        .as_object()
+        .expect("schema properties");
+
+    // 1. Two-owner category: owners == ["@a", "@b"], owner == "@a".
+    let mut multi = book(vec![tolerate_rule(3)]);
+    multi["categories"] = json!([
+        {"id": "quality", "owners": ["@a", "@b"], "statement": "How the code holds up."}
+    ]);
+    let repo = Repo::new(&multi, &dbg_lines(2));
+
+    let sweep = repo.wh(&["check", "--sweep"]);
+    let findings: Value =
+        serde_json::from_str(sweep["data"]["findings_json"].as_str().expect("findings"))
+            .expect("array");
+    let finding = &findings[0];
+    assert_eq!(finding["owner"], "@a");
+    assert_eq!(finding["owners"], json!(["@a", "@b"]));
+    for key in finding.as_object().expect("finding object").keys() {
+        assert!(
+            schema_props.contains_key(key),
+            "finding key `{key}` is missing from findings-v1.schema.json"
+        );
+    }
+
+    let dash = repo.wh(&["dash"]);
+    let current = &dash["data"]["current"];
+    assert_eq!(current["categories"][0]["owner"], "@a");
+    assert_eq!(current["categories"][0]["owners"], json!(["@a", "@b"]));
+    assert_eq!(current["principles"][0]["owner"], "@a");
+    assert_eq!(current["principles"][0]["owners"], json!(["@a", "@b"]));
+
+    let explained = repo.wh(&["explain", "principle.finish"]);
+    assert_eq!(explained["data"]["owner"], "@a");
+    assert_eq!(explained["data"]["owners"], json!(["@a", "@b"]));
+    assert_eq!(explained["data"]["category"]["owner"], "@a");
+    assert_eq!(explained["data"]["category"]["owners"], json!(["@a", "@b"]));
+    assert_eq!(explained["data"]["chain"]["category"]["owner"], "@a");
+    assert_eq!(
+        explained["data"]["chain"]["category"]["owners"],
+        json!(["@a", "@b"])
+    );
+
+    let rule_explained = repo.wh(&["explain", "rule.no-dbg"]);
+    assert_eq!(rule_explained["data"]["chain"]["category"]["owner"], "@a");
+    assert_eq!(
+        rule_explained["data"]["chain"]["category"]["owners"],
+        json!(["@a", "@b"])
+    );
+
+    let brief = repo.wh(&["explain", "--for", "src/main.rs"]);
+    assert_eq!(brief["data"]["principles"][0]["owner"], "@a");
+    assert_eq!(
+        brief["data"]["principles"][0]["owners"],
+        json!(["@a", "@b"])
+    );
+    assert_eq!(
+        brief["data"]["rules"][0]["chain"]["category"]["owners"],
+        json!(["@a", "@b"])
+    );
+
+    // 2. Single-owner category: owner == "@a", owners == ["@a"].
+    let mut single = book(vec![tolerate_rule(3)]);
+    single["categories"] = json!([
+        {"id": "quality", "owner": "@a", "statement": "How the code holds up."}
+    ]);
+    let single_repo = Repo::new(&single, &dbg_lines(2));
+    let single_sweep = single_repo.wh(&["check", "--sweep"]);
+    let single_findings: Value = serde_json::from_str(
+        single_sweep["data"]["findings_json"]
+            .as_str()
+            .expect("findings"),
+    )
+    .expect("array");
+    assert_eq!(single_findings[0]["owner"], "@a");
+    assert_eq!(single_findings[0]["owners"], json!(["@a"]));
+    let single_brief = single_repo.wh(&["explain", "--for", "src/main.rs"]);
+    assert_eq!(single_brief["data"]["principles"][0]["owner"], "@a");
+    assert_eq!(
+        single_brief["data"]["principles"][0]["owners"],
+        json!(["@a"])
+    );
+
+    // 3. Unowned category: neither owner nor owners present in findings.json or brief principle.
+    let mut unowned = book(vec![tolerate_rule(3)]);
+    unowned["categories"] = json!([
+        {"id": "quality", "statement": "How the code holds up."}
+    ]);
+    let unowned_repo = Repo::new(&unowned, &dbg_lines(2));
+    let unowned_sweep = unowned_repo.wh(&["check", "--sweep"]);
+    let unowned_findings: Value = serde_json::from_str(
+        unowned_sweep["data"]["findings_json"]
+            .as_str()
+            .expect("findings"),
+    )
+    .expect("array");
+    assert!(unowned_findings[0].get("owner").is_none());
+    assert!(unowned_findings[0].get("owners").is_none());
+    let unowned_brief = unowned_repo.wh(&["explain", "--for", "src/main.rs"]);
+    assert!(unowned_brief["data"]["principles"][0]
+        .get("owner")
+        .is_none());
+    assert!(unowned_brief["data"]["principles"][0]
+        .get("owners")
+        .is_none());
+}
