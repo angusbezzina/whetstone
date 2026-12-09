@@ -45,7 +45,7 @@ pub enum Page {
 pub struct Chapter {
     pub id: String,
     pub title: String,
-    pub owner: Option<String>,
+    pub owners: Vec<String>,
     pub statement: Option<String>,
     pub principle_ids: Vec<String>,
     pub unlinked_rule_ids: Vec<String>,
@@ -177,7 +177,7 @@ pub fn chapters(page: &PageView) -> Vec<Chapter> {
         out.push(Chapter {
             id: cat.id.clone(),
             title: title_case(&cat.id),
-            owner: cat.owner.clone(),
+            owners: cat.owners.clone(),
             statement: cat.statement.clone(),
             principle_ids,
             unlinked_rule_ids: Vec::new(),
@@ -202,7 +202,7 @@ pub fn chapters(page: &PageView) -> Vec<Chapter> {
         out.push(Chapter {
             id: UNCATEGORIZED_ID.into(),
             title,
-            owner: None,
+            owners: Vec::new(),
             statement: None,
             principle_ids: uncategorized,
             unlinked_rule_ids: Vec::new(),
@@ -222,7 +222,7 @@ pub fn chapters(page: &PageView) -> Vec<Chapter> {
             } else {
                 "Unlinked Rules".into()
             },
-            owner: None,
+            owners: Vec::new(),
             statement: Some("Rules that do not serve a named principle yet.".into()),
             principle_ids: Vec::new(),
             unlinked_rule_ids: unlinked,
@@ -311,9 +311,10 @@ pub fn page_targets(view: &PageView, current: &Page, search: &str) -> Vec<PageTa
             // 2. Categories (multi-category repos) OR Principles (0-1 category repos)
             if has_multiple_categories(view) {
                 for chap in chapters(view) {
-                    let owner = chap.owner.as_deref().unwrap_or("");
                     let stmt = chap.statement.as_deref().unwrap_or("");
-                    if matches(&[&chap.id, &chap.title, owner, stmt]) {
+                    let mut haystack = vec![chap.id.as_str(), chap.title.as_str(), stmt];
+                    haystack.extend(chap.owners.iter().map(String::as_str));
+                    if matches(&haystack) {
                         items.push(PageTarget::Category(chap.id));
                     }
                 }

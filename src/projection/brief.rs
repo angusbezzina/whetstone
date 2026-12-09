@@ -398,9 +398,11 @@ impl BriefView {
         if !self.principles.is_empty() {
             out.push_str("\n## Principles\n\n");
             for principle in &self.principles {
-                let tag = match (&principle.category, &principle.owner) {
-                    (Some(category), Some(owner)) => format!(" ({category}, {owner})"),
-                    (Some(category), None) => format!(" ({category})"),
+                let tag = match (&principle.category, principle.owners.is_empty()) {
+                    (Some(category), false) => {
+                        format!(" ({category}, {})", principle.owners.join(", "))
+                    }
+                    (Some(category), true) => format!(" ({category})"),
                     _ => String::new(),
                 };
                 let _ = writeln!(
@@ -639,18 +641,29 @@ pub fn chain(book: &Rulebook, rule: &Rule) -> Value {
     })
 }
 
-/// The chain on one line: principle (category, owner), campaign.
+/// The chain on one line: principle (category, owners), campaign.
 fn chain_line(chain: &Value) -> String {
     let mut parts = Vec::new();
     match chain["principle"]["id"].as_str() {
         Some(id) => parts.push(match chain["category"]["id"].as_str() {
-            Some(category) => format!(
-                "{id} ({category}{})",
-                chain["category"]["owner"]
-                    .as_str()
-                    .map(|owner| format!(", {owner}"))
-                    .unwrap_or_default()
-            ),
+            Some(category) => {
+                let owners = chain["category"]["owners"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .filter(|joined| !joined.is_empty())
+                    .or_else(|| chain["category"]["owner"].as_str().map(str::to_string));
+                format!(
+                    "{id} ({category}{})",
+                    owners
+                        .map(|owners| format!(", {owners}"))
+                        .unwrap_or_default()
+                )
+            }
             None => id.to_string(),
         }),
         None => parts.push("no principle".into()),

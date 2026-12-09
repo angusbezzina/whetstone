@@ -118,6 +118,10 @@ fn rich_rulebook() -> Value {
             {
                 "id": "maintainability",
                 "owner": "@dx-team"
+            },
+            {
+                "id": "security",
+                "owners": ["@a", "@b"]
             }
         ],
         "principles": [
@@ -302,6 +306,7 @@ fn piped_dash_format_markdown_emits_lossless_hierarchy_not_json() {
         md.contains("### Category: `maintainability` (@dx-team)"),
         "{md}"
     );
+    assert!(md.contains("### Category: `security` (@a, @b)"), "{md}");
     assert!(md.contains("#### `principle.no-unfinished-work`"), "{md}");
     assert!(md.contains("campaign: `campaign.zero-debug`"), "{md}");
     assert!(md.contains("#### `principle.clear-api-names`"), "{md}");

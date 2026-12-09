@@ -245,8 +245,18 @@ pub(super) fn map(current: &Value) -> String {
         for principle in principles {
             let id = text(principle, "id");
             let served = list(&principle["served_by"]);
-            let tag = match (principle["category"].as_str(), principle["owner"].as_str()) {
-                (Some(category), Some(owner)) => format!(" [{category} · {owner}]"),
+            let owners = principle["owners"]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .filter(|joined| !joined.is_empty())
+                .or_else(|| principle["owner"].as_str().map(str::to_string));
+            let tag = match (principle["category"].as_str(), owners.as_deref()) {
+                (Some(category), Some(owners)) => format!(" [{category} · {owners}]"),
                 (Some(category), None) => format!(" [{category}]"),
                 _ => String::new(),
             };

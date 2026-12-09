@@ -1559,3 +1559,114 @@ fn inline_editors_wrap_whetstone_chrome_and_edit_mission_principles_and_rules() 
         "Inline soft rule edit updated Rubric Scope:\n{soft_after}"
     );
 }
+
+#[test]
+fn category_inline_editor_sets_and_clears_multiple_owners_and_search_matches_any_owner() {
+    let temp = rich_repo();
+    let root = temp.path();
+
+    // Add a second category so Home renders the multi-category list and search exercises it.
+    wh_ok(
+        root,
+        &[
+            "change",
+            "--kind",
+            "category",
+            "--record-id",
+            "security",
+            "--owner",
+            "@sec-lead",
+        ],
+    );
+
+    let page = whetstone::service::load_page(root).expect("load page");
+    let mut app = App::from_page(
+        root.to_path_buf(),
+        page,
+        false,
+        ActorKind::Person,
+        Theme { color: true },
+        Animator::settled(),
+    );
+    app.turn_to(
+        Page::Category {
+            id: "clarity".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+
+    // 1. Open inline editor on clarity, build save plan with "@a, @b", verify ChangeRequest shape.
+    app.handle_key(key(KeyCode::Char('e')));
+    // Tab from Description to Owners field.
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for ch in "@a, @b".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    if let Overlay::InlineEditor(ref form) = app.overlay {
+        let plan =
+            whetstone::tui::editor::build_inline_change(form, &app.page, root, ActorKind::Person)
+                .expect("save plan");
+        assert_eq!(
+            plan.request
+                .hierarchy
+                .as_ref()
+                .and_then(|h| h.owners.clone()),
+            Some(vec!["@a".to_string(), "@b".to_string()])
+        );
+    } else {
+        panic!("expected InlineEditor overlay");
+    }
+
+    // Submit via Enter (writes through CommandService) and verify rendered category view.
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    let cat_screen = render_text(&app, 104, 30);
+    assert!(
+        cat_screen.contains("@a, @b"),
+        "Category page must display all owners:\n{cat_screen}"
+    );
+
+    // Verify Home search matches the second owner "@b".
+    let targets = whetstone::tui::book::page_targets(&app.page, &Page::Contents, "@b");
+    assert!(
+        targets.iter().any(
+            |t| matches!(t, whetstone::tui::book::PageTarget::Category(id) if id == "clarity")
+        ),
+        "Search should match second owner @b: {targets:?}"
+    );
+
+    // 2. Open inline editor on clarity again and clear Owners -> HierarchyFields.owners == Some([]).
+    app.turn_to(
+        Page::Category {
+            id: "clarity".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    app.handle_key(key(KeyCode::Char('e')));
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    if let Overlay::InlineEditor(ref form) = app.overlay {
+        let plan =
+            whetstone::tui::editor::build_inline_change(form, &app.page, root, ActorKind::Person)
+                .expect("clear plan");
+        assert_eq!(
+            plan.request
+                .hierarchy
+                .as_ref()
+                .and_then(|h| h.owners.clone()),
+            Some(Vec::new())
+        );
+    } else {
+        panic!("expected InlineEditor overlay");
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    let cleared_cat = app
+        .page
+        .categories
+        .iter()
+        .find(|c| c.id == "clarity")
+        .expect("clarity");
+    assert!(cleared_cat.owners.is_empty(), "{cleared_cat:?}");
+}

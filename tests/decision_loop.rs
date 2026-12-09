@@ -1070,3 +1070,36 @@ fn check_judgement_carries_category_owner_and_owners() {
     assert!(uncat_j["owner"].is_null(), "{uncat_j}");
     assert_eq!(uncat_j["owners"], json!([]));
 }
+
+#[test]
+fn brief_markdown_and_explain_text_list_every_category_owner() {
+    let mut multi = book();
+    multi["categories"] = json!([
+        {"id": "quality", "owners": ["@a", "@b"]}
+    ]);
+    let repo = Repo::new(&multi);
+
+    let markdown = repo.markdown(&["explain", "--for", "src/main.rs"]);
+    assert!(
+        markdown.contains("`principle.finish` (quality, @a, @b)"),
+        "{markdown}"
+    );
+
+    let brief_json = repo.wh(&["explain", "--for", "src/main.rs"]);
+    let brief_text = brief_json["data"]["text"].as_str().expect("text");
+    assert!(
+        brief_text.contains("principle.finish (quality, @a, @b)"),
+        "{brief_text}"
+    );
+
+    let explained = repo.wh(&["explain", "principle.finish"]);
+    let explain_text = explained["data"]["text"].as_str().expect("text");
+    assert!(
+        explain_text.contains("Category: quality, owned by @a, @b"),
+        "{explain_text}"
+    );
+    assert!(
+        explain_text.contains("(category quality, owned by @a, @b)"),
+        "{explain_text}"
+    );
+}

@@ -456,10 +456,10 @@ pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineE
                         false,
                     ),
                     FormField::new(
-                        "owner",
-                        "Owner",
-                        "Optional owner handle (e.g. @platform-team). Leave blank to clear.",
-                        existing.and_then(|c| c.owner.clone()).unwrap_or_default(),
+                        "owners",
+                        "Owners",
+                        "Optional comma-separated owner handles (e.g. @alice, @bob); any one may answer. Leave blank to clear.",
+                        existing.map(|c| c.owners.join(", ")).unwrap_or_default(),
                         false,
                     ),
                 ],
@@ -580,9 +580,9 @@ pub fn inline_editor_for_new(
                     false,
                 ),
                 FormField::new(
-                    "owner",
-                    "Owner",
-                    "Optional owner handle (e.g. @platform-team).",
+                    "owners",
+                    "Owners",
+                    "Optional comma-separated owner handles (e.g. @alice, @bob); any one may answer.",
                     "",
                     false,
                 ),
@@ -1062,10 +1062,10 @@ pub fn build_inline_change(
         EditorTarget::Category { id } => {
             let existing = page.categories.iter().find(|c| c.id == *id);
             let statement = val("statement");
-            let owner_val = val("owner");
-            let owners = if !owner_val.is_empty() {
-                Some(vec![owner_val])
-            } else if existing.and_then(|c| c.owner.as_deref()).is_some() {
+            let parsed_owners = parse_owners_input(&val("owners"));
+            let owners = if !parsed_owners.is_empty() {
+                Some(parsed_owners)
+            } else if existing.is_some_and(|c| !c.owners.is_empty()) {
                 Some(Vec::new())
             } else {
                 None
@@ -1159,9 +1159,9 @@ pub fn build_inline_change(
         EditorTarget::NewCategory => {
             let id = val("record_id");
             let statement = val("statement");
-            let owner_val = val("owner");
+            let parsed_owners = parse_owners_input(&val("owners"));
             let hierarchy = HierarchyFields {
-                owners: (!owner_val.is_empty()).then(|| vec![owner_val]),
+                owners: (!parsed_owners.is_empty()).then_some(parsed_owners),
                 ..HierarchyFields::default()
             };
             Ok(InlineSavePlan {
@@ -1371,10 +1371,18 @@ impl NewRecordKind {
             Self::SoftRubric => "Soft rubric (3-criterion starter, judged by host)",
             Self::Principle => "Principle (with optional category and campaign)",
             Self::Campaign => "Campaign (target under the purpose, with optional measures)",
-            Self::Category => "Category (tag for principles, with owner handle)",
+            Self::Category => "Category (tag for principles, with owner handles)",
             Self::Purpose => "Purpose (where this project is headed)",
         }
     }
+}
+
+fn parse_owners_input(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Wire shape edited in `$EDITOR` and converted directly into `ChangeRequest`.
@@ -1420,7 +1428,7 @@ pub fn template_for_new(kind: NewRecordKind, serves_principle: Option<&str>) -> 
             "record_id": "architecture",
             "content": "Architectural boundaries and clarity.",
             "hierarchy": {
-                "owner": "@team-handle"
+                "owners": ["@team-handle"]
             }
         }),
         NewRecordKind::Principle => json!({
@@ -1572,7 +1580,7 @@ pub fn template_for_edit(page: &PageView, current: &Page) -> Option<String> {
                     "record_id": category.id,
                     "content": category.statement,
                     "hierarchy": {
-                        "owner": category.owner,
+                        "owners": category.owners,
                     }
                 })
             } else if id == UNCATEGORIZED_ID || id == UNLINKED_ID {
@@ -1583,7 +1591,7 @@ pub fn template_for_edit(page: &PageView, current: &Page) -> Option<String> {
                     "record_id": id,
                     "content": null,
                     "hierarchy": {
-                        "owner": null,
+                        "owners": [],
                     }
                 })
             }
