@@ -128,8 +128,14 @@ fn hierarchy_flags(fields: &crate::service::HierarchyFields, args: &mut Vec<Stri
     if let Some(category) = &fields.category {
         flag("category", category);
     }
-    if let Some(owner) = &fields.owner {
-        flag("owner", owner);
+    match fields.owners.as_deref() {
+        Some([]) => flag("owner", "none"),
+        Some(owners) => {
+            for owner in owners {
+                flag("owner", owner);
+            }
+        }
+        None => {}
     }
     match fields.yields_to.as_deref() {
         Some([]) => flag("yields-to", "none"),
@@ -437,6 +443,26 @@ mod tests {
         assert_eq!(
             change_command(&category).expect("expressible"),
             "wh change --kind category --record-id security --owner @sec"
+        );
+        let multi_owner = ChangeRequest {
+            kind: Some(ChangeKind::Category),
+            record_id: Some("security".into()),
+            hierarchy: hierarchy(serde_json::json!({"owners": ["@a", "@b"]})),
+            ..ChangeRequest::default()
+        };
+        assert_eq!(
+            change_command(&multi_owner).expect("expressible"),
+            "wh change --kind category --record-id security --owner @a --owner @b"
+        );
+        let cleared_owner = ChangeRequest {
+            kind: Some(ChangeKind::Category),
+            record_id: Some("security".into()),
+            hierarchy: hierarchy(serde_json::json!({"owners": []})),
+            ..ChangeRequest::default()
+        };
+        assert_eq!(
+            change_command(&cleared_owner).expect("expressible"),
+            "wh change --kind category --record-id security --owner none"
         );
         let tolerate = ChangeRequest {
             kind: Some(ChangeKind::Rule),

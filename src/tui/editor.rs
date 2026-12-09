@@ -1063,15 +1063,15 @@ pub fn build_inline_change(
             let existing = page.categories.iter().find(|c| c.id == *id);
             let statement = val("statement");
             let owner_val = val("owner");
-            let owner = if !owner_val.is_empty() {
-                Some(owner_val)
+            let owners = if !owner_val.is_empty() {
+                Some(vec![owner_val])
             } else if existing.and_then(|c| c.owner.as_deref()).is_some() {
-                Some("none".into())
+                Some(Vec::new())
             } else {
                 None
             };
             let hierarchy = HierarchyFields {
-                owner,
+                owners,
                 ..HierarchyFields::default()
             };
             Ok(InlineSavePlan {
@@ -1161,7 +1161,7 @@ pub fn build_inline_change(
             let statement = val("statement");
             let owner_val = val("owner");
             let hierarchy = HierarchyFields {
-                owner: (!owner_val.is_empty()).then_some(owner_val),
+                owners: (!owner_val.is_empty()).then(|| vec![owner_val]),
                 ..HierarchyFields::default()
             };
             Ok(InlineSavePlan {

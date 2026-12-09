@@ -609,3 +609,146 @@ fn a_campaign_only_measured_is_not_idle_and_one_with_nothing_is() {
     let explained = repo.wh(&["explain", "campaign.no-debug"]);
     assert_eq!(explained["data"]["idle"], true, "{explained}");
 }
+
+#[test]
+fn category_owner_flag_is_repeatable_replaces_clears_and_refuses_bad_input() {
+    let repo = Repo::new(&book(vec![tolerate_rule(2)]), &dbg_lines(0));
+
+    // Setting two owners writes "owners": ["@a", "@b"].
+    let two = repo.wh(&[
+        "change",
+        "--kind",
+        "category",
+        "--record-id",
+        "quality",
+        "--owner",
+        "@a",
+        "--owner",
+        "@b",
+    ]);
+    assert_eq!(two["state"], "success", "{two}");
+    let cat = &repo.rulebook()["categories"][0];
+    assert_eq!(cat["id"], "quality");
+    assert_eq!(cat["owners"], json!(["@a", "@b"]));
+    assert!(cat.get("owner").is_none(), "{cat}");
+
+    // Editing statement without --owner keeps ["@a", "@b"].
+    let keep = repo.wh(&[
+        "change",
+        "--kind",
+        "category",
+        "--record-id",
+        "quality",
+        "--content",
+        "New statement",
+    ]);
+    assert_eq!(keep["state"], "success", "{keep}");
+    let cat = &repo.rulebook()["categories"][0];
+    assert_eq!(cat["owners"], json!(["@a", "@b"]));
+    assert_eq!(cat["statement"], "New statement");
+
+    // Commit so we can check git diff stays empty on refused commands.
+    let accept = repo.wh(&["change", "--accept", "--rationale", "Set two owners."]);
+    assert_eq!(accept["state"], "success", "{accept}");
+
+    // Duplicate handle exits non-zero, rulebook unchanged, error names --owner and duplicate.
+    let dup_out = Command::new(env!("CARGO_BIN_EXE_whetstone"))
+        .args([
+            "change",
+            "--kind",
+            "category",
+            "--record-id",
+            "quality",
+            "--owner",
+            "@a",
+            "--owner",
+            "@a",
+        ])
+        .current_dir(&repo.root)
+        .env("HOME", &repo.home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("run wh");
+    assert!(!dup_out.status.success(), "duplicate must fail");
+    let dup_msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&dup_out.stdout),
+        String::from_utf8_lossy(&dup_out.stderr)
+    );
+    assert!(
+        dup_msg.contains("--owner") && dup_msg.contains("@a"),
+        "{dup_msg}"
+    );
+    assert!(repo.git(&["diff"]).is_empty(), "rulebook must be unchanged");
+
+    // `none` combined with another handle exits non-zero and names `none`.
+    let none_mix_out = Command::new(env!("CARGO_BIN_EXE_whetstone"))
+        .args([
+            "change",
+            "--kind",
+            "category",
+            "--record-id",
+            "quality",
+            "--owner",
+            "none",
+            "--owner",
+            "@a",
+        ])
+        .current_dir(&repo.root)
+        .env("HOME", &repo.home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("run wh");
+    assert!(!none_mix_out.status.success(), "none + handle must fail");
+    let none_mix_msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&none_mix_out.stdout),
+        String::from_utf8_lossy(&none_mix_out.stderr)
+    );
+    assert!(none_mix_msg.contains("none"), "{none_mix_msg}");
+    assert!(repo.git(&["diff"]).is_empty(), "rulebook must be unchanged");
+
+    // Single owner replaces the list and writes "owner": "@c" (no "owners").
+    let one = repo.wh(&[
+        "change",
+        "--kind",
+        "category",
+        "--record-id",
+        "quality",
+        "--owner",
+        "@c",
+    ]);
+    assert_eq!(one["state"], "success", "{one}");
+    let cat = &repo.rulebook()["categories"][0];
+    assert_eq!(cat["owner"], "@c");
+    assert!(cat.get("owners").is_none(), "{cat}");
+
+    // `--owner none` leaves neither owner nor owners key.
+    let cleared = repo.wh(&[
+        "change",
+        "--kind",
+        "category",
+        "--record-id",
+        "quality",
+        "--owner",
+        "none",
+    ]);
+    assert_eq!(cleared["state"], "success", "{cleared}");
+    let cat = &repo.rulebook()["categories"][0];
+    assert!(cat.get("owner").is_none(), "{cat}");
+    assert!(cat.get("owners").is_none(), "{cat}");
+
+    // `wh change --help` documents --owner as repeatable.
+    let help = Command::new(env!("CARGO_BIN_EXE_whetstone"))
+        .args(["change", "--help"])
+        .output()
+        .expect("help");
+    assert!(help.status.success());
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help_text.contains("--owner <HANDLE>")
+            && help_text.contains("repeatable")
+            && help_text.contains("any one may answer"),
+        "{help_text}"
+    );
+}
