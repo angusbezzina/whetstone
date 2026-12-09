@@ -181,7 +181,7 @@ wh check --sweep > findings.json                   # emit findings for rules bel
 ```
 
 - **Fail-closed:** Unknown or unavailable evidence (broken query, missing tool, timeout, uncommitted rulebook edits under `--ci`) never passes. Failures include repair instructions and the exact recheck command.
-- **Sweeps (`findings.json`):** Emits stable `fingerprint`, `subjectDigest`, `class` (`discuss`, `confirm_first`, `draft_pr`, `merge`), `priority`, rationale, principle/category/owner metadata, and optional `fix` diffs ([schema](references/findings-v1.schema.json)).
+- **Sweeps (`findings.json`):** Emits stable `fingerprint`, `subjectDigest`, `class` (`discuss`, `confirm_first`, `draft_pr`, `merge`), `priority`, rationale, principle/category/owners metadata, and optional `fix` diffs ([schema](references/findings-v1.schema.json)).
 - **Decision brief on pull requests:** When a rubric covers a pull request or a trade-off between principles is in play, the scaffolded `whetstone/policy` job writes `wh explain --base … --format markdown` to the job summary. It needs no extra permission and never changes the verdict; otherwise it writes nothing.
 - **Reusable GitHub Action ([`action.yml`](action.yml)):** Consumes `findings.json` according to each rule's sweep class — opening draft PRs, approval issues, or discussion issues idempotently. Enable the scaffolded `whetstone/work` job by setting repository variable `WHETSTONE_WORK=on`.
 

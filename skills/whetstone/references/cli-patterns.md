@@ -61,7 +61,7 @@ wh change --from-diff HEAD --json
 ```bash
 wh change --kind purpose --content "<where we are headed>" --rationale "<why>"
 wh change --kind campaign --record-id campaign.<name> --content "<target>" --rationale "<why>" --measure rule.<id>=0
-wh change --kind category --record-id <name> --owner '@team-handle'
+wh change --kind category --record-id <name> --owner '@alice' --owner '@bob'   # repeatable, replaces list; any one may answer; --owner none clears
 wh change --kind principle --record-id principle.<name> --content "<principle>" --category <name> --campaign campaign.<name> --yields-to principle.<other> --yields-reason "<why>"
 wh change --kind rule --record-id rule.<id> --tolerate 12
 wh change --retire rule.<id> --rationale "<why retired>"
