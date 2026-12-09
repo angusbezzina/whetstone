@@ -245,6 +245,7 @@ pub struct MeasureView {
 pub struct CategoryView {
     pub id: String,
     pub owner: Option<String>,
+    pub owners: Vec<String>,
     pub statement: Option<String>,
     /// The principles in it, by id.
     pub principles: Vec<String>,
@@ -261,9 +262,10 @@ pub struct PrincipleView {
     pub id: String,
     pub statement: String,
     pub rationale: Option<String>,
-    /// Its category and that category's owner, when the rulebook names one.
+    /// Its category and that category's owners, when the rulebook names one.
     pub category: Option<String>,
     pub owner: Option<String>,
+    pub owners: Vec<String>,
     /// The campaign it serves.
     pub campaign: Option<String>,
     /// The principles it gives way to, with the reason.
@@ -1116,6 +1118,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 .map(|category| CategoryView {
                     id: category.id.clone(),
                     owner: category.first_owner().map(str::to_string),
+                    owners: category.owners.clone(),
                     statement: category.statement.clone(),
                     principles: book
                         .principles
@@ -1139,6 +1142,10 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
             owner: book
                 .and_then(|book| book.category(entry.principle.category.as_deref()?))
                 .and_then(|category| category.first_owner().map(str::to_string)),
+            owners: book
+                .and_then(|book| book.category(entry.principle.category.as_deref()?))
+                .map(|category| category.owners.clone())
+                .unwrap_or_default(),
             campaign: entry
                 .principle
                 .campaign

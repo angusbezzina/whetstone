@@ -97,6 +97,8 @@ pub struct BriefPrinciple {
     pub category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<String>,
     pub yields_to: Vec<BriefYield>,
     /// Pairs whose yielding principle is not briefed, so they are read here
     /// and nowhere else.
@@ -588,6 +590,9 @@ fn brief_principle(
         rationale: entry.principle.rationale.clone(),
         category: category.map(|category| category.id.clone()),
         owner: category.and_then(|category| category.first_owner().map(str::to_string)),
+        owners: category
+            .map(|category| category.owners.clone())
+            .unwrap_or_default(),
         yields_to: entry
             .principle
             .yields_to
@@ -627,7 +632,7 @@ pub fn chain(book: &Rulebook, rule: &Rule) -> Value {
     let purpose = json!({"statement": book.purpose.statement, "rationale": book.purpose.rationale});
     json!({
         "principle": book.principle_for(rule).map(|entry| json!({"id": entry.id.as_str(), "statement": entry.principle.statement})),
-        "category": book.category_for(rule).map(|category| json!({"id": category.id, "owner": category.first_owner(), "statement": category.statement})),
+        "category": book.category_for(rule).map(|category| json!({"id": category.id, "owner": category.first_owner(), "owners": category.owners, "statement": category.statement})),
         "campaign": book.campaign_for(rule).map(|entry| json!({"id": entry.id.as_str(), "statement": entry.campaign.statement})),
         "purpose": purpose,
         "mission": purpose,

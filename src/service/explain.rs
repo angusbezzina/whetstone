@@ -658,6 +658,7 @@ fn explain_principle(
         "principle": rulebook::principle_value(principle),
         "category": category.map(category_value),
         "owner": category.and_then(|category| category.first_owner().map(str::to_string)),
+        "owners": category.map(|category| category.owners.clone()).unwrap_or_default(),
         "yields_to": principle.principle.yields_to,
         "yielded_by": yielded_by,
         "chain": chain,
@@ -801,7 +802,7 @@ fn purpose_value(book: &Rulebook) -> Value {
 }
 
 fn category_value(category: &crate::domain::Category) -> Value {
-    json!({"id": category.id, "owner": category.first_owner(), "statement": category.statement})
+    json!({"id": category.id, "owner": category.first_owner(), "owners": category.owners, "statement": category.statement})
 }
 
 /// The commits that set or changed the purpose (`mission` in a file written

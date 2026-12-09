@@ -131,3 +131,16 @@ fn command_response_schema_documents_additive_gate_telemetry_fields() {
         );
     }
 }
+
+#[test]
+fn findings_schema_defines_owners_array_beside_owner() {
+    let schema: Value = serde_json::from_str(include_str!("../references/findings-v1.schema.json"))
+        .expect("valid JSON");
+    let props = schema["items"]["properties"]
+        .as_object()
+        .expect("properties");
+    assert_eq!(props["owner"]["type"], json!("string"));
+    assert_eq!(props["owners"]["type"], json!("array"));
+    assert_eq!(props["owners"]["minItems"], json!(1));
+    assert_eq!(props["owners"]["items"]["type"], json!("string"));
+}

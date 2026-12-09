@@ -752,3 +752,115 @@ fn category_owner_flag_is_repeatable_replaces_clears_and_refuses_bad_input() {
         "{help_text}"
     );
 }
+
+#[test]
+fn emitted_json_carries_owners_beside_owner_for_multi_single_and_unowned_categories() {
+    let findings_schema: Value =
+        serde_json::from_str(include_str!("../references/findings-v1.schema.json"))
+            .expect("findings schema");
+    let schema_props = findings_schema["items"]["properties"]
+        .as_object()
+        .expect("schema properties");
+
+    // 1. Two-owner category: owners == ["@a", "@b"], owner == "@a".
+    let mut multi = book(vec![tolerate_rule(3)]);
+    multi["categories"] = json!([
+        {"id": "quality", "owners": ["@a", "@b"], "statement": "How the code holds up."}
+    ]);
+    let repo = Repo::new(&multi, &dbg_lines(2));
+
+    let sweep = repo.wh(&["check", "--sweep"]);
+    let findings: Value =
+        serde_json::from_str(sweep["data"]["findings_json"].as_str().expect("findings"))
+            .expect("array");
+    let finding = &findings[0];
+    assert_eq!(finding["owner"], "@a");
+    assert_eq!(finding["owners"], json!(["@a", "@b"]));
+    for key in finding.as_object().expect("finding object").keys() {
+        assert!(
+            schema_props.contains_key(key),
+            "finding key `{key}` is missing from findings-v1.schema.json"
+        );
+    }
+
+    let dash = repo.wh(&["dash"]);
+    let current = &dash["data"]["current"];
+    assert_eq!(current["categories"][0]["owner"], "@a");
+    assert_eq!(current["categories"][0]["owners"], json!(["@a", "@b"]));
+    assert_eq!(current["principles"][0]["owner"], "@a");
+    assert_eq!(current["principles"][0]["owners"], json!(["@a", "@b"]));
+
+    let explained = repo.wh(&["explain", "principle.finish"]);
+    assert_eq!(explained["data"]["owner"], "@a");
+    assert_eq!(explained["data"]["owners"], json!(["@a", "@b"]));
+    assert_eq!(explained["data"]["category"]["owner"], "@a");
+    assert_eq!(explained["data"]["category"]["owners"], json!(["@a", "@b"]));
+    assert_eq!(explained["data"]["chain"]["category"]["owner"], "@a");
+    assert_eq!(
+        explained["data"]["chain"]["category"]["owners"],
+        json!(["@a", "@b"])
+    );
+
+    let rule_explained = repo.wh(&["explain", "rule.no-dbg"]);
+    assert_eq!(rule_explained["data"]["chain"]["category"]["owner"], "@a");
+    assert_eq!(
+        rule_explained["data"]["chain"]["category"]["owners"],
+        json!(["@a", "@b"])
+    );
+
+    let brief = repo.wh(&["explain", "--for", "src/main.rs"]);
+    assert_eq!(brief["data"]["principles"][0]["owner"], "@a");
+    assert_eq!(
+        brief["data"]["principles"][0]["owners"],
+        json!(["@a", "@b"])
+    );
+    assert_eq!(
+        brief["data"]["rules"][0]["chain"]["category"]["owners"],
+        json!(["@a", "@b"])
+    );
+
+    // 2. Single-owner category: owner == "@a", owners == ["@a"].
+    let mut single = book(vec![tolerate_rule(3)]);
+    single["categories"] = json!([
+        {"id": "quality", "owner": "@a", "statement": "How the code holds up."}
+    ]);
+    let single_repo = Repo::new(&single, &dbg_lines(2));
+    let single_sweep = single_repo.wh(&["check", "--sweep"]);
+    let single_findings: Value = serde_json::from_str(
+        single_sweep["data"]["findings_json"]
+            .as_str()
+            .expect("findings"),
+    )
+    .expect("array");
+    assert_eq!(single_findings[0]["owner"], "@a");
+    assert_eq!(single_findings[0]["owners"], json!(["@a"]));
+    let single_brief = single_repo.wh(&["explain", "--for", "src/main.rs"]);
+    assert_eq!(single_brief["data"]["principles"][0]["owner"], "@a");
+    assert_eq!(
+        single_brief["data"]["principles"][0]["owners"],
+        json!(["@a"])
+    );
+
+    // 3. Unowned category: neither owner nor owners present in findings.json or brief principle.
+    let mut unowned = book(vec![tolerate_rule(3)]);
+    unowned["categories"] = json!([
+        {"id": "quality", "statement": "How the code holds up."}
+    ]);
+    let unowned_repo = Repo::new(&unowned, &dbg_lines(2));
+    let unowned_sweep = unowned_repo.wh(&["check", "--sweep"]);
+    let unowned_findings: Value = serde_json::from_str(
+        unowned_sweep["data"]["findings_json"]
+            .as_str()
+            .expect("findings"),
+    )
+    .expect("array");
+    assert!(unowned_findings[0].get("owner").is_none());
+    assert!(unowned_findings[0].get("owners").is_none());
+    let unowned_brief = unowned_repo.wh(&["explain", "--for", "src/main.rs"]);
+    assert!(unowned_brief["data"]["principles"][0]
+        .get("owner")
+        .is_none());
+    assert!(unowned_brief["data"]["principles"][0]
+        .get("owners")
+        .is_none());
+}
