@@ -9,6 +9,8 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-09
+
 ### Added
 
 - **Several owners on a rulebook category:** a category now holds an ordered,
