@@ -708,6 +708,16 @@ impl Rule {
         (self.paths.is_empty() || any_matches(&self.paths, path)) && !self.excludes(path)
     }
 
+    /// This rule's paths and exclusions compiled once, for asking
+    /// [`RuleScope::applies_to`] of many paths.
+    pub fn scope(&self) -> RuleScope {
+        RuleScope {
+            paths: (!self.paths.is_empty())
+                .then(|| super::PathPatterns::new(self.paths.iter().map(String::as_str))),
+            exclude: super::PathPatterns::new(self.exclusions()),
+        }
+    }
+
     /// The paths this rule never applies to: its `exclude`, or
     /// [`DEFAULT_EXCLUDE`] when it has none.
     pub fn exclusions(&self) -> Vec<&str> {
@@ -745,6 +755,24 @@ impl Rule {
             .iter()
             .find(|unsure| unsure.covers(path, text))
             .map(|unsure| unsure.reason.trim())
+    }
+}
+
+/// A rule's paths and exclusions, compiled ([`Rule::scope`]).
+#[derive(Debug, Clone)]
+pub struct RuleScope {
+    /// `None` when the rule names no paths and so applies everywhere.
+    paths: Option<super::PathPatterns>,
+    exclude: super::PathPatterns,
+}
+
+impl RuleScope {
+    /// What [`Rule::applies_to`] answers, without compiling the patterns again.
+    pub fn applies_to(&self, path: &str) -> bool {
+        self.paths
+            .as_ref()
+            .map_or(true, |paths| paths.matches(path))
+            && !self.exclude.matches(path)
     }
 }
 

@@ -59,9 +59,11 @@ fn tool_languages(command: &str) -> Option<&'static [&'static str]> {
 
 /// Whether `rule` reads the repository file at `path`.
 pub fn reads(rule: &Rule, path: &str) -> bool {
-    if !rule.applies_to(path) {
-        return false;
-    }
+    rule.applies_to(path) && enforcer_reads(rule, path)
+}
+
+/// Whether `rule`'s enforcer reads a file of `path`'s kind, its paths aside.
+fn enforcer_reads(rule: &Rule, path: &str) -> bool {
     let language = language_of(path);
     match &rule.enforcer {
         Enforcer::Ast {
@@ -104,9 +106,14 @@ pub fn in_scope(rule: &Rule, path: &str) -> bool {
 
 /// Count how many non-generated repository files are currently in scope for `rule`.
 pub fn files_in_scope_in_fileset(rule: &Rule, files: &crate::gates::FileSet) -> usize {
+    let scope = rule.scope();
     files
         .paths()
-        .filter(|path| !crate::wire::is_generated(path) && in_scope(rule, path))
+        .filter(|path| {
+            !crate::wire::is_generated(path)
+                && scope.applies_to(path)
+                && (rule.enforcer.is_rubric() || enforcer_reads(rule, path))
+        })
         .count()
 }
 
@@ -127,15 +134,27 @@ pub fn coverage(project_root: &Path, book: &Rulebook) -> Value {
     for entry in &book.rules {
         in_scope_counts.insert(entry.id.as_str(), 0);
     }
+    // Every file is asked of every rule, so each rule's patterns are
+    // compiled once here, not once per file.
+    let scopes = book
+        .rules
+        .iter()
+        .map(|entry| entry.rule.scope())
+        .collect::<Vec<_>>();
     for path in &files {
         let mut read = false;
-        for entry in &book.rules {
-            if in_scope(&entry.rule, path) {
+        for (entry, scope) in book.rules.iter().zip(&scopes) {
+            if !scope.applies_to(path) {
+                continue;
+            }
+            // A host judges a rubric: it is in scope where it applies, and
+            // no checker reads the file.
+            let rubric = entry.rule.enforcer.is_rubric();
+            let checked = !rubric && enforcer_reads(&entry.rule, path);
+            if rubric || checked {
                 *in_scope_counts.entry(entry.id.as_str()).or_insert(0) += 1;
             }
-            if reads(&entry.rule, path) {
-                read = true;
-            }
+            read |= checked;
         }
         if read {
             covered += 1;

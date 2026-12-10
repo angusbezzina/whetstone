@@ -398,42 +398,66 @@ impl Principle {
 
 const MAX_BRACE_EXPANSIONS: usize = 64;
 
-/// Matches a path against a prefix (`src/`, `src/dashboard.rs`) or a glob
-/// with `*` (one segment), `?` (one character), `**` (any depth), and
-/// `{a,b}` brace alternatives.
-pub fn entry_point_matches(pattern: &str, path: &str) -> bool {
-    let pattern = pattern.trim().trim_start_matches("./");
-    let path = path.trim().trim_start_matches("./");
-    if pattern.is_empty() || path.is_empty() {
-        return false;
-    }
-    let path_segments = path.split('/').collect::<Vec<_>>();
-    for candidate_pattern in expand_braces(pattern) {
-        let pat = candidate_pattern.trim().trim_start_matches("./");
-        let pat = if pat.len() > 1 {
-            pat.trim_end_matches('/')
-        } else {
-            pat
-        };
-        if pat.is_empty() {
-            continue;
-        }
-        if !pat.contains('*') && !pat.contains('?') {
-            if path == pat
-                || path
-                    .strip_prefix(pat)
-                    .is_some_and(|rest| rest.starts_with('/'))
-            {
-                return true;
+/// Path patterns compiled once, to match many paths: each is a prefix
+/// (`src/`, `src/dashboard.rs`) or a glob with `*` (one segment), `?` (one
+/// character), `**` (any depth), and `{a,b}` brace alternatives.
+#[derive(Debug, Clone, Default)]
+pub struct PathPatterns {
+    prefixes: Vec<String>,
+    globs: Vec<Vec<String>>,
+}
+
+impl PathPatterns {
+    pub fn new<'a>(patterns: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut compiled = Self::default();
+        for pattern in patterns {
+            let pattern = pattern.trim().trim_start_matches("./");
+            if pattern.is_empty() {
+                continue;
             }
-            continue;
+            for candidate in expand_braces(pattern) {
+                let pat = candidate.trim().trim_start_matches("./");
+                let pat = if pat.len() > 1 {
+                    pat.trim_end_matches('/')
+                } else {
+                    pat
+                };
+                if pat.is_empty() {
+                    continue;
+                }
+                if pat.contains('*') || pat.contains('?') {
+                    compiled.globs.push(normalize_glob_segments(pat));
+                } else {
+                    compiled.prefixes.push(pat.to_string());
+                }
+            }
         }
-        let pattern_segments = normalize_glob_segments(pat);
-        if glob_match(&pattern_segments, &path_segments) {
+        compiled
+    }
+
+    /// Whether any pattern matches the repository-relative `path`.
+    pub fn matches(&self, path: &str) -> bool {
+        let path = path.trim().trim_start_matches("./");
+        if path.is_empty() {
+            return false;
+        }
+        if self.prefixes.iter().any(|prefix| {
+            path.strip_prefix(prefix.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }) {
             return true;
         }
+        if self.globs.is_empty() {
+            return false;
+        }
+        let segments = path.split('/').collect::<Vec<_>>();
+        self.globs.iter().any(|glob| glob_match(glob, &segments))
     }
-    false
+}
+
+/// Whether one pattern (see [`PathPatterns`]) matches a path.
+pub fn entry_point_matches(pattern: &str, path: &str) -> bool {
+    PathPatterns::new([pattern]).matches(path)
 }
 
 /// A glob's first brace alternative: `{a,b}/c` gives `a/c`.
@@ -546,28 +570,36 @@ fn normalize_glob_segments(pattern: &str) -> Vec<String> {
 /// Iterative DP segment glob matcher: `**` matches 0+ segments, other
 /// segments match via [`segment_match`].
 fn glob_match(pattern: &[String], path: &[&str]) -> bool {
-    let p_len = pattern.len();
     let s_len = path.len();
-    let mut dp = vec![vec![false; s_len + 1]; p_len + 1];
-    dp[0][0] = true;
-    for i in 1..=p_len {
-        if pattern[i - 1] == "**" {
-            dp[i][0] = dp[i - 1][0];
+    // One row of the table at a time: `row[j]` says the pattern so far
+    // matches the first `j` segments.
+    let mut row = vec![false; s_len + 1];
+    row[0] = true;
+    for segment in pattern {
+        if segment == "**" {
             for j in 1..=s_len {
-                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+                row[j] = row[j] || row[j - 1];
             }
         } else {
-            for j in 1..=s_len {
-                if dp[i - 1][j - 1] && segment_match(&pattern[i - 1], path[j - 1]) {
-                    dp[i][j] = true;
-                }
+            for j in (1..=s_len).rev() {
+                row[j] = row[j - 1] && segment_match(segment, path[j - 1]);
             }
+            row[0] = false;
         }
     }
-    dp[p_len][s_len]
+    row[s_len]
 }
 
 fn segment_match(pattern: &str, candidate: &str) -> bool {
+    // The two common shapes need no character table: a literal segment,
+    // and one leading `*` before a literal (`*.rs`).
+    let wild = |text: &str| text.contains('*') || text.contains('?');
+    if !wild(pattern) {
+        return pattern == candidate;
+    }
+    if let Some(suffix) = pattern.strip_prefix('*').filter(|rest| !wild(rest)) {
+        return candidate.ends_with(suffix);
+    }
     let p: Vec<char> = pattern.chars().collect();
     let c: Vec<char> = candidate.chars().collect();
     let (mut pi, mut ci) = (0usize, 0usize);
