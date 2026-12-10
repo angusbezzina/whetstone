@@ -1,6 +1,6 @@
 [package]
 name = "whetstone"
-version = "0.26.1"
+version = "0.27.0"
 edition = "2021"
 description = "A repository's rulebook: enforced rules with a rationale and an agent protocol"
 license = "MIT"

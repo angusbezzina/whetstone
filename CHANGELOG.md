@@ -9,6 +9,8 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-10
+
 ### Added
 
 - **Onboarding from the guidance a repository already has:**
