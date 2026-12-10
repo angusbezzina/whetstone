@@ -9,6 +9,27 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-10
+
+### Added
+
+- **Interactive sweep & rubric scope configuration in `wh dash` TUI:**
+  - The Single Rule page now displays sweep class, `sweep_scope`, priority
+    (`P0`–`P4`), batch mode (`by-file` / `by-crate`), and `sweep_unsure`
+    clauses directly for mechanical rules, and displays matched file counts
+    (highlighting `0 files in scope` scope rot) plus pre-land diff
+    applicability for soft rubrics.
+  - Press `W` on a mechanical rule page for quick pickers covering sweep class,
+    `sweep_scope`, sweep priority, and batching, or `E` to edit them (plus
+    rule/rubric `paths` and `exclude`) inline. Every edit routes strictly
+    through `CommandService` (`wh change`), respects `--read-only`, and
+    surfaces clear refusals for invalid combinations (such as sweep settings on
+    a rubric or `merge` on an unproven rule).
+  - `SweepView` now carries `batch` alongside `scope`, `RuleView` carries
+    `files_in_scope`, and `wh dash --format markdown` and `wh dash --export`
+    static HTML render the same sweep, unsure, matched-scope, and pre-land
+    truth.
+
 ## [0.26.0] - 2026-12-10
 
 ### Added
