@@ -9,6 +9,41 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-10
+
+### Added
+
+- **Declarative `sweep_scope` edit budgets on rules and `sweepScope` in
+  `findings.json`:** rules now accept an optional `sweep_scope` enum
+  (`flagged_lines_only`, `same_file_mechanical`, `delete_symbol`, `cross_file`;
+  absent means `flagged_lines_only`), set via `wh change --sweep-scope <scope>`
+  or `ChangeDefinition::Rule`. Only a person may widen `sweep_scope` (an agent
+  may keep or narrow it, and agent-run rule pack imports strip budgets wider
+  than `flagged_lines_only`); rubric rules refuse `sweep_scope`. `wh check
+  --sweep` emits `sweepScope` on each finding when declared and omits it when
+  absent so existing `findings.json` snapshots remain byte-identical. `PageView`
+  (`wh dash --json`), `wh dash --format markdown`, `wh dash` TUI details,
+  `wh dash --export` static HTML, `wh explain <rule>`, and rule diffs all
+  project `sweep_scope`. Guard enforcement, custom fixers, and risk policy stay
+  host-owned.
+- **Structured soft-rubric and trade-off pre-land output:** `wh explain --base
+  <ref> --json` (and `--for <paths> --json`) now emits `data.rubrics[]` (each
+  with `id`, `rule`, `rule_digest`, `scope`, `criteria`, `matched_paths`,
+  `yields_to`, and chain metadata aligned with
+  `references/rubric-judgement-v1.schema.json`) and adds `digest` (and
+  `sweep_scope` when set) to `data.rules[]`. `wh check --ci --base <ref> --json`
+  and `wh check --sweep --json` now surface applicable rubrics in
+  `data.judgement[]` (with `rule`, `rule_digest`, `matched_paths`,
+  `files_in_scope`, and `yields_to`) and active `yields_to` trade-offs in
+  `data.tradeoffs[]` while keeping mechanical `findings.json` pure and exit
+  codes unchanged.
+- **Improved glob path matching for rules and rubrics:** `entry_point_matches`
+  now supports brace alternatives (`{ts,tsx}`, `apps/{web,api}/**`), `?`
+  wildcards, trailing slashes on globbed directory patterns (`src/**/`),
+  leading `./` normalization, and embedded `**` segments (`src/**.rs`),
+  preventing false zero-scope results across `wh explain`, `wh check`,
+  `wh probe`, and coverage checks.
+
 ## [0.25.0] - 2026-12-09
 
 ### Added
