@@ -32,7 +32,9 @@ use super::editor::{EditorTarget, InlineEditorState};
 use super::theme::Theme;
 use super::{App, Overlay, PickerState, PromptState};
 
-const MAX_SHEET_WIDTH: u16 = 108;
+/// The widest a paragraph of prose is set. Lists, tables and rules use the
+/// terminal's full width; a paragraph wider than this is hard to read.
+const MAX_PROSE_WIDTH: usize = 104;
 
 /// One row in a screen-wide aligned table.
 struct TableRow {
@@ -89,14 +91,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         return;
     }
 
-    let sheet_width = full.width.min(MAX_SHEET_WIDTH);
-    let side_margin = (full.width.saturating_sub(sheet_width)) / 2;
-    let sheet = Rect {
-        x: full.x + side_margin,
-        y: full.y,
-        width: sheet_width,
-        height: full.height,
-    };
+    let sheet = full;
 
     let show_full_header = matches!(app.current, Page::Contents) || app.in_setup();
     let header_rows: u16 = if show_full_header { 5 } else { 2 };
@@ -396,8 +391,21 @@ fn draw_page_body(frame: &mut Frame, area: Rect, app: &App) {
     let max_scroll_x = max_line_w.saturating_sub(width) as u16;
     app.max_scroll_x.set(Some(max_scroll_x));
 
-    let mut scroll_y = app.scroll.min(max_scroll);
-    if let Some(sel_y) = selected_line {
+    // Follow the selection only when it moved (a key, a page turn or a
+    // resize); otherwise the offset a scroll key set holds, so text above the
+    // first row and below the last can be read.
+    let mut scroll_y = app.scroll.get().min(max_scroll);
+    let fresh = app.selected_seen.get().is_none();
+    let moved = app.selected_seen.get() != selected_line;
+    app.selected_seen.set(selected_line);
+    if let (true, true, Page::Contents, Some(sel_y)) =
+        (fresh, max_scroll > 0, &app.current, selected_line)
+    {
+        // Home on a terminal too short for it opens on its lists, under the
+        // first section's heading: the purpose is one Up away, and the
+        // principles are what the reader came for.
+        scroll_y = (sel_y as u16).saturating_sub(1).min(max_scroll);
+    } else if let Some(sel_y) = selected_line.filter(|_| moved) {
         let sel = sel_y as u16;
         let view_h = area.height.max(1);
         let pad_below = 2u16.min(view_h.saturating_sub(1));
@@ -410,6 +418,7 @@ fn draw_page_body(frame: &mut Frame, area: Rect, app: &App) {
                 .min(max_scroll);
         }
     }
+    app.scroll.set(scroll_y);
     let scroll_x = app.scroll_x.min(max_scroll_x);
     let widget = Paragraph::new(lines).scroll((scroll_y, scroll_x));
     frame.render_widget(widget, area);
@@ -424,7 +433,7 @@ fn line_char_width(line: &Line<'_>) -> usize {
 
 fn render_home_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let theme = &app.theme;
-    let prose_w = width.saturating_sub(4).max(20);
+    let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
     let mut lines = vec![Line::from("")];
 
     // 1. Option A: Prominent capitalized editorial project title + accent rule + wrapped mission
@@ -629,7 +638,7 @@ fn section_name_for_home(target: &PageTarget, multi_cat: bool) -> &'static str {
 
 fn render_campaigns_list_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let theme = &app.theme;
-    let prose_w = width.saturating_sub(4).max(20);
+    let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
     let mut lines = Vec::new();
 
     let targets = app.targets();
@@ -684,7 +693,7 @@ fn render_campaigns_list_page(app: &App, width: usize) -> (Vec<Line<'static>>, O
 
 fn render_campaign_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let theme = &app.theme;
-    let prose_w = width.saturating_sub(4).max(20);
+    let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
     let Some(camp) = find_campaign(&app.page, id) else {
         return (
             vec![
@@ -774,7 +783,7 @@ fn render_campaign_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>
 
 fn render_category_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let theme = &app.theme;
-    let prose_w = width.saturating_sub(4).max(20);
+    let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
     let Some(chap): Option<Chapter> = chapters(&app.page).into_iter().find(|c| c.id == id) else {
         return (
             vec![
@@ -851,7 +860,7 @@ fn render_category_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>
 
 fn render_principle_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let theme = &app.theme;
-    let prose_w = width.saturating_sub(4).max(20);
+    let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
     let Some(p) = find_principle(&app.page, id) else {
         return (
             vec![
@@ -966,7 +975,7 @@ fn render_principle_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static
 fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     const LABEL_W: usize = 12;
     let theme = &app.theme;
-    let prose_w = width.saturating_sub(4).max(20);
+    let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
     let value_w = width.saturating_sub(2 + LABEL_W + 2).max(16);
     let hang_pad = " ".repeat(2 + LABEL_W);
     let Some(r) = find_rule(&app.page, id) else {
@@ -995,7 +1004,9 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
         let wrapped = wrap_words(&title, title_line1_w);
         for (idx, seg) in wrapped.into_iter().enumerate() {
             if idx == 0 {
-                let pad = prose_w.saturating_sub(seg.chars().count() + badge_w);
+                let pad = width
+                    .saturating_sub(4)
+                    .saturating_sub(seg.chars().count() + badge_w);
                 lines.push(Line::from(vec![
                     Span::raw("  "),
                     Span::styled(seg, theme.bold()),
@@ -1547,7 +1558,7 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
 
 fn render_changelog_page(app: &App, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let prose_w = width.saturating_sub(4).max(20);
+    let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
     let mut lines = vec![
         Line::from(""),
         Line::from(vec![
@@ -1610,7 +1621,7 @@ fn render_changelog_page(app: &App, width: usize) -> Vec<Line<'static>> {
 
 fn render_retired_page(app: &App, width: usize) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    let prose_w = width.saturating_sub(4).max(20);
+    let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
     let mut lines = vec![
         Line::from(""),
         Line::from(vec![Span::raw("  "), Span::styled("Retired", theme.bold())]),
@@ -1781,13 +1792,16 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         h
     };
 
-    let can_v = app.max_scroll.get().unwrap_or(0) > 0;
+    let max_v = app.max_scroll.get().unwrap_or(0);
+    let at = app.scroll.get().min(max_v);
     let can_h = app.max_scroll_x.get().unwrap_or(0) > 0;
-    let scroll_badge = match (can_v, can_h) {
-        (true, true) => Some("↕ ↔"),
-        (true, false) => Some("↕"),
-        (false, true) => Some("< > Pan"),
-        (false, false) => None,
+    let scroll_badge = match (at > 0, at < max_v, can_h) {
+        (_, _, true) if max_v > 0 => Some("↕ ↔"),
+        (true, true, _) => Some("↑↓ More"),
+        (false, true, _) => Some("↓ More"),
+        (true, false, _) => Some("↑ More"),
+        (false, false, true) => Some("< > Pan"),
+        (false, false, false) => None,
     };
     let badge_reserve = scroll_badge.map_or(0, |b| b.chars().count() + 3);
     let avail = width.saturating_sub(4 + badge_reserve);
@@ -2301,7 +2315,7 @@ fn draw_setup(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let theme = &app.theme;
-    let prose_w = area.width.saturating_sub(4).max(20) as usize;
+    let prose_w = (area.width.saturating_sub(4) as usize).clamp(20, MAX_PROSE_WIDTH);
     let mut lines = vec![
         Line::from(""),
         Line::from(vec![
@@ -2906,7 +2920,7 @@ fn draw_inline_editor(frame: &mut Frame, area: Rect, app: &App, editor: &InlineE
         && editor.target == EditorTarget::Purpose
         && area.height >= 13
     {
-        let prose_w = width.saturating_sub(4).max(20);
+        let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
         let banner = editorial_project_title(&app.page.header.project, prose_w);
         let underline_len = banner.chars().count().min(prose_w);
         let banner_lines = vec![

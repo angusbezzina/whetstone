@@ -9,6 +9,29 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Changed
+
+- **`wh dash` uses the terminal's full width.** The sheet is no longer capped
+  at 108 columns and centred: lists, tables and rules span the terminal, so
+  statements are cut less often; a paragraph of prose stays at most 104
+  columns wide.
+
+### Fixed
+
+- **`wh dash`, `wh check` and bare `wh` were slow on a large repository.**
+  Counting the files each rule covers compiled every rule's path patterns
+  again for every file, twice. The patterns are now compiled once per rule:
+  on a repository of 18,000 files and 77 rules the dashboard's data loads in
+  about 2 seconds, down from 10, with the same output.
+- **`wh dash` hid text on a short terminal.** The view snapped back to the
+  selected row on every frame, so Page Up, Page Down and the arrow keys at
+  either end of a list did nothing: text above the first row (a purpose, a
+  principle's or rule's statement) and below the last (a rubric criterion's
+  examples) could not be reached. The view now follows the selection only
+  when it moves, the arrow keys scroll past the first and last row, Home
+  opens on its lists when the terminal is too short for the whole page, and
+  the footer says `↑ More` or `↓ More` in place of `↕`.
+
 ## [0.27.0] - 2026-12-10
 
 ### Added

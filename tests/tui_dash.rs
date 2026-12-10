@@ -508,7 +508,8 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::PageDown));
     assert_eq!(
-        app.scroll, 0,
+        app.scroll.get(),
+        0,
         "Rule page that fits in viewport must stay clamped at scroll 0"
     );
 
@@ -2066,4 +2067,54 @@ fn tui_interactive_sweep_pickers_inline_editor_rubric_paths_readonly_and_guards(
     assert_eq!(ro.overlay, Overlay::None);
     let after_book = std::fs::read_to_string(root.join("whetstone/rulebook.json")).expect("read");
     assert_eq!(before_book, after_book);
+}
+
+#[test]
+fn short_wide_terminal_reaches_every_line_and_uses_the_full_width() {
+    let repo = rich_repo();
+    let page = whetstone::service::load_page(repo.path()).expect("load page");
+    let mut app = App::from_page(
+        repo.path().to_path_buf(),
+        page,
+        false,
+        ActorKind::Person,
+        Theme::monochrome(),
+        Animator::settled(),
+    );
+
+    // Home on a short terminal opens on its lists, not on the purpose.
+    let home = render_text(&app, 160, 16);
+    assert!(home.contains("Principles"), "Lists come first:\n{home}");
+    assert!(home.contains("↑ More"), "Says there is text above:\n{home}");
+    let last = home
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .expect("footer");
+    assert!(
+        last.trim_end().chars().count() > 150,
+        "The sheet spans the terminal:\n{home}"
+    );
+
+    // Up at the first row scrolls to the purpose above it.
+    for _ in 0..12 {
+        app.handle_key(key(KeyCode::Up));
+        render_text(&app, 160, 16);
+    }
+    let top = render_text(&app, 160, 16);
+    assert!(top.contains("Ship clear, dependable code."), "{top}");
+
+    // Down at the last row scrolls to the end, and the offset holds between
+    // frames instead of snapping back to the selection.
+    for _ in 0..40 {
+        app.handle_key(key(KeyCode::Down));
+        render_text(&app, 160, 16);
+    }
+    assert_eq!(
+        Some(app.scroll.get()),
+        app.max_scroll.get(),
+        "Down past the last row reaches the end of the page"
+    );
+    let end = render_text(&app, 160, 16);
+    assert!(!end.contains("↓ More"), "Nothing is left below:\n{end}");
 }

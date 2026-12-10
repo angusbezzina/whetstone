@@ -78,7 +78,9 @@ The interface is split into three clean layers:
    proving loops, soft-rubric authoring/judging, append-only false-positive &
    escaped-bug capture, and human acceptance handoff.
 3. **Interactive `wh dash` (Minimalist TUI — human viewer, form expansion frozen):**
-   - **Single calm sheet** (max `108` cols, clean down to `80×24`) with the
+   - **Single calm sheet** (the terminal's full width, prose paragraphs no
+     wider than `104` cols, clean down to `80×24`; on a short terminal Home
+     opens on its lists and `↑ More` / `↓ More` says what is off screen) with the
      animated 4-row × 7-column square diamond logo on Home, collapsing to a
      single-line breadcrumb bar off Home, hanging-indent wrapping that keeps
      left-gutter whitespace intact, dynamic screen-wide aligned column rails,

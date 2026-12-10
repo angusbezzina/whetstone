@@ -204,7 +204,12 @@ pub struct App {
     pub page: PageView,
     pub current: Page,
     pub cursor: usize,
-    pub scroll: u16,
+    /// The page body's vertical offset. The renderer writes back the offset
+    /// it drew, so a scroll key starts from what is on screen.
+    pub scroll: Cell<u16>,
+    /// The selected line the renderer last followed; the view follows the
+    /// selection only when it moves, so scrolling away from it holds.
+    pub selected_seen: Cell<Option<usize>>,
     pub scroll_x: u16,
     /// Last measured maximum vertical scroll offset for the active page viewport.
     pub max_scroll: Cell<Option<u16>>,
@@ -252,7 +257,8 @@ impl App {
             page,
             current: Page::Contents,
             cursor: 0,
-            scroll: 0,
+            scroll: Cell::new(0),
+            selected_seen: Cell::new(None),
             scroll_x: 0,
             max_scroll: Cell::new(None),
             max_scroll_x: Cell::new(None),
@@ -290,11 +296,18 @@ impl App {
         !self.read_only
     }
 
-    fn clamp_scroll(&self, next: u16) -> u16 {
-        match self.max_scroll.get() {
+    /// Scroll the page body by `delta` lines, within the measured content.
+    fn scroll_by(&self, delta: i16) {
+        let from = self.scroll.get();
+        let next = if delta < 0 {
+            from.saturating_sub(delta.unsigned_abs())
+        } else {
+            from.saturating_add(delta.unsigned_abs())
+        };
+        self.scroll.set(match self.max_scroll.get() {
             Some(max) => next.min(max),
             None => next,
-        }
+        });
     }
 
     fn clamp_scroll_x(&self, next: u16) -> u16 {
@@ -332,7 +345,8 @@ impl App {
     pub fn turn_to(&mut self, next: Page, dir: TurnDir) {
         self.current = next;
         self.cursor = 0;
-        self.scroll = 0;
+        self.scroll.set(0);
+        self.selected_seen.set(None);
         self.scroll_x = 0;
         self.max_scroll.set(None);
         self.max_scroll_x.set(None);
@@ -1137,7 +1151,8 @@ impl App {
                             if dest != self.current {
                                 self.current = dest;
                                 self.cursor = 0;
-                                self.scroll = 0;
+                                self.scroll.set(0);
+                                self.selected_seen.set(None);
                                 self.scroll_x = 0;
                                 self.max_scroll.set(None);
                                 self.max_scroll_x.set(None);
@@ -1149,7 +1164,8 @@ impl App {
                         if dest != self.current {
                             self.current = dest;
                             self.cursor = 0;
-                            self.scroll = 0;
+                            self.scroll.set(0);
+                            self.selected_seen.set(None);
                             self.scroll_x = 0;
                             self.max_scroll.set(None);
                             self.max_scroll_x.set(None);
@@ -1354,38 +1370,29 @@ impl App {
                 }
             }
             KeyCode::Down | KeyCode::Char('j' | 'J') => {
-                if has_list {
-                    if self.cursor + 1 < targets.len() {
-                        self.cursor += 1;
-                    }
-                } else if rubric_len > 0 {
-                    if self.cursor + 1 < rubric_len {
-                        self.cursor += 1;
-                    } else {
-                        self.scroll = self.clamp_scroll(self.scroll.saturating_add(2));
-                    }
+                // Past the last selectable row the key scrolls, so text
+                // below it can be reached.
+                let rows = if has_list { targets.len() } else { rubric_len };
+                if self.cursor + 1 < rows {
+                    self.cursor += 1;
                 } else {
-                    self.scroll = self.clamp_scroll(self.scroll.saturating_add(2));
+                    self.scroll_by(2);
                 }
             }
             KeyCode::Up | KeyCode::Char('k' | 'K') => {
-                if has_list {
-                    self.cursor = self.cursor.saturating_sub(1);
-                } else if rubric_len > 0 {
-                    if self.cursor > 0 {
-                        self.cursor -= 1;
-                    } else {
-                        self.scroll = self.clamp_scroll(self.scroll).saturating_sub(2);
-                    }
+                // Above the first selectable row the key scrolls, so text
+                // above it can be reached.
+                if self.cursor > 0 && (has_list || rubric_len > 0) {
+                    self.cursor -= 1;
                 } else {
-                    self.scroll = self.clamp_scroll(self.scroll).saturating_sub(2);
+                    self.scroll_by(-2);
                 }
             }
             KeyCode::PageDown => {
-                self.scroll = self.clamp_scroll(self.scroll.saturating_add(10));
+                self.scroll_by(10);
             }
             KeyCode::PageUp => {
-                self.scroll = self.clamp_scroll(self.scroll).saturating_sub(10);
+                self.scroll_by(-10);
             }
             KeyCode::Char('[') => {
                 if let Some(prev) = sibling_rule(&self.page, &self.current, -1) {

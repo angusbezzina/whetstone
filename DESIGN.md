@@ -2,8 +2,9 @@
 
 ## North Star: Minimalist, Scannable Engineering Rulebook
 
-`wh dash` renders a single calm terminal sheet (max width `108` cols, clean
-down to `80×24`) with no broken side frames or synthetic page numbers, using
+`wh dash` renders a single calm terminal sheet across the terminal's full
+width (lists, tables and rules span it; a paragraph of prose is set no wider
+than `104` cols; clean down to `80×24`) with no broken side frames or synthetic page numbers, using
 plain text labels and strictly aligned columns across every section.
 
 **Scope boundary (3-layer split):** Conversational rule authoring, AST/rubric
