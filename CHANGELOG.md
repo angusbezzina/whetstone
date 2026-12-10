@@ -9,6 +9,8 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-10
+
 ### Added
 
 - **A rule's script, in `wh dash`.** On a rule that runs a
