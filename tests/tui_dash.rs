@@ -1713,3 +1713,357 @@ fn tui_rule_details_display_sweep_scope_from_page_view() {
         "TUI rule details must display sweep_scope from PageView:\n{screen}"
     );
 }
+
+#[test]
+fn tui_single_rule_displays_sweep_settings_unsure_and_rubric_scope_in_parity_with_markdown_and_export(
+) {
+    let repo = rich_repo();
+    let root = repo.path();
+
+    // Configure rule.no-dbg with sweep class, sweep_scope, priority, batch, and unsure entry.
+    let updated = whetstone::service::CommandService.execute(
+        whetstone::service::ServiceRequest::Change(whetstone::service::ChangeRequest {
+            project_dir: root.to_path_buf(),
+            actor: ActorKind::Person,
+            kind: Some(whetstone::service::ChangeKind::Rule),
+            record_id: Some("rule.no-dbg".into()),
+            rule: Some(Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "sweep": "draft_pr",
+                    "sweep_scope": "same_file_mechanical",
+                    "sweep_priority": 1,
+                    "batch": "by-file",
+                    "sweep_unsure": [{"paths": ["src/bench/**"], "reason": "Benchmarks may print timings."}]
+                }))
+                .expect("fields"),
+            )),
+            ..whetstone::service::ChangeRequest::default()
+        }),
+    );
+    assert_eq!(
+        updated.state,
+        whetstone::service::ServiceState::Success,
+        "{}",
+        updated.summary
+    );
+    wh_ok(
+        root,
+        &[
+            "change",
+            "--accept",
+            "--rationale",
+            "Accept sweep configuration for parity test.",
+        ],
+    );
+
+    let mut app = App::open(root, false, ActorKind::Person).expect("open TUI");
+    app.turn_to(
+        Page::Rule {
+            id: "rule.no-dbg".into(),
+            principle_id: Some("principle.clean-code".into()),
+            category_id: "clarity".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    // Visible directly on Single Rule page without pressing D!
+    let hard_screen = render_text(&app, 120, 40);
+    assert!(
+        hard_screen.contains("draft_pr")
+            && hard_screen.contains("same_file_mechanical")
+            && hard_screen.contains("P1")
+            && hard_screen.contains("batch by-file"),
+        "Single Rule page must display sweep class, scope, priority, and batch:\n{hard_screen}"
+    );
+    assert!(
+        hard_screen.contains("src/bench/**")
+            && hard_screen.contains("Benchmarks may print timings."),
+        "Single Rule page must display sweep_unsure entries:\n{hard_screen}"
+    );
+    assert!(
+        hard_screen.contains("W Sweep"),
+        "Hard rule footer must show W Sweep:\n{hard_screen}"
+    );
+
+    // Soft rubric Single Rule page displays paths, matched count, and pre-land applicability.
+    app.turn_to(
+        Page::Rule {
+            id: "rule.clear-names".into(),
+            principle_id: Some("principle.clean-code".into()),
+            category_id: "clarity".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    let soft_screen = render_text(&app, 120, 40);
+    assert!(
+        soft_screen.contains("1 file in scope"),
+        "Soft rubric page must display matched file count:\n{soft_screen}"
+    );
+    assert!(
+        soft_screen.contains("Pre-land") && soft_screen.contains("wh explain --base"),
+        "Soft rubric page must display pre-land diff applicability:\n{soft_screen}"
+    );
+
+    // Markdown and static HTML export render the same truth.
+    let md_out = std::process::Command::new(env!("CARGO_BIN_EXE_whetstone"))
+        .args(["dash", "--format", "markdown"])
+        .current_dir(root)
+        .output()
+        .expect("markdown");
+    assert!(md_out.status.success());
+    let md = String::from_utf8_lossy(&md_out.stdout);
+    assert!(
+        md.contains("same_file_mechanical")
+            && md.contains("by-file")
+            && md.contains("Benchmarks may print timings.")
+            && md.contains("Matched: `1` file"),
+        "wh dash --format markdown parity check failed:\n{md}"
+    );
+
+    let export_dir = tempfile::TempDir::new().expect("export dir");
+    wh_ok(
+        root,
+        &[
+            "dash",
+            "--export",
+            export_dir.path().to_str().expect("utf8"),
+        ],
+    );
+    let html = std::fs::read_to_string(export_dir.path().join("index.html")).expect("html");
+    assert!(
+        html.contains("same_file_mechanical")
+            && html.contains("by-file")
+            && html.contains("Benchmarks may print timings.")
+            && html.contains("1 file in scope")
+            && html.contains("Pre-land"),
+        "wh dash --export HTML parity check failed:\n{html}"
+    );
+
+    // When a rubric's paths match 0 files, TUI, markdown, and export all flag scope rot.
+    std::fs::remove_file(root.join("src/lib.rs")).expect("remove src/lib.rs");
+    app.reload();
+    let rotted_screen = render_text(&app, 120, 40);
+    assert!(
+        rotted_screen.contains("0 files in scope"),
+        "Soft rubric page must flag 0 files in scope:\n{rotted_screen}"
+    );
+    let rotted_md_out = std::process::Command::new(env!("CARGO_BIN_EXE_whetstone"))
+        .args(["dash", "--format", "markdown"])
+        .current_dir(root)
+        .output()
+        .expect("markdown");
+    assert!(String::from_utf8_lossy(&rotted_md_out.stdout).contains("Matched: `0` files"));
+    let rotted_export = tempfile::TempDir::new().expect("rotted export dir");
+    wh_ok(
+        root,
+        &[
+            "dash",
+            "--export",
+            rotted_export.path().to_str().expect("utf8"),
+        ],
+    );
+    let rotted_html =
+        std::fs::read_to_string(rotted_export.path().join("index.html")).expect("html");
+    assert!(
+        rotted_html.contains("0 files in scope"),
+        "wh dash --export HTML must flag 0 files in scope:\n{rotted_html}"
+    );
+}
+
+#[test]
+fn tui_interactive_sweep_pickers_inline_editor_rubric_paths_readonly_and_guards() {
+    let repo = rich_repo();
+    let root = repo.path();
+
+    let mut app = App::open(root, false, ActorKind::Person).expect("open TUI");
+    app.turn_to(
+        Page::Rule {
+            id: "rule.no-dbg".into(),
+            principle_id: Some("principle.clean-code".into()),
+            category_id: "clarity".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+
+    // 1. Configure sweep class via W -> Sweep class -> draft_pr (index 2).
+    app.handle_key(key(KeyCode::Char('w')));
+    assert!(matches!(app.overlay, Overlay::Picker(_)));
+    app.handle_key(key(KeyCode::Enter)); // Sweep class
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Enter)); // draft_pr
+    assert_eq!(app.overlay, Overlay::None);
+
+    // 2. Configure sweep_scope via W -> Sweep scope -> delete_symbol (index 2).
+    app.handle_key(key(KeyCode::Char('W')));
+    app.handle_key(key(KeyCode::Down)); // Sweep scope
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Enter)); // delete_symbol
+    assert_eq!(app.overlay, Overlay::None);
+
+    // 3. Configure sweep_priority via W -> Sweep priority -> P1 (index 1 from P2 -> Up once).
+    app.handle_key(key(KeyCode::Char('w')));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down)); // Sweep priority
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Up)); // P2 -> P1
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+
+    // 4. Configure batch via W -> Sweep batch -> by-crate (index 2).
+    app.handle_key(key(KeyCode::Char('w')));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down)); // Sweep batch
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Enter)); // by-crate
+    assert_eq!(app.overlay, Overlay::None);
+
+    let after_pickers = render_text(&app, 120, 40);
+    assert!(
+        after_pickers.contains("draft_pr")
+            && after_pickers.contains("delete_symbol")
+            && after_pickers.contains("P1")
+            && after_pickers.contains("batch by-crate"),
+        "Interactive sweep pickers must update rule draft and display:\n{after_pickers}"
+    );
+    assert!(
+        app.page.pending.is_some(),
+        "Interactive sweep edits must produce a pending draft"
+    );
+
+    // 5. Verify inline rule editor (E) can also update sweep_scope to cross_file and batch to by-file.
+    app.handle_key(key(KeyCode::Char('e')));
+    if let Overlay::InlineEditor(ref mut form) = app.overlay {
+        for field in &mut form.fields {
+            if field.key == "sweep_scope" {
+                field.value = "cross_file".into();
+            } else if field.key == "batch" {
+                field.value = "by-file".into();
+            }
+        }
+    } else {
+        panic!("expected inline editor");
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    let after_inline = render_text(&app, 120, 40);
+    assert!(
+        after_inline.contains("cross_file") && after_inline.contains("batch by-file"),
+        "Inline editor must update sweep_scope and batch via CommandService:\n{after_inline}"
+    );
+
+    // 6. Rubric guard: pressing W on a soft rubric refuses cleanly with clear feedback.
+    app.turn_to(
+        Page::Rule {
+            id: "rule.clear-names".into(),
+            principle_id: Some("principle.clean-code".into()),
+            category_id: "clarity".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    app.handle_key(key(KeyCode::Char('w')));
+    assert_eq!(app.overlay, Overlay::None);
+    let status = app.status.as_ref().expect("rubric refusal status");
+    assert!(status.warn, "rubric refusal should be a warning");
+    assert!(
+        status.text.contains("Soft rubrics") && status.text.contains("sweep_scope"),
+        "unexpected status: {}",
+        status.text
+    );
+
+    // 7. Edit rubric paths inline to a glob matching 0 files -> Matched warns 0 files in scope!
+    app.handle_key(key(KeyCode::Char('e')));
+    if let Overlay::InlineEditor(ref mut form) = app.overlay {
+        for field in &mut form.fields {
+            if field.key == "paths" {
+                field.value = "packages/missing/**/*.ts".into();
+            }
+        }
+    } else {
+        panic!("expected rubric inline editor");
+    }
+    // Wait: wh change probes paths on edit and refuses empty-scope paths unless --allow-unvalidated;
+    // verify editing rubric paths to a valid matching glob (e.g. `src/**/*.rs`) succeeds and updates PageView!
+    if let Overlay::InlineEditor(ref mut form) = app.overlay {
+        for field in &mut form.fields {
+            if field.key == "paths" {
+                field.value = "src/**/*.rs".into();
+            }
+        }
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    let rubric_after = render_text(&app, 120, 40);
+    assert!(
+        rubric_after.contains("src/**/*.rs") && rubric_after.contains("1 file in scope"),
+        "Rubric inline path edit must update Scope and Matched:\n{rubric_after}"
+    );
+
+    // 8. Unproven rule guard: drafting an unproven rule and selecting `merge` via W refuses cleanly.
+    wh_ok(
+        root,
+        &[
+            "change",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.unproven-fmt",
+            "--content",
+            "Keep formatting clean.",
+            "--rationale",
+            "No style diffs.",
+            "--strength",
+            "should",
+            "--serves",
+            "principle.clean-code",
+            "--formatter",
+            "true",
+        ],
+    );
+    app.reload();
+    app.turn_to(
+        Page::Rule {
+            id: "rule.unproven-fmt".into(),
+            principle_id: Some("principle.clean-code".into()),
+            category_id: "clarity".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    app.handle_key(key(KeyCode::Char('w')));
+    app.handle_key(key(KeyCode::Enter)); // Sweep class
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down)); // merge
+    app.handle_key(key(KeyCode::Enter));
+    let merge_status = app.status.as_ref().expect("merge refusal status");
+    assert!(
+        merge_status.warn,
+        "unproven merge must warn: {merge_status:?}"
+    );
+    assert!(
+        merge_status.text.contains("not proven"),
+        "unexpected merge refusal: {}",
+        merge_status.text
+    );
+
+    // 9. Read-only mode refuses W and E cleanly without mutating anything.
+    let before_book = std::fs::read_to_string(root.join("whetstone/rulebook.json")).expect("read");
+    let mut ro = App::open(root, true, ActorKind::Person).expect("open read-only");
+    ro.turn_to(
+        Page::Rule {
+            id: "rule.no-dbg".into(),
+            principle_id: Some("principle.clean-code".into()),
+            category_id: "clarity".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    ro.handle_key(key(KeyCode::Char('w')));
+    ro.handle_key(key(KeyCode::Char('e')));
+    assert_eq!(ro.overlay, Overlay::None);
+    let after_book = std::fs::read_to_string(root.join("whetstone/rulebook.json")).expect("read");
+    assert_eq!(before_book, after_book);
+}

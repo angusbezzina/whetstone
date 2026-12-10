@@ -12,10 +12,12 @@ use serde_json::json;
 
 use crate::domain::{
     ActorKind, CampaignStatus, Criterion, Enforcer, ExampleVerdict, RuleExample, Strength,
-    SweepClass,
+    SweepClass, SweepScope,
 };
 use crate::projection::page::PageView;
-use crate::service::{ChangeDefinition, ChangeKind, ChangeRequest, HierarchyFields, RuleFields};
+use crate::service::{
+    BatchField, ChangeDefinition, ChangeKind, ChangeRequest, HierarchyFields, RuleFields,
+};
 
 use super::book::{find_campaign, find_principle, find_rule, Page, UNCATEGORIZED_ID, UNLINKED_ID};
 
@@ -418,11 +420,42 @@ pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineE
                 false,
             ));
 
+            if r.validation != "soft" {
+                fields.push(FormField::new(
+                    "sweep_class",
+                    "Sweep Class",
+                    "discuss, confirm_first, draft_pr, or merge.",
+                    r.sweep.class.to_string(),
+                    false,
+                ));
+                fields.push(FormField::new(
+                    "sweep_scope",
+                    "Sweep Scope",
+                    "flagged_lines_only, same_file_mechanical, delete_symbol, or cross_file.",
+                    r.sweep.scope.unwrap_or("").to_string(),
+                    false,
+                ));
+                fields.push(FormField::new(
+                    "sweep_priority",
+                    "Sweep Priority",
+                    "0 (most urgent) to 4 (lowest).",
+                    r.sweep.priority.to_string(),
+                    false,
+                ));
+                fields.push(FormField::new(
+                    "batch",
+                    "Sweep Batch",
+                    "none, by-file, or by-crate.",
+                    r.batch.unwrap_or("none").to_string(),
+                    false,
+                ));
+            }
+
             let subtitle = if r.validation == "soft" {
                 Some("Tip: press Esc, then Enter on any checklist item to edit criteria.".into())
             } else {
                 Some(
-                    "Strength (S) and principle link (V) also have quick pickers on the rule page."
+                    "Strength (S), sweep (W), and principle link (V) also have quick pickers on the rule page."
                         .into(),
                 )
             };
@@ -1025,6 +1058,81 @@ pub fn build_inline_change(
                     }
                 };
                 rule_fields.enforcer = updated_enforcer;
+            }
+
+            if let Some(sc_field) = state.field("sweep_class") {
+                if sc_field.changed() {
+                    let parsed =
+                        match sc_field.trimmed().to_ascii_lowercase().as_str() {
+                            "discuss" => SweepClass::Discuss,
+                            "confirm_first" => SweepClass::ConfirmFirst,
+                            "draft_pr" => SweepClass::DraftPr,
+                            "merge" => SweepClass::Merge,
+                            _ => return Err((
+                                field_idx("sweep_class"),
+                                "Sweep class must be discuss, confirm_first, draft_pr, or merge."
+                                    .into(),
+                            )),
+                        };
+                    rule_fields.sweep = Some(parsed);
+                }
+            }
+
+            if let Some(ss_field) = state.field("sweep_scope") {
+                if ss_field.changed() {
+                    let raw = ss_field.trimmed().to_ascii_lowercase();
+                    if !raw.is_empty() {
+                        let parsed = match raw.as_str() {
+                            "flagged_lines_only" => SweepScope::FlaggedLinesOnly,
+                            "same_file_mechanical" => SweepScope::SameFileMechanical,
+                            "delete_symbol" => SweepScope::DeleteSymbol,
+                            "cross_file" => SweepScope::CrossFile,
+                            _ => {
+                                return Err((
+                                    field_idx("sweep_scope"),
+                                    "Sweep scope must be flagged_lines_only, same_file_mechanical, delete_symbol, or cross_file."
+                                        .into(),
+                                ))
+                            }
+                        };
+                        rule_fields.sweep_scope = Some(parsed);
+                    }
+                }
+            }
+
+            if let Some(sp_field) = state.field("sweep_priority") {
+                if sp_field.changed() {
+                    let parsed: u8 = sp_field.trimmed().parse().map_err(|_| {
+                        (
+                            field_idx("sweep_priority"),
+                            "Sweep priority must be a whole number from 0 to 4.".into(),
+                        )
+                    })?;
+                    if parsed > crate::domain::MAX_SWEEP_PRIORITY {
+                        return Err((
+                            field_idx("sweep_priority"),
+                            "Sweep priority must be a whole number from 0 to 4.".into(),
+                        ));
+                    }
+                    rule_fields.sweep_priority = Some(parsed);
+                }
+            }
+
+            if let Some(batch_field) = state.field("batch") {
+                if batch_field.changed() {
+                    let parsed = match batch_field.trimmed().to_ascii_lowercase().as_str() {
+                        "" | "none" => BatchField::None,
+                        "by-file" => BatchField::ByFile,
+                        "by-crate" => BatchField::ByCrate,
+                        _ => {
+                            return Err((
+                                field_idx("batch"),
+                                "Sweep batch must be none, by-file, or by-crate.".into(),
+                            ))
+                        }
+                    };
+                    rule_fields.batch = Some(parsed);
+                }
             }
 
             let camp_val = val("campaign");

@@ -335,6 +335,8 @@ pub struct SweepView {
     pub priority: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<&'static str>,
     pub unsure: Vec<SweepUnsure>,
 }
 
@@ -398,6 +400,10 @@ pub struct RuleView {
     pub mode: &'static str,
     /// `by-file` or `by-crate` when a sweep groups the rule's flags.
     pub batch: Option<&'static str>,
+    /// Number of non-generated repository files currently matched by this rule's
+    /// paths/exclusions (when computed from the live repository).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_in_scope: Option<usize>,
     pub examples: Vec<Value>,
     pub source: SourceView,
     /// The principle the rule serves, when its source names one held here.
@@ -1244,6 +1250,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 exclude: rule.exclusions().into_iter().map(str::to_owned).collect(),
                 mode: rule.mode.label(),
                 batch: rule.batch.map(Batch::label),
+                files_in_scope: input.trajectories.get(id).map(|t| t.files_in_scope),
                 examples: examples(rule),
                 source: source(rule),
                 serves: book
@@ -1257,6 +1264,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                     label: sweep_label(rule.sweep_class()),
                     priority: rule.sweep_priority(),
                     scope: rule.sweep_scope.map(SweepScope::label),
+                    batch: rule.batch.map(Batch::label),
                     unsure: rule.sweep_unsure.clone(),
                 },
                 lifecycle: lifecycle(id),

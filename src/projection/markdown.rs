@@ -365,21 +365,48 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
     if let Some(campaign) = &rule.campaign {
         scope_parts.push(format!("Campaign: `{campaign}`"));
     }
-    if rule.strength != "must" {
-        let scope = rule
-            .sweep
-            .scope
-            .map(|scope| format!(" · scope: `{scope}`"))
-            .unwrap_or_default();
-        scope_parts.push(format!(
-            "Sweep: `{}` (P{}){scope}",
-            rule.sweep.class, rule.sweep.priority
-        ));
-    } else if let Some(scope) = rule.sweep.scope {
-        scope_parts.push(format!("Sweep scope: `{scope}`"));
+    if rule.validation != "soft" {
+        if rule.strength != "must" {
+            let scope = rule
+                .sweep
+                .scope
+                .map(|scope| format!(" · scope: `{scope}`"))
+                .unwrap_or_default();
+            scope_parts.push(format!(
+                "Sweep: `{}` (P{}){scope}",
+                rule.sweep.class, rule.sweep.priority
+            ));
+        } else if let Some(scope) = rule.sweep.scope {
+            scope_parts.push(format!("Sweep scope: `{scope}`"));
+        }
+        if !rule.sweep.unsure.is_empty() {
+            scope_parts.push(format!("Unsure: {} clause(s)", rule.sweep.unsure.len()));
+        }
+    } else if let Some(count) = rule.files_in_scope {
+        let note = if count == 0 {
+            "Matched: `0` files (scope rot)".to_string()
+        } else {
+            format!(
+                "Matched: `{count}` file{}",
+                if count == 1 { "" } else { "s" }
+            )
+        };
+        scope_parts.push(note);
     }
     let _ = writeln!(out, "  - Gates: {stages}");
     let _ = writeln!(out, "  - Scope: {}", scope_parts.join(" · "));
+    if !rule.sweep.unsure.is_empty() {
+        for unsure in &rule.sweep.unsure {
+            let target = if !unsure.paths.is_empty() {
+                unsure.paths.join(", ")
+            } else if let Some(pattern) = &unsure.matching {
+                format!("/{pattern}/")
+            } else {
+                "flagged lines".into()
+            };
+            let _ = writeln!(out, "  - Unsure (`{target}`): {}", unsure.reason);
+        }
+    }
     if let Some(trajectory) = &rule.trajectory {
         let _ = writeln!(out, "  - Trajectory: {}", trajectory.summary_line());
     }

@@ -25,13 +25,14 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use ratatui::Frame;
 
 use crate::domain::{
-    ActorKind, Criterion, Enforcer, ExampleVerdict, RuleExample, Strength, RUBRIC_CRITERIA,
+    ActorKind, Criterion, Enforcer, ExampleVerdict, RuleExample, Strength, SweepClass, SweepScope,
+    RUBRIC_CRITERIA,
 };
 use crate::projection::page::PageView;
 use crate::service::check::history::LastFlaggedNote;
 use crate::service::{
-    ChangeDefinition, ChangeKind, ChangeRequest, CheckRequest, CommandService, GateMode,
-    InitAction, InitRequest, RuleFields, ServiceRequest, ServiceResponse, ServiceState,
+    BatchField, ChangeDefinition, ChangeKind, ChangeRequest, CheckRequest, CommandService,
+    GateMode, InitAction, InitRequest, RuleFields, ServiceRequest, ServiceResponse, ServiceState,
 };
 
 use self::anim::{Animator, TurnDir};
@@ -57,6 +58,11 @@ pub enum PickerKind {
     Strength { rule_id: String },
     Serves { rule_id: String },
     RubricCriterion { rule_id: String, index: usize },
+    SweepMenu { rule_id: String },
+    SweepClass { rule_id: String },
+    SweepScope { rule_id: String },
+    SweepPriority { rule_id: String },
+    SweepBatch { rule_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -720,6 +726,101 @@ impl App {
                     PickerKind::RubricCriterion { rule_id, index } => {
                         return self.handle_rubric_picker_choice(&rule_id, index, &chosen.value);
                     }
+                    PickerKind::SweepMenu { rule_id } => {
+                        self.open_sweep_field_picker(&rule_id, &chosen.value);
+                        return StepAction::Continue;
+                    }
+                    PickerKind::SweepClass { rule_id } => {
+                        let class = match chosen.value.as_str() {
+                            "discuss" => SweepClass::Discuss,
+                            "confirm_first" => SweepClass::ConfirmFirst,
+                            "draft_pr" => SweepClass::DraftPr,
+                            "merge" => SweepClass::Merge,
+                            _ => return StepAction::Continue,
+                        };
+                        let request = ChangeRequest {
+                            project_dir: self.project_dir.clone(),
+                            kind: Some(ChangeKind::Rule),
+                            record_id: Some(rule_id.clone()),
+                            rule: Some(Box::new(RuleFields {
+                                sweep: Some(class),
+                                ..RuleFields::default()
+                            })),
+                            actor: self.actor,
+                            ..ChangeRequest::default()
+                        };
+                        self.apply_change(
+                            request,
+                            &format!("Drafted {rule_id} sweep class as {}.", class.label()),
+                        );
+                    }
+                    PickerKind::SweepScope { rule_id } => {
+                        let scope = match chosen.value.as_str() {
+                            "flagged_lines_only" => SweepScope::FlaggedLinesOnly,
+                            "same_file_mechanical" => SweepScope::SameFileMechanical,
+                            "delete_symbol" => SweepScope::DeleteSymbol,
+                            "cross_file" => SweepScope::CrossFile,
+                            _ => return StepAction::Continue,
+                        };
+                        let request = ChangeRequest {
+                            project_dir: self.project_dir.clone(),
+                            kind: Some(ChangeKind::Rule),
+                            record_id: Some(rule_id.clone()),
+                            rule: Some(Box::new(RuleFields {
+                                sweep_scope: Some(scope),
+                                ..RuleFields::default()
+                            })),
+                            actor: self.actor,
+                            ..ChangeRequest::default()
+                        };
+                        self.apply_change(
+                            request,
+                            &format!("Drafted {rule_id} sweep scope as {}.", scope.label()),
+                        );
+                    }
+                    PickerKind::SweepPriority { rule_id } => {
+                        let Ok(priority) = chosen.value.parse::<u8>() else {
+                            return StepAction::Continue;
+                        };
+                        let request = ChangeRequest {
+                            project_dir: self.project_dir.clone(),
+                            kind: Some(ChangeKind::Rule),
+                            record_id: Some(rule_id.clone()),
+                            rule: Some(Box::new(RuleFields {
+                                sweep_priority: Some(priority),
+                                ..RuleFields::default()
+                            })),
+                            actor: self.actor,
+                            ..ChangeRequest::default()
+                        };
+                        self.apply_change(
+                            request,
+                            &format!("Drafted {rule_id} sweep priority as P{priority}."),
+                        );
+                    }
+                    PickerKind::SweepBatch { rule_id } => {
+                        let batch = match chosen.value.as_str() {
+                            "none" => BatchField::None,
+                            "by-file" => BatchField::ByFile,
+                            "by-crate" => BatchField::ByCrate,
+                            _ => return StepAction::Continue,
+                        };
+                        let request = ChangeRequest {
+                            project_dir: self.project_dir.clone(),
+                            kind: Some(ChangeKind::Rule),
+                            record_id: Some(rule_id.clone()),
+                            rule: Some(Box::new(RuleFields {
+                                batch: Some(batch),
+                                ..RuleFields::default()
+                            })),
+                            actor: self.actor,
+                            ..ChangeRequest::default()
+                        };
+                        self.apply_change(
+                            request,
+                            &format!("Drafted {rule_id} sweep batch as {}.", chosen.value),
+                        );
+                    }
                 }
             }
             _ => {}
@@ -1349,6 +1450,9 @@ impl App {
             KeyCode::Char('s' | 'S') if self.editable() => {
                 self.open_strength_picker();
             }
+            KeyCode::Char('w' | 'W') if self.editable() => {
+                self.open_sweep_picker();
+            }
             KeyCode::Char('v' | 'V') if self.editable() => {
                 self.open_serves_picker();
             }
@@ -1503,6 +1607,212 @@ impl App {
             options,
             selected,
         });
+    }
+
+    fn open_sweep_picker(&mut self) {
+        let Page::Rule { id: rule_id, .. } = &self.current else {
+            self.set_status(
+                "Turn to a rule page first to configure sweep settings.",
+                true,
+            );
+            return;
+        };
+        let rule_id = rule_id.clone();
+        let Some(rule) = find_rule(&self.page, &rule_id) else {
+            return;
+        };
+        if rule.validation == "soft" {
+            self.set_status(
+                "Soft rubrics are host-judged and cannot take sweep_scope, batch, or merge sweep settings.",
+                true,
+            );
+            return;
+        }
+        let scope_now = rule.sweep.scope.unwrap_or("flagged_lines_only (default)");
+        let batch_now = rule.sweep.batch.or(rule.batch).unwrap_or("none");
+        let options = vec![
+            PickerOption {
+                label: "Sweep class".into(),
+                hint: format!(
+                    "Currently: {} (discuss, confirm_first, draft_pr, merge)",
+                    rule.sweep.class
+                ),
+                value: "class".into(),
+            },
+            PickerOption {
+                label: "Sweep scope".into(),
+                hint: format!("Currently: {scope_now}"),
+                value: "scope".into(),
+            },
+            PickerOption {
+                label: "Sweep priority".into(),
+                hint: format!("Currently: P{} (0 urgent .. 4 low)", rule.sweep.priority),
+                value: "priority".into(),
+            },
+            PickerOption {
+                label: "Sweep batch".into(),
+                hint: format!("Currently: {batch_now} (none, by-file, by-crate)"),
+                value: "batch".into(),
+            },
+        ];
+        self.overlay = Overlay::Picker(PickerState {
+            title: format!("Sweep settings for {rule_id}"),
+            kind: PickerKind::SweepMenu { rule_id },
+            options,
+            selected: 0,
+        });
+    }
+
+    fn open_sweep_field_picker(&mut self, rule_id: &str, field: &str) {
+        let Some(rule) = find_rule(&self.page, rule_id) else {
+            return;
+        };
+        match field {
+            "class" => {
+                let options = vec![
+                    PickerOption {
+                        label: "discuss".into(),
+                        hint: "Host only posts and asks".into(),
+                        value: "discuss".into(),
+                    },
+                    PickerOption {
+                        label: "confirm_first".into(),
+                        hint: "A person approves the plan first".into(),
+                        value: "confirm_first".into(),
+                    },
+                    PickerOption {
+                        label: "draft_pr".into(),
+                        hint: "Host may open a mechanical fix as a draft PR".into(),
+                        value: "draft_pr".into(),
+                    },
+                    PickerOption {
+                        label: "merge".into(),
+                        hint: "Host may merge proven rule fixes through its own gate".into(),
+                        value: "merge".into(),
+                    },
+                ];
+                let selected = options
+                    .iter()
+                    .position(|opt| opt.value == rule.sweep.class)
+                    .unwrap_or(0);
+                self.overlay = Overlay::Picker(PickerState {
+                    title: format!("Sweep class for {rule_id}"),
+                    kind: PickerKind::SweepClass {
+                        rule_id: rule_id.to_string(),
+                    },
+                    options,
+                    selected,
+                });
+            }
+            "scope" => {
+                let options = vec![
+                    PickerOption {
+                        label: "flagged_lines_only".into(),
+                        hint: "Default: only flagged lines may be edited".into(),
+                        value: "flagged_lines_only".into(),
+                    },
+                    PickerOption {
+                        label: "same_file_mechanical".into(),
+                        hint: "Mechanical edits confined to the same file".into(),
+                        value: "same_file_mechanical".into(),
+                    },
+                    PickerOption {
+                        label: "delete_symbol".into(),
+                        hint: "Delete an unused or prohibited symbol and local bindings".into(),
+                        value: "delete_symbol".into(),
+                    },
+                    PickerOption {
+                        label: "cross_file".into(),
+                        hint: "Edits may span multiple files".into(),
+                        value: "cross_file".into(),
+                    },
+                ];
+                let current = rule.sweep.scope.unwrap_or("flagged_lines_only");
+                let selected = options
+                    .iter()
+                    .position(|opt| opt.value == current)
+                    .unwrap_or(0);
+                self.overlay = Overlay::Picker(PickerState {
+                    title: format!("Sweep scope for {rule_id}"),
+                    kind: PickerKind::SweepScope {
+                        rule_id: rule_id.to_string(),
+                    },
+                    options,
+                    selected,
+                });
+            }
+            "priority" => {
+                let options = vec![
+                    PickerOption {
+                        label: "P0".into(),
+                        hint: "Most urgent".into(),
+                        value: "0".into(),
+                    },
+                    PickerOption {
+                        label: "P1".into(),
+                        hint: "High urgency".into(),
+                        value: "1".into(),
+                    },
+                    PickerOption {
+                        label: "P2".into(),
+                        hint: "Default priority".into(),
+                        value: "2".into(),
+                    },
+                    PickerOption {
+                        label: "P3".into(),
+                        hint: "Low urgency".into(),
+                        value: "3".into(),
+                    },
+                    PickerOption {
+                        label: "P4".into(),
+                        hint: "Lowest urgency".into(),
+                        value: "4".into(),
+                    },
+                ];
+                let selected = usize::from(rule.sweep.priority).min(4);
+                self.overlay = Overlay::Picker(PickerState {
+                    title: format!("Sweep priority for {rule_id}"),
+                    kind: PickerKind::SweepPriority {
+                        rule_id: rule_id.to_string(),
+                    },
+                    options,
+                    selected,
+                });
+            }
+            "batch" => {
+                let options = vec![
+                    PickerOption {
+                        label: "none".into(),
+                        hint: "One finding per flag".into(),
+                        value: "none".into(),
+                    },
+                    PickerOption {
+                        label: "by-file".into(),
+                        hint: "Group flags into one finding per file".into(),
+                        value: "by-file".into(),
+                    },
+                    PickerOption {
+                        label: "by-crate".into(),
+                        hint: "Group flags into one finding per crate or package".into(),
+                        value: "by-crate".into(),
+                    },
+                ];
+                let current = rule.sweep.batch.or(rule.batch).unwrap_or("none");
+                let selected = options
+                    .iter()
+                    .position(|opt| opt.value == current)
+                    .unwrap_or(0);
+                self.overlay = Overlay::Picker(PickerState {
+                    title: format!("Sweep batch for {rule_id}"),
+                    kind: PickerKind::SweepBatch {
+                        rule_id: rule_id.to_string(),
+                    },
+                    options,
+                    selected,
+                });
+            }
+            _ => {}
+        }
     }
 
     fn open_serves_picker(&mut self) {

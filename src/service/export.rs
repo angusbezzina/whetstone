@@ -5,6 +5,7 @@
 //! soft rubrics), retired entries and changelog. Zero JavaScript, zero
 //! third-party requests, WCAG AA contrast in light and dark mode.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -48,7 +49,21 @@ pub(crate) fn export(
         Ok(log) => log,
         Err(error) => return unknown_response("dash", request_id, error),
     };
-    let (html, counts) = render(book.as_ref(), &project_label(root), &log);
+    let scopes = book.as_ref().map(|book| {
+        let files = crate::gates::FileSet::repository(root)
+            .unwrap_or_default()
+            .retain(|path| !crate::wire::is_generated(path));
+        book.rules
+            .iter()
+            .map(|entry| {
+                (
+                    entry.id.as_str().to_string(),
+                    crate::coverage::files_in_scope_in_fileset(&entry.rule, &files),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    });
+    let (html, counts) = render(book.as_ref(), &project_label(root), &log, scopes.as_ref());
     let target = if dir.is_absolute() {
         dir.to_path_buf()
     } else {
@@ -144,7 +159,7 @@ ol.changelog p{margin:.15rem 0 0;color:var(--ink2);font-size:.88rem}\
 footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--ink3);font-size:.86rem}\
 @media (max-width:38rem){main{margin:0;border-left:0;border-right:0}dl{grid-template-columns:1fr}dt{margin-top:.35rem}.rules{padding-left:.65rem}}";
 
-fn render_rule(out: &mut String, entry: &RuleEntry) {
+fn render_rule(out: &mut String, entry: &RuleEntry, files_in_scope: Option<usize>) {
     let rule = &entry.rule;
     let strength = rule.strength.label();
     let gate_label = match rule.strength {
@@ -196,15 +211,75 @@ fn render_rule(out: &mut String, entry: &RuleEntry) {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let sweep_scope = rule
-        .sweep_scope
-        .map(|scope| format!(", scope <code>{}</code>", escape(scope.label())))
-        .unwrap_or_default();
+    let excludes = rule.exclusions();
+    let exclude_note = if excludes.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (except {})",
+            excludes
+                .iter()
+                .map(|path| format!("<code>{}</code>", escape(path)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let matched_note = match files_in_scope {
+        Some(0) => " · <strong>0 files in scope (scope rot)</strong>".to_string(),
+        Some(1) => " · 1 file in scope".to_string(),
+        Some(n) => format!(" · {n} files in scope"),
+        None => String::new(),
+    };
     let _ = write!(
         out,
-        "<dt>Covers</dt><dd>{covers}</dd><dt>Sweep</dt><dd>{}, priority {}{sweep_scope}</dd><dt>Rule</dt><dd><code>{}</code></dd></dl>",
-        escape(&rule.sweep_class().label().replace('_', " ")),
-        rule.sweep_priority(),
+        "<dt>Covers</dt><dd>{covers}{exclude_note}{matched_note}</dd>"
+    );
+    if is_soft {
+        let _ = write!(
+            out,
+            "<dt>Pre-land</dt><dd>Host-judged on matching diffs (<code>wh explain --base</code> / <code>wh check --json</code>; never blocks gates)</dd>"
+        );
+    } else {
+        let sweep_scope = rule
+            .sweep_scope
+            .map(|scope| format!(", scope <code>{}</code>", escape(scope.label())))
+            .unwrap_or_default();
+        let sweep_batch = rule
+            .batch
+            .map(|batch| format!(", batch <code>{}</code>", escape(batch.label())))
+            .unwrap_or_default();
+        let _ = write!(
+            out,
+            "<dt>Sweep</dt><dd>{}, priority {}{sweep_scope}{sweep_batch}</dd>",
+            escape(&rule.sweep_class().label().replace('_', " ")),
+            rule.sweep_priority(),
+        );
+        if !rule.sweep_unsure.is_empty() {
+            let clauses = rule
+                .sweep_unsure
+                .iter()
+                .map(|unsure| {
+                    let target = if !unsure.paths.is_empty() {
+                        unsure.paths.join(", ")
+                    } else if let Some(pattern) = &unsure.matching {
+                        format!("/{pattern}/")
+                    } else {
+                        "flagged lines".into()
+                    };
+                    format!(
+                        "<code>{}</code> — {}",
+                        escape(&target),
+                        escape(&unsure.reason)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            let _ = write!(out, "<dt>Unsure</dt><dd>{clauses}</dd>");
+        }
+    }
+    let _ = write!(
+        out,
+        "<dt>Rule</dt><dd><code>{}</code></dd></dl>",
         escape(entry.id.as_str()),
     );
     if let Enforcer::Rubric { criteria, .. } = &rule.enforcer {
@@ -246,6 +321,7 @@ pub fn render(
     book: Option<&Rulebook>,
     project: &str,
     log: &[RulebookCommit],
+    scopes: Option<&BTreeMap<String, usize>>,
 ) -> (String, serde_json::Value) {
     let mut out = String::new();
     let _ = write!(
@@ -376,7 +452,8 @@ pub fn render(
             } else {
                 let _ = write!(out, "<div class=rules>");
                 for rule_entry in serving {
-                    render_rule(&mut out, rule_entry);
+                    let matched = scopes.and_then(|map| map.get(rule_entry.id.as_str()).copied());
+                    render_rule(&mut out, rule_entry, matched);
                 }
                 let _ = write!(out, "</div>");
             }
@@ -399,7 +476,8 @@ pub fn render(
                 "<div class=principle id=rules><h3>{heading}</h3><div class=rules>"
             );
             for rule_entry in unlinked {
-                render_rule(&mut out, rule_entry);
+                let matched = scopes.and_then(|map| map.get(rule_entry.id.as_str()).copied());
+                render_rule(&mut out, rule_entry, matched);
             }
             let _ = write!(out, "</div></div>");
         }
@@ -472,6 +550,7 @@ mod tests {
                 subject: "<script>x</script>".into(),
                 body: "a & b".into(),
             }],
+            None,
         );
         assert!(!page.contains("<script"));
         assert!(page.contains("&lt;demo&gt; rulebook"));
@@ -497,7 +576,7 @@ mod tests {
             crate::rulebook::Revision::Uncommitted,
         )
         .expect("parse");
-        let (page, _) = render(Some(&book), "demo", &[]);
+        let (page, _) = render(Some(&book), "demo", &[], None);
         assert!(
             page.contains("Category: quality · @a, @b, &lt;team&gt;"),
             "{page}"

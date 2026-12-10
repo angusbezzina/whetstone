@@ -1152,6 +1152,89 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
             theme.dim(),
         );
     }
+    if r.rubric.is_some() {
+        if let Some(count) = r.files_in_scope {
+            let (matched_text, matched_style) = if count == 0 {
+                (
+                    "0 files in scope — paths match nothing (scope rot)".to_string(),
+                    theme.warn(),
+                )
+            } else {
+                (
+                    format!("{} in scope", plural(count, "file", "files")),
+                    theme.fg(),
+                )
+            };
+            push_wrapped_styled_prefix(
+                &mut lines,
+                &matched_text,
+                value_w,
+                Span::styled(format!("  {}", pad_right("Matched", LABEL_W)), theme.dim()),
+                Span::raw(hang_pad.clone()),
+                matched_style,
+            );
+        }
+        push_wrapped_styled_prefix(
+            &mut lines,
+            "Host-judged on matching diffs (wh explain --base / wh check --json)",
+            value_w,
+            Span::styled(format!("  {}", pad_right("Pre-land", LABEL_W)), theme.dim()),
+            Span::raw(hang_pad.clone()),
+            theme.dim(),
+        );
+    } else {
+        if r.files_in_scope == Some(0) {
+            push_wrapped_styled_prefix(
+                &mut lines,
+                "0 files in scope — paths match nothing (scope rot)",
+                value_w,
+                Span::styled(format!("  {}", pad_right("Matched", LABEL_W)), theme.dim()),
+                Span::raw(hang_pad.clone()),
+                theme.warn(),
+            );
+        }
+        let scope_label = r.sweep.scope.unwrap_or("flagged_lines_only (default)");
+        let batch_part = r
+            .sweep
+            .batch
+            .or(r.batch)
+            .map(|batch| format!(" · batch {batch}"))
+            .unwrap_or_default();
+        let sweep_summary = format!(
+            "{} · scope {scope_label} · P{}{batch_part}",
+            r.sweep.class, r.sweep.priority
+        );
+        push_wrapped_styled_prefix(
+            &mut lines,
+            &sweep_summary,
+            value_w,
+            Span::styled(format!("  {}", pad_right("Sweep", LABEL_W)), theme.dim()),
+            Span::raw(hang_pad.clone()),
+            theme.fg(),
+        );
+        for (idx, unsure) in r.sweep.unsure.iter().enumerate() {
+            let target = if !unsure.paths.is_empty() {
+                unsure.paths.join(", ")
+            } else if let Some(pattern) = &unsure.matching {
+                format!("/{pattern}/")
+            } else {
+                "flagged lines".into()
+            };
+            let label = if idx == 0 {
+                Span::styled(format!("  {}", pad_right("Unsure", LABEL_W)), theme.dim())
+            } else {
+                Span::raw(hang_pad.clone())
+            };
+            push_wrapped_styled_prefix(
+                &mut lines,
+                &format!("{target} — {}", unsure.reason),
+                value_w,
+                label,
+                Span::raw(hang_pad.clone()),
+                theme.dim(),
+            );
+        }
+    }
     lines.push(Line::from(""));
 
     // 3. Soft Rubric Checklist (interactive!) OR Mechanical Test Cases.
@@ -1635,6 +1718,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             h.push(("F", "Test"));
             if app.editable() {
                 h.push(("S", "Strength"));
+                h.push(("W", "Sweep"));
                 h.push(("E", "Edit"));
             }
         }
@@ -3083,6 +3167,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
                 ),
                 ("A / X", "Add or remove criterion on a soft rubric"),
                 ("S / V", "Change rule strength or link to a principle"),
+                ("W", "Configure sweep class, scope, priority, batch"),
                 ("Ctrl+O", "Open raw JSON in $EDITOR from any inline editor"),
                 (
                     "r / Shift+R",
