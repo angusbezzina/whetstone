@@ -282,14 +282,18 @@
           ],
           "description": "How a sweep groups the rule's flags: one finding per file, or per crate or package (the nearest directory above the file with a Cargo.toml or package.json). Absent means one finding per flag."
         },
-        "sweep": {
+        "agents_may": {
           "enum": [
             "discuss",
             "confirm_first",
             "draft_pr",
             "merge"
           ],
-          "description": "How a night sweep works the rule's flags, narrowest first; absent means discuss. draft_pr: the host may open the fix as a draft pull request. merge: the host may open the fix and hand it to its own merge gate with no person, when the host's own guards pass; only a rule its examples prove takes it, never a rubric rule. Only a person widens it."
+          "description": "What an agent may do with the rule's flags, narrowest first; absent means discuss. discuss: post the flag and ask, never fix it. confirm_first: fix it once a person approves the plan. draft_pr: open the fix as a draft pull request. merge: open the fix and hand it to the host's merge gate with no person, when the host's own guards pass; only a rule its examples prove takes it, never a rubric rule. Only a person widens it."
+        },
+        "sweep": {
+          "$ref": "#/$defs/rule/properties/agents_may",
+          "description": "The old name of `agents_may`, still read; the writer writes `agents_may`. A rule holds one or the other."
         },
         "sweep_priority": {
           "type": "integer",
@@ -297,14 +301,18 @@
           "maximum": 4,
           "description": "How urgent the rule's sweep findings are, 0 (most) to 4; absent means 2."
         },
-        "sweep_scope": {
+        "edit_budget": {
           "enum": [
             "flagged_lines_only",
             "same_file_mechanical",
             "delete_symbol",
             "cross_file"
           ],
-          "description": "The permitted edit budget for an automated sweep fix, narrowest first; absent means flagged_lines_only. Only a person widens it; invalid on a rubric rule. Whetstone only carries the declaration; enforcing the budget stays in the host."
+          "description": "How far an agent's fix of the rule's flags may edit, narrowest first; absent means flagged_lines_only. Only a person widens it; invalid on a rubric rule. Whetstone only carries the declaration; enforcing the budget stays in the host."
+        },
+        "sweep_scope": {
+          "$ref": "#/$defs/rule/properties/edit_budget",
+          "description": "The old name of `edit_budget`, still read; the writer writes `edit_budget`. A rule holds one or the other."
         },
         "sweep_unsure": {
           "type": "array",
@@ -315,7 +323,23 @@
           "description": "Where the rule's own flags are doubtful; a flag covered here is reported unsure."
         }
       },
-      "description": "A rule. A rubric rule (enforcer kind `rubric`) is should, holds no examples, batch, sweep_scope or sweep_unsure, and is judged by a host."
+      "description": "A rule. A rubric rule (enforcer kind `rubric`) is should, holds no examples, batch, edit_budget or sweep_unsure, and is judged by a host.",
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "agents_may",
+              "sweep"
+            ]
+          },
+          {
+            "required": [
+              "edit_budget",
+              "sweep_scope"
+            ]
+          }
+        ]
+      }
     },
     "sweep_unsure": {
       "type": "object",

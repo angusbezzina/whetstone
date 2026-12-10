@@ -1503,7 +1503,7 @@ fn explain_resolves_a_sweep_finding_and_a_rule_id_to_the_rule_and_the_commits_th
     assert_eq!(rule["strength"], "should");
     assert_eq!(rule["enforcer"]["kind"], "ast");
     assert_eq!(rule["paths"], serde_json::json!(["src/**"]));
-    assert_eq!(rule["sweep"]["class"], "discuss");
+    assert_eq!(rule["agents_may"]["class"], "discuss");
     assert_eq!(rule["sweep"]["priority"], 1);
     let decisions = explained["data"]["decisions"]
         .as_array()

@@ -71,7 +71,7 @@ wh change --kind campaign --record-id campaign.<name> --content "<target>" --rat
 wh change --kind category --record-id <name> --owner '@alice' --owner '@bob'   # repeatable, replaces list; any one may answer; --owner none clears
 wh change --kind principle --record-id principle.<name> --content "<principle>" --category <name> --campaign campaign.<name> --yields-to principle.<other> --yields-reason "<why>"
 wh change --kind rule --record-id rule.<id> --tolerate 12
-wh change --kind rule --record-id rule.<id> --sweep-scope same_file_mechanical   # person-only widening; invalid on rubrics
+wh change --kind rule --record-id rule.<id> --agents-may draft_pr --edit-budget same_file_mechanical   # person-only widening; invalid on rubrics
 wh change --retire rule.<id> --rationale "<why retired>"
 wh change --require-served true
 ```

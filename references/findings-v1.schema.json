@@ -33,7 +33,7 @@
           "confirm_first",
           "discuss"
         ],
-        "description": "How far a runner may go: hand the fix to its own merge gate with no person (when its own guards pass), open a draft pull request, ask a person first, or open a discussion. A runner that does not know a class reads it as discuss, the strictest. A merge rule whose proof has lapsed files as draft_pr."
+        "description": "The rule's `agents_may`: how far a runner may go: hand the fix to its own merge gate with no person (when its own guards pass), open a draft pull request, ask a person first, or open a discussion. A runner that does not know a class reads it as discuss, the strictest. A merge rule whose proof has lapsed files as draft_pr."
       },
       "priority": {
         "type": "integer",
@@ -48,7 +48,7 @@
           "delete_symbol",
           "cross_file"
         ],
-        "description": "Present when the rule declares `sweep_scope`: the permitted edit budget for an automated fix, narrowest first (absent means `flagged_lines_only`). Enforcing the edit budget stays in the host."
+        "description": "Present when the rule declares `edit_budget`: how far an agent's fix may edit, narrowest first (absent means `flagged_lines_only`). Enforcing the edit budget stays in the host."
       },
       "title": {
         "type": "string",

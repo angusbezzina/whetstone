@@ -18,9 +18,9 @@ fn rule(enforcer: Enforcer) -> Rule {
         }],
         source: RuleSource::owner(),
         paths: vec!["src/**".into()],
-        sweep: None,
+        agents_may: None,
         sweep_priority: None,
-        sweep_scope: None,
+        edit_budget: None,
         sweep_unsure: Vec::new(),
         exclude: None,
         mode: RuleMode::Tree,
@@ -282,34 +282,34 @@ fn category_owners_read_write_and_validate() {
 }
 
 #[test]
-fn sweep_scope_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
+fn edit_budget_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
     let ordered = [
-        SweepScope::FlaggedLinesOnly,
-        SweepScope::SameFileMechanical,
-        SweepScope::DeleteSymbol,
-        SweepScope::CrossFile,
+        EditBudget::FlaggedLinesOnly,
+        EditBudget::SameFileMechanical,
+        EditBudget::DeleteSymbol,
+        EditBudget::CrossFile,
     ];
     for pair in ordered.windows(2) {
         assert!(pair[0] < pair[1], "{:?} < {:?}", pair[0], pair[1]);
         assert!(pair[0].reach() < pair[1].reach());
     }
-    assert_eq!(SweepScope::default(), SweepScope::FlaggedLinesOnly);
+    assert_eq!(EditBudget::default(), EditBudget::FlaggedLinesOnly);
 
     let mut mechanical = rule(Enforcer::Ast {
         query: "(unsafe_block) @match".into(),
         language: Some("rust".into()),
     });
-    assert_eq!(mechanical.sweep_scope(), SweepScope::FlaggedLinesOnly);
-    mechanical.sweep_scope = Some(SweepScope::SameFileMechanical);
+    assert_eq!(mechanical.edit_budget(), EditBudget::FlaggedLinesOnly);
+    mechanical.edit_budget = Some(EditBudget::SameFileMechanical);
     mechanical
         .validate()
-        .expect("mechanical rule allows sweep_scope");
+        .expect("mechanical rule allows an edit_budget");
     let serialized = serde_json::to_value(&mechanical).expect("serialize");
-    assert_eq!(serialized["sweep_scope"], "same_file_mechanical");
+    assert_eq!(serialized["edit_budget"], "same_file_mechanical");
 
-    mechanical.sweep_scope = None;
+    mechanical.edit_budget = None;
     let omitted = serde_json::to_value(&mechanical).expect("serialize");
-    assert!(omitted.get("sweep_scope").is_none());
+    assert!(omitted.get("edit_budget").is_none());
 
     let criterion = Criterion {
         question: "Does it hold?".into(),
@@ -337,10 +337,14 @@ fn sweep_scope_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
     });
     rubric.strength = Strength::Should;
     rubric.examples.clear();
-    rubric.validate().expect("valid rubric without sweep_scope");
-    rubric.sweep_scope = Some(SweepScope::FlaggedLinesOnly);
-    let err = rubric.validate().expect_err("rubric refuses sweep_scope");
-    assert!(err.to_string().contains("sweep_scope"), "{err}");
+    rubric
+        .validate()
+        .expect("valid rubric without an edit_budget");
+    rubric.edit_budget = Some(EditBudget::FlaggedLinesOnly);
+    let err = rubric
+        .validate()
+        .expect_err("rubric refuses an edit_budget");
+    assert!(err.to_string().contains("edit_budget"), "{err}");
 }
 
 #[test]

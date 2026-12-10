@@ -9,12 +9,69 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Added
+
+- **A rule's script, in `wh dash`.** On a rule that runs a
+  `whetstone/checks/` script, `O` opens the script as a page of its own,
+  with line numbers; long lines are reached with `<` `>`, and Left or Esc
+  returns to the rule. In an editable dashboard, `E` on that page opens the
+  script in your editor (`$VISUAL`, then `$EDITOR`, then `vi`); back in the
+  dashboard it says whether the file changed, so you know to press `F` on
+  the rule to run its test cases again.
+- **Edit a rule from the row you are reading.** On a hard rule's page, `↑`
+  `↓` select the Enforces, Check, Scope, Except and Agents may rows, and
+  Enter edits the selected one: the strength picker, the Agents may picker,
+  or the edit form opened on that field. Read-only dashboards have no
+  selection; the arrows scroll.
+- Each rule in `data.current` and `wh explain <rule id>`'s `data.rule`
+  carries `check.script`, the `whetstone/checks/` script the rule runs,
+  when it runs one.
+
 ### Changed
+
+- **A hard rule's page in `wh dash` reads as one grid.** Labels sit in a
+  14-column rail. Check names the kind and then, dim and in brackets, the
+  command (`Script (whetstone/checks/x.sh)`). Scope lists one path per line
+  when there are several and shows how many files it matches (`src/** · 12
+  files`); a scope that matches nothing says so in its own row, and the
+  separate Matched row is gone. Except lists its paths the same way. Agents
+  may says in words what an agent may do and how far it may edit, with the
+  names, the finding priority and any batching beside them; a must rule,
+  which files no finding, shows it under Metadata (`D`) instead, beside the
+  rule's mode. The footer offers `↑↓ Select` and `Enter Edit Row`; `S` and
+  `W` still work and stay in the help.
+- **When a rule last flagged is part of the grid,** above Test Cases and
+  date first (`Dec 3 · a1b2c3d · add a debug print`, with the year when it
+  is not this one). While the history is read the row says `Checking the
+  last 50 commits…`, so Test Cases never moves down under you.
+- **`wh explain <rule>` and `wh dash` say when a script rule last flagged,**
+  as they do for an AST rule: only the commits that touch the rule's scope
+  run the script. A replay that takes more than 3 seconds gives the `wh
+  check --rule <id> --history 50` command instead.
+- **Home's category rows show the category's statement only.** Owners are
+  on the category's own page and Home's search still finds a category by
+  its owner.
 
 - **`wh dash` uses the terminal's full width.** The sheet is no longer capped
   at 108 columns and centred: lists, tables and rules span the terminal, so
   statements are cut less often; a paragraph of prose stays at most 104
   columns wide.
+- A rule's `sweep` is now `agents_may`, and its `sweep_scope` is now
+  `edit_budget`: the field says what an agent may do with the rule's flags.
+  The rulebook file says `agents_may` and `edit_budget`, and a file that
+  says `sweep` or `sweep_scope` still reads; the writer writes the new names
+  on the next change. A rule that names one field under both names is
+  refused. A `wh change` request, a `--definition` and a rule pack take the
+  old names too, and an exported pack writes the new ones. `wh change`
+  takes `--agents-may` and `--edit-budget`, with `--sweep-class` and
+  `--sweep-scope` as hidden aliases. Each rule in `data.current` and in `wh
+  explain <rule id>`'s `data.rule` gains `agents_may` (`class`, `label`,
+  `edit_budget`, `edit_budget_label`), and the envelope keeps `sweep` with
+  its `class` and `scope` beside it; `wh explain --for` keeps `sweep_scope`
+  beside the new `edit_budget`. A rule's `edit.definition`, which `wh change
+  --definition` takes back, says only the new names. `wh dash` shows an
+  `Agents may` row, set with `W`. `sweep_priority`, `sweep_unsure`, `wh
+  check --sweep` and `findings.json` (`class`, `sweepScope`) are unchanged.
 
 ### Fixed
 
@@ -31,6 +88,15 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
   when it moves, the arrow keys scroll past the first and last row, Home
   opens on its lists when the terminal is too short for the whole page, and
   the footer says `↑ More` or `↓ More` in place of `↕`.
+
+### Adopting
+
+- A `wh` older than this release cannot read a rulebook once it is
+  rewritten with `agents_may` or `edit_budget`. Move every pinned `wh` (CI,
+  hooks) to this release before changing a rule.
+- A rule that sets either field gets a new digest. A tool that reads
+  `"sweep"` straight from `whetstone/rulebook.json` must read `agents_may`
+  (and `edit_budget` for `"sweep_scope"`).
 
 ## [0.27.0] - 2026-12-10
 

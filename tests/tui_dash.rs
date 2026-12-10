@@ -1673,7 +1673,7 @@ fn category_inline_editor_sets_and_clears_multiple_owners_and_search_matches_any
 }
 
 #[test]
-fn tui_rule_details_display_sweep_scope_from_page_view() {
+fn tui_rule_details_display_the_edit_budget_from_page_view() {
     let repo = rich_repo();
     let root = repo.path();
 
@@ -1684,7 +1684,7 @@ fn tui_rule_details_display_sweep_scope_from_page_view() {
             kind: Some(whetstone::service::ChangeKind::Rule),
             record_id: Some("rule.no-dbg".into()),
             rule: Some(Box::new(
-                serde_json::from_value(serde_json::json!({"sweep_scope": "same_file_mechanical"}))
+                serde_json::from_value(serde_json::json!({"edit_budget": "same_file_mechanical"}))
                     .expect("fields"),
             )),
             ..whetstone::service::ChangeRequest::default()
@@ -1706,22 +1706,28 @@ fn tui_rule_details_display_sweep_scope_from_page_view() {
         },
         whetstone::tui::anim::TurnDir::Forward,
     );
-    // Toggle details (D) to inspect the Priority / sweep metadata line.
-    app.handle_key(key(KeyCode::Char('D')));
+    // The grid's Agents may row names the edit budget, in words and by name.
     let screen = render_text(&app, 120, 36);
     assert!(
-        screen.contains("same_file_mechanical"),
-        "TUI rule details must display sweep_scope from PageView:\n{screen}"
+        screen.contains("Make mechanical edits within the flagged file (same_file_mechanical)"),
+        "TUI rule page must display the edit budget from PageView:\n{screen}"
     );
+    // Metadata (D) shows the mode, and no second Agents may row for a rule
+    // whose grid already has one.
+    app.handle_key(key(KeyCode::Char('D')));
+    let screen = render_text(&app, 120, 44);
+    assert!(screen.contains("Mode          tree"), "{screen}");
+    assert_eq!(screen.matches("Agents may").count(), 1, "{screen}");
+    assert!(!screen.contains("Priority      "), "{screen}");
 }
 
 #[test]
-fn tui_single_rule_displays_sweep_settings_unsure_and_rubric_scope_in_parity_with_markdown_and_export(
+fn tui_single_rule_displays_agents_may_sweep_settings_unsure_and_rubric_scope_in_parity_with_markdown_and_export(
 ) {
     let repo = rich_repo();
     let root = repo.path();
 
-    // Configure rule.no-dbg with sweep class, sweep_scope, priority, batch, and unsure entry.
+    // Configure rule.no-dbg with agents_may, edit_budget, priority, batch, and unsure entry.
     let updated = whetstone::service::CommandService.execute(
         whetstone::service::ServiceRequest::Change(whetstone::service::ChangeRequest {
             project_dir: root.to_path_buf(),
@@ -1730,8 +1736,8 @@ fn tui_single_rule_displays_sweep_settings_unsure_and_rubric_scope_in_parity_wit
             record_id: Some("rule.no-dbg".into()),
             rule: Some(Box::new(
                 serde_json::from_value(serde_json::json!({
-                    "sweep": "draft_pr",
-                    "sweep_scope": "same_file_mechanical",
+                    "agents_may": "draft_pr",
+                    "edit_budget": "same_file_mechanical",
                     "sweep_priority": 1,
                     "batch": "by-file",
                     "sweep_unsure": [{"paths": ["src/bench/**"], "reason": "Benchmarks may print timings."}]
@@ -1753,7 +1759,7 @@ fn tui_single_rule_displays_sweep_settings_unsure_and_rubric_scope_in_parity_wit
             "change",
             "--accept",
             "--rationale",
-            "Accept sweep configuration for parity test.",
+            "Accept what agents may do for the parity test.",
         ],
     );
 
@@ -1769,11 +1775,12 @@ fn tui_single_rule_displays_sweep_settings_unsure_and_rubric_scope_in_parity_wit
     // Visible directly on Single Rule page without pressing D!
     let hard_screen = render_text(&app, 120, 40);
     assert!(
-        hard_screen.contains("draft_pr")
-            && hard_screen.contains("same_file_mechanical")
-            && hard_screen.contains("P1")
-            && hard_screen.contains("batch by-file"),
-        "Single Rule page must display sweep class, scope, priority, and batch:\n{hard_screen}"
+        hard_screen.contains("Agents may    Open the fix as a draft PR (draft_pr)")
+            && hard_screen.contains(
+                "Make mechanical edits within the flagged file (same_file_mechanical) · Priority P1"
+            )
+            && hard_screen.contains("one finding per file"),
+        "Single Rule page must display agents may, the edit budget, priority, and batch:\n{hard_screen}"
     );
     assert!(
         hard_screen.contains("src/bench/**")
@@ -1781,8 +1788,8 @@ fn tui_single_rule_displays_sweep_settings_unsure_and_rubric_scope_in_parity_wit
         "Single Rule page must display sweep_unsure entries:\n{hard_screen}"
     );
     assert!(
-        hard_screen.contains("W Sweep"),
-        "Hard rule footer must show W Sweep:\n{hard_screen}"
+        hard_screen.contains("Enter Edit Row") && !hard_screen.contains("W Agents may"),
+        "Enter on the row sets what agents may do; W stays a key but leaves the footer:\n{hard_screen}"
     );
 
     // Soft rubric Single Rule page displays paths, matched count, and pre-land applicability.
@@ -1796,7 +1803,8 @@ fn tui_single_rule_displays_sweep_settings_unsure_and_rubric_scope_in_parity_wit
     );
     let soft_screen = render_text(&app, 120, 40);
     assert!(
-        soft_screen.contains("1 file in scope"),
+        soft_screen.contains("Scope         src/** · 1 file\n")
+            || soft_screen.contains("Scope         src/** · 1 file "),
         "Soft rubric page must display matched file count:\n{soft_screen}"
     );
     assert!(
@@ -1844,7 +1852,7 @@ fn tui_single_rule_displays_sweep_settings_unsure_and_rubric_scope_in_parity_wit
     app.reload();
     let rotted_screen = render_text(&app, 120, 40);
     assert!(
-        rotted_screen.contains("0 files in scope"),
+        rotted_screen.contains("0 files: these paths match nothing (scope rot)"),
         "Soft rubric page must flag 0 files in scope:\n{rotted_screen}"
     );
     let rotted_md_out = std::process::Command::new(env!("CARGO_BIN_EXE_whetstone"))
@@ -1871,7 +1879,7 @@ fn tui_single_rule_displays_sweep_settings_unsure_and_rubric_scope_in_parity_wit
 }
 
 #[test]
-fn tui_interactive_sweep_pickers_inline_editor_rubric_paths_readonly_and_guards() {
+fn tui_interactive_agents_may_pickers_inline_editor_rubric_paths_readonly_and_guards() {
     let repo = rich_repo();
     let root = repo.path();
 
@@ -1885,38 +1893,38 @@ fn tui_interactive_sweep_pickers_inline_editor_rubric_paths_readonly_and_guards(
         whetstone::tui::anim::TurnDir::Forward,
     );
 
-    // 1. Configure sweep class via W -> Sweep class -> draft_pr (index 2).
+    // 1. Configure agents may via W -> Agents may -> draft_pr (index 2).
     app.handle_key(key(KeyCode::Char('w')));
     assert!(matches!(app.overlay, Overlay::Picker(_)));
-    app.handle_key(key(KeyCode::Enter)); // Sweep class
+    app.handle_key(key(KeyCode::Enter)); // Agents may
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter)); // draft_pr
     assert_eq!(app.overlay, Overlay::None);
 
-    // 2. Configure sweep_scope via W -> Sweep scope -> delete_symbol (index 2).
+    // 2. Configure edit_budget via W -> Edit budget -> delete_symbol (index 2).
     app.handle_key(key(KeyCode::Char('W')));
-    app.handle_key(key(KeyCode::Down)); // Sweep scope
+    app.handle_key(key(KeyCode::Down)); // Edit budget
     app.handle_key(key(KeyCode::Enter));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter)); // delete_symbol
     assert_eq!(app.overlay, Overlay::None);
 
-    // 3. Configure sweep_priority via W -> Sweep priority -> P1 (index 1 from P2 -> Up once).
+    // 3. Configure sweep_priority via W -> Finding priority -> P1 (index 1 from P2 -> Up once).
     app.handle_key(key(KeyCode::Char('w')));
     app.handle_key(key(KeyCode::Down));
-    app.handle_key(key(KeyCode::Down)); // Sweep priority
+    app.handle_key(key(KeyCode::Down)); // Finding priority
     app.handle_key(key(KeyCode::Enter));
     app.handle_key(key(KeyCode::Up)); // P2 -> P1
     app.handle_key(key(KeyCode::Enter));
     assert_eq!(app.overlay, Overlay::None);
 
-    // 4. Configure batch via W -> Sweep batch -> by-crate (index 2).
+    // 4. Configure batch via W -> Batch -> by-crate (index 2).
     app.handle_key(key(KeyCode::Char('w')));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Down));
-    app.handle_key(key(KeyCode::Down)); // Sweep batch
+    app.handle_key(key(KeyCode::Down)); // Batch
     app.handle_key(key(KeyCode::Enter));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Down));
@@ -1928,19 +1936,19 @@ fn tui_interactive_sweep_pickers_inline_editor_rubric_paths_readonly_and_guards(
         after_pickers.contains("draft_pr")
             && after_pickers.contains("delete_symbol")
             && after_pickers.contains("P1")
-            && after_pickers.contains("batch by-crate"),
-        "Interactive sweep pickers must update rule draft and display:\n{after_pickers}"
+            && after_pickers.contains("one finding per crate"),
+        "Interactive agents-may pickers must update rule draft and display:\n{after_pickers}"
     );
     assert!(
         app.page.pending.is_some(),
-        "Interactive sweep edits must produce a pending draft"
+        "Interactive agents-may edits must produce a pending draft"
     );
 
-    // 5. Verify inline rule editor (E) can also update sweep_scope to cross_file and batch to by-file.
+    // 5. Verify inline rule editor (E) can also update edit_budget to cross_file and batch to by-file.
     app.handle_key(key(KeyCode::Char('e')));
     if let Overlay::InlineEditor(ref mut form) = app.overlay {
         for field in &mut form.fields {
-            if field.key == "sweep_scope" {
+            if field.key == "edit_budget" {
                 field.value = "cross_file".into();
             } else if field.key == "batch" {
                 field.value = "by-file".into();
@@ -1953,8 +1961,8 @@ fn tui_interactive_sweep_pickers_inline_editor_rubric_paths_readonly_and_guards(
     assert_eq!(app.overlay, Overlay::None);
     let after_inline = render_text(&app, 120, 40);
     assert!(
-        after_inline.contains("cross_file") && after_inline.contains("batch by-file"),
-        "Inline editor must update sweep_scope and batch via CommandService:\n{after_inline}"
+        after_inline.contains("cross_file") && after_inline.contains("one finding per file"),
+        "Inline editor must update edit_budget and batch via CommandService:\n{after_inline}"
     );
 
     // 6. Rubric guard: pressing W on a soft rubric refuses cleanly with clear feedback.
@@ -1971,7 +1979,7 @@ fn tui_interactive_sweep_pickers_inline_editor_rubric_paths_readonly_and_guards(
     let status = app.status.as_ref().expect("rubric refusal status");
     assert!(status.warn, "rubric refusal should be a warning");
     assert!(
-        status.text.contains("Soft rubrics") && status.text.contains("sweep_scope"),
+        status.text.contains("Soft rubrics") && status.text.contains("edit_budget"),
         "unexpected status: {}",
         status.text
     );
@@ -2000,7 +2008,7 @@ fn tui_interactive_sweep_pickers_inline_editor_rubric_paths_readonly_and_guards(
     assert_eq!(app.overlay, Overlay::None);
     let rubric_after = render_text(&app, 120, 40);
     assert!(
-        rubric_after.contains("src/**/*.rs") && rubric_after.contains("1 file in scope"),
+        rubric_after.contains("src/**/*.rs · 1 file"),
         "Rubric inline path edit must update Scope and Matched:\n{rubric_after}"
     );
 
@@ -2035,7 +2043,7 @@ fn tui_interactive_sweep_pickers_inline_editor_rubric_paths_readonly_and_guards(
         whetstone::tui::anim::TurnDir::Forward,
     );
     app.handle_key(key(KeyCode::Char('w')));
-    app.handle_key(key(KeyCode::Enter)); // Sweep class
+    app.handle_key(key(KeyCode::Enter)); // Agents may
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Down)); // merge
@@ -2117,4 +2125,558 @@ fn short_wide_terminal_reaches_every_line_and_uses_the_full_width() {
     );
     let end = render_text(&app, 160, 16);
     assert!(!end.contains("↓ More"), "Nothing is left below:\n{end}");
+}
+
+const CARDS_SCRIPT: &str = "whetstone/checks/reports-are-cards.sh";
+const LONG_TAIL: &str = "END-OF-THE-LONG-LINE";
+
+/// `rich_repo` plus three `whetstone/checks/` script rules, committed: a
+/// should rule over two paths with two exclusions that batches by file, a
+/// must rule whose command is long, and a rule whose paths match nothing.
+fn script_repo() -> tempfile::TempDir {
+    let repo = rich_repo();
+    let root = repo.path();
+    write(root, "tools/a/src/x.ts", "export const x = 1;\n");
+    write(root, "tools/b/src/y.ts", "export const y = 2;\n");
+    write(root, "tools/a/src/generated/z.ts", "export const z = 3;\n");
+    let long_line = format!("echo {}{LONG_TAIL}", "x".repeat(220));
+    write(
+        root,
+        CARDS_SCRIPT,
+        &format!(
+            "#!/bin/sh\n# Reports render as cards.\nif true; then\n\texit 0\nfi\n{long_line}\n"
+        ),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            root.join(CARDS_SCRIPT),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("chmod");
+    }
+    let book_path = root.join("whetstone/rulebook.json");
+    let mut book: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&book_path).expect("read")).expect("json");
+    let source = serde_json::json!({"kind": "principle", "reference": "principle.clean-code"});
+    for rule in [
+        serde_json::json!({
+            "id": "rule.cards",
+            "statement": "Reports render as cards.",
+            "rationale": "A card reads at a glance.",
+            "strength": "should",
+            "enforcer": {"kind": "validator", "command": format!("./{CARDS_SCRIPT}")},
+            "paths": ["tools/a/src/**/*.ts", "tools/b/src/**/*.ts"],
+            "exclude": ["**/generated/**", "**/vendor/**"],
+            "batch": "by-file",
+            "source": source,
+        }),
+        serde_json::json!({
+            "id": "rule.cards-must",
+            "statement": "Cards hold in source.",
+            "rationale": "The gate keeps them.",
+            "strength": "must",
+            "enforcer": {"kind": "validator", "command": format!("{CARDS_SCRIPT} --strict --format=annotations --report-dir=target/whetstone-card-reports")},
+            "paths": ["src/**"],
+            "source": source,
+        }),
+        serde_json::json!({
+            "id": "rule.rotted",
+            "statement": "Old reports render as cards.",
+            "rationale": "They used to.",
+            "strength": "should",
+            "enforcer": {"kind": "validator", "command": CARDS_SCRIPT},
+            "paths": ["legacy/**"],
+            "source": source,
+        }),
+    ] {
+        book["rules"].as_array_mut().expect("rules").push(rule);
+    }
+    std::fs::write(
+        &book_path,
+        serde_json::to_string_pretty(&book).expect("encode"),
+    )
+    .expect("write");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "--quiet", "-m", "add the card rules"]);
+    repo
+}
+
+fn script_app(root: &Path, read_only: bool) -> App {
+    let page = whetstone::service::load_page(root).expect("load page");
+    App::from_page(
+        root.to_path_buf(),
+        page,
+        read_only,
+        ActorKind::Person,
+        Theme::monochrome(),
+        Animator::settled(),
+    )
+}
+
+fn open_rule(app: &mut App, id: &str) {
+    let page = whetstone::tui::book::page_for_record(&app.page, id).expect("rule page");
+    app.turn_to(page, whetstone::tui::anim::TurnDir::Forward);
+}
+
+/// The trimmed line of `screen` that starts (after its gutter) with `label`.
+fn row<'a>(screen: &'a str, label: &str) -> &'a str {
+    screen
+        .lines()
+        .find(|line| line.chars().skip(2).collect::<String>().starts_with(label))
+        .unwrap_or_else(|| panic!("no {label:?} row:\n{screen}"))
+        .trim_end()
+}
+
+#[test]
+fn rule_page_grid_shows_check_scope_except_and_agents_may_rows() {
+    let repo = script_repo();
+    let root = repo.path();
+    let mut app = script_app(root, false);
+
+    open_rule(&mut app, "rule.cards");
+    let screen = render_text(&app, 104, 44);
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let at = |label: &str| {
+        lines
+            .iter()
+            .position(|line| line.chars().skip(2).collect::<String>().starts_with(label))
+            .unwrap_or_else(|| panic!("no {label:?} row:\n{screen}"))
+    };
+    let enforces = at("Enforces");
+    assert!(
+        lines[enforces].starts_with("› Enforces      Advisory only"),
+        "{screen}"
+    );
+    assert_eq!(
+        lines[enforces + 1],
+        "  Check         Script (whetstone/checks/reports-are-cards.sh)",
+        "a leading ./ is trimmed:\n{screen}"
+    );
+    assert_eq!(
+        &lines[enforces + 2..enforces + 7],
+        &[
+            "  Scope         • tools/a/src/**/*.ts",
+            "                • tools/b/src/**/*.ts",
+            "                2 files",
+            "  Except        • **/generated/**",
+            "                • **/vendor/**",
+        ],
+        "{screen}"
+    );
+    let agents = at("Agents may");
+    assert_eq!(
+        lines[agents], "  Agents may    Post the flag and ask; never fix it (discuss)",
+        "{screen}"
+    );
+    assert_eq!(
+        lines[agents + 1],
+        "                Edit the flagged lines only (flagged_lines_only) · Priority P2 · one finding per file",
+        "{screen}"
+    );
+    assert!(!screen.contains("Matched"), "{screen}");
+    // At 80 columns the second line wraps at the value column, by clause.
+    let narrow = render_text(&app, 80, 44);
+    let narrow_lines: Vec<&str> = narrow.lines().map(str::trim_end).collect();
+    let agents_at = narrow_lines
+        .iter()
+        .position(|l| l.starts_with("  Agents may"))
+        .expect("agents may row");
+    assert_eq!(
+        &narrow_lines[agents_at + 1..agents_at + 3],
+        &[
+            "                Edit the flagged lines only (flagged_lines_only) · Priority P2",
+            "                one finding per file",
+        ],
+        "{narrow}"
+    );
+    assert!(at("Agents may") < at("Test Cases"), "{screen}");
+
+    // A must rule blocks the gate and files no finding: no Agents may row,
+    // a single path keeps its count on its line, and a command too long for
+    // the row wraps under the kind, bracketed.
+    open_rule(&mut app, "rule.cards-must");
+    let must = render_text(&app, 80, 44);
+    assert!(!must.contains("Agents may"), "{must}");
+    assert_eq!(row(&must, "Check"), "  Check         Script", "{must}");
+    assert!(
+        must.contains("                (whetstone/checks/reports-are-cards.sh --strict"),
+        "{must}"
+    );
+    assert!(!must.contains("│"), "commands lose the │ block:\n{must}");
+    assert_eq!(row(&must, "Scope"), "  Scope         src/** · 1 file");
+    // Metadata carries the mode and, for a must rule, what agents may do.
+    app.handle_key(key(KeyCode::Char('D')));
+    let details = render_text(&app, 104, 60);
+    assert!(row(&details, "Mode").ends_with("tree"), "{details}");
+    assert!(
+        row(&details, "Agents may").contains("(discuss) · flagged_lines_only · P"),
+        "{details}"
+    );
+    assert!(!details.contains("Priority      "), "{details}");
+
+    // Scope rot reads as a warning on the Scope row.
+    open_rule(&mut app, "rule.rotted");
+    let rotted = render_text(&app, 104, 44);
+    assert_eq!(
+        row(&rotted, "Scope"),
+        "  Scope         legacy/** · 0 files: these paths match nothing (scope rot)",
+        "{rotted}"
+    );
+
+    // An AST rule keeps its query in the │ block, and no paths is the whole repo.
+    open_rule(&mut app, "rule.no-dbg");
+    let ast = render_text(&app, 104, 44);
+    assert_eq!(
+        row(&ast, "Check"),
+        "  Check         Rust AST query",
+        "{ast}"
+    );
+    assert!(ast.contains("│ ((macro_invocation"), "{ast}");
+}
+
+#[test]
+fn rule_rows_are_selected_with_arrows_and_enter_edits_the_selected_row() {
+    let repo = script_repo();
+    let root = repo.path();
+    let mut app = script_app(root, false);
+    open_rule(&mut app, "rule.cards");
+    assert_eq!(app.cursor, 0);
+    assert_eq!(app.scroll.get(), 0);
+
+    let selected_label = |app: &App| -> String {
+        let screen = render_text(app, 104, 44);
+        screen
+            .lines()
+            .find(|line| line.starts_with("› "))
+            .map(|line| {
+                let rest: String = line.chars().skip(2).collect();
+                rest.split("  ").next().unwrap_or_default().to_string()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(selected_label(&app), "Enforces");
+    for expected in ["Check", "Scope", "Except", "Agents may"] {
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(selected_label(&app), expected);
+    }
+    // Past the last row Down scrolls instead of moving on.
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.cursor, 4);
+    assert_eq!(selected_label(&app), "Agents may");
+    for expected in ["Except", "Scope", "Check", "Enforces"] {
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(selected_label(&app), expected);
+    }
+
+    let enter_on = |app: &mut App, index: usize| {
+        app.overlay = Overlay::None;
+        app.cursor = index;
+        app.handle_key(key(KeyCode::Enter));
+        app.overlay.clone()
+    };
+    match enter_on(&mut app, 0) {
+        Overlay::Picker(picker) => assert!(
+            matches!(picker.kind, whetstone::tui::PickerKind::Strength { .. }),
+            "{picker:?}"
+        ),
+        other => panic!("Enforces opens the strength picker: {other:?}"),
+    }
+    for (index, field) in [(1, "command"), (2, "paths"), (3, "exclude")] {
+        match enter_on(&mut app, index) {
+            Overlay::InlineEditor(form) => assert_eq!(form.fields[form.active].key, field),
+            other => panic!("row {index} opens the form on {field}: {other:?}"),
+        }
+    }
+    match enter_on(&mut app, 4) {
+        Overlay::Picker(picker) => assert!(
+            matches!(
+                picker.kind,
+                whetstone::tui::PickerKind::AgentsMayMenu { .. }
+            ),
+            "{picker:?}"
+        ),
+        other => panic!("Agents may opens its picker: {other:?}"),
+    }
+
+    // An AST rule's Check row edits its query; with no exclusions of its own
+    // and a tolerate strength, its rows are Enforces, Check, Scope, Except
+    // (the generated-code default) and Agents may.
+    app.overlay = Overlay::None;
+    open_rule(&mut app, "rule.no-dbg");
+    match enter_on(&mut app, 1) {
+        Overlay::InlineEditor(form) => assert_eq!(form.fields[form.active].key, "ast_query"),
+        other => panic!("{other:?}"),
+    }
+
+    // A must rule has no Agents may row to select.
+    app.overlay = Overlay::None;
+    open_rule(&mut app, "rule.cards-must");
+    for _ in 0..6 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(
+        app.cursor, 3,
+        "Enforces, Check, Scope, Except (the generated-code default)"
+    );
+
+    // Read-only: no row is selectable and the arrows only scroll.
+    let mut ro = script_app(root, true);
+    open_rule(&mut ro, "rule.cards");
+    let screen = render_text(&ro, 104, 44);
+    assert!(!screen.lines().any(|l| l.starts_with("› ")), "{screen}");
+    ro.handle_key(key(KeyCode::Down));
+    assert_eq!(ro.cursor, 0);
+    ro.handle_key(key(KeyCode::Enter));
+    assert_eq!(ro.overlay, Overlay::None);
+}
+
+/// Every body line of `id`'s page at full height, then every line seen while
+/// pressing `step` on a short terminal; panics naming the first unreached.
+fn assert_reachable(app: &mut App, width: u16, steps: &[KeyCode]) {
+    let body = |screen: &str| -> Vec<String> {
+        let lines: Vec<&str> = screen.lines().collect();
+        lines[2..lines.len().saturating_sub(2)]
+            .iter()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    let tall = body(&render_text(app, width, 200));
+    let mut seen = std::collections::BTreeSet::new();
+    seen.extend(body(&render_text(app, width, 18)));
+    for code in steps {
+        app.handle_key(key(*code));
+        seen.extend(body(&render_text(app, width, 18)));
+    }
+    for line in tall {
+        let line = line.trim_start_matches("› ").to_string();
+        assert!(
+            seen.iter().any(|s| s.trim_start_matches("› ") == line),
+            "unreachable on a short terminal: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn short_terminal_reaches_every_line_of_the_rule_and_script_pages() {
+    let repo = script_repo();
+    let root = repo.path();
+    let mut app = script_app(root, false);
+    open_rule(&mut app, "rule.cards");
+    app.handle_key(key(KeyCode::Char('D')));
+    assert_reachable(&mut app, 160, &[KeyCode::Down; 30]);
+    let max = app.max_scroll.get().expect("measured");
+    assert!(max > 0, "the page is taller than the terminal");
+    assert_eq!(
+        app.scroll.get(),
+        max,
+        "Down past the last row scrolls to the end"
+    );
+    for _ in 0..30 {
+        app.handle_key(key(KeyCode::Up));
+        render_text(&app, 160, 18);
+    }
+    assert_eq!(
+        app.scroll.get(),
+        0,
+        "Up above the first row scrolls to the top"
+    );
+    assert_eq!(app.cursor, 0);
+
+    app.handle_key(key(KeyCode::Char('O')));
+    assert!(matches!(app.current, Page::Script { .. }));
+    assert_reachable(&mut app, 160, &[KeyCode::Down; 10]);
+    // The long line is not wrapped: its end is reached by panning.
+    let start = render_text(&app, 160, 18);
+    assert!(!start.contains(LONG_TAIL));
+    for _ in 0..20 {
+        app.handle_key(key(KeyCode::Char('>')));
+        render_text(&app, 160, 18);
+    }
+    let panned = render_text(&app, 160, 18);
+    assert!(panned.contains(LONG_TAIL), "{panned}");
+}
+
+#[test]
+fn script_page_opens_on_o_shows_numbered_lines_and_e_edits_the_file() {
+    let repo = script_repo();
+    let root = repo.path();
+    let mut app = script_app(root, false);
+    open_rule(&mut app, "rule.cards");
+    let rule_page = app.current.clone();
+    let rule_screen = render_text(&app, 104, 44);
+    let footer = rule_screen
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .expect("footer")
+        .trim()
+        .to_string();
+    assert!(
+        footer.starts_with(
+            "← Back   ↑↓ Select   Enter Edit Row   E Edit Rule   O Script   F Test   [ ] Prev/Next"
+        ),
+        "{footer}"
+    );
+    assert!(!footer.contains("S Strength") && !footer.contains("W Agents may"));
+
+    app.handle_key(key(KeyCode::Char('O')));
+    assert!(
+        matches!(&app.current, Page::Script { id, .. } if id == "rule.cards"),
+        "{:?}",
+        app.current
+    );
+    let screen = render_text(&app, 104, 44);
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    assert!(lines[0].contains("› rule.cards › Script"), "{screen}");
+    assert_eq!(lines[3], format!("  {CARDS_SCRIPT} · 6 lines"), "{screen}");
+    assert_eq!(lines[5], "  1  #!/bin/sh", "{screen}");
+    assert_eq!(
+        lines[8], "  4      exit 0",
+        "a tab is four spaces:\n{screen}"
+    );
+    assert!(lines[10].starts_with("  6  echo xxx"), "{screen}");
+    assert!(
+        !lines[11].starts_with("   "),
+        "a long line is not wrapped:\n{screen}"
+    );
+    let footer = lines
+        .iter()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .expect("footer");
+    assert!(
+        footer
+            .trim()
+            .starts_with("← Back   ↑↓ Scroll   E Edit Script   H Home   ? Help"),
+        "{footer}"
+    );
+
+    // E hands the script to the person's editor, through the run loop.
+    let action = app.handle_key(key(KeyCode::Char('E')));
+    let path = root.join(CARDS_SCRIPT);
+    assert_eq!(action, StepAction::EditFile { path: path.clone() });
+
+    // What the run loop does after the editor exits.
+    let before = std::fs::read(&path).expect("read");
+    app.finish_edit_file(&path, &before, Ok(()));
+    assert_eq!(
+        app.status.as_ref().expect("status").text,
+        "No change saved."
+    );
+    std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("edit");
+    app.finish_edit_file(&path, &before, Ok(()));
+    assert_eq!(
+        app.status.as_ref().expect("status").text,
+        format!("Edited {CARDS_SCRIPT}. Press F on the rule to run its test cases again.")
+    );
+    let edited = render_text(&app, 104, 44);
+    assert!(
+        edited.contains(&format!("{CARDS_SCRIPT} · 2 lines")),
+        "{edited}"
+    );
+    assert!(!edited.contains("Reports render as cards."), "{edited}");
+    app.finish_edit_file(&path, &before, Err("vi exited with status 1".into()));
+    let status = app.status.as_ref().expect("status");
+    assert!(status.warn && status.text.contains("vi exited"));
+
+    // Back returns to the rule, H to Home.
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.current, rule_page);
+    app.handle_key(key(KeyCode::Char('O')));
+    app.handle_key(key(KeyCode::Char('H')));
+    assert_eq!(app.current, Page::Contents);
+
+    // A rule that runs no script says so.
+    open_rule(&mut app, "rule.no-dbg");
+    app.handle_key(key(KeyCode::Char('O')));
+    assert!(matches!(app.current, Page::Rule { .. }));
+    assert_eq!(
+        app.status.as_ref().expect("status").text,
+        "This rule runs no whetstone/checks/ script."
+    );
+    let no_script = render_text(&app, 104, 44);
+    assert!(!no_script.contains("O Script"), "{no_script}");
+
+    // A missing script is one warning line.
+    std::fs::remove_file(&path).expect("remove");
+    open_rule(&mut app, "rule.cards");
+    app.handle_key(key(KeyCode::Char('O')));
+    let missing = render_text(&app, 104, 44);
+    assert!(
+        missing.contains(&format!("{CARDS_SCRIPT} does not exist.")),
+        "{missing}"
+    );
+    std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("restore");
+
+    // Read-only: O still opens the script; E does not edit it.
+    let mut ro = script_app(root, true);
+    open_rule(&mut ro, "rule.cards");
+    let ro_rule = render_text(&ro, 104, 44);
+    let ro_footer = ro_rule
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .expect("footer");
+    assert!(
+        ro_footer
+            .trim()
+            .starts_with("← Back   O Script   F Test   [ ] Prev/Next   D Metadata   ? Help"),
+        "{ro_footer}"
+    );
+    ro.handle_key(key(KeyCode::Char('o')));
+    assert!(matches!(ro.current, Page::Script { .. }));
+    assert_eq!(ro.handle_key(key(KeyCode::Char('E'))), StepAction::Continue);
+    let ro_script = render_text(&ro, 104, 44);
+    assert!(!ro_script.contains("E Edit Script"), "{ro_script}");
+
+    // The keymap names Enter on a row and O.
+    app.handle_key(key(KeyCode::Char('?')));
+    let help = render_text(&app, 104, 60);
+    assert!(
+        help.contains("Edit the selected row of a rule's grid"),
+        "{help}"
+    );
+    assert!(
+        help.contains("View a script rule's whetstone/checks/ script"),
+        "{help}"
+    );
+}
+
+#[test]
+fn home_category_rows_show_no_owners_and_search_still_finds_them() {
+    let repo = rich_repo();
+    let root = repo.path();
+    wh_ok(
+        root,
+        &[
+            "change",
+            "--kind",
+            "category",
+            "--record-id",
+            "verification",
+            "--owner",
+            "@core-eng",
+            "--content",
+            "Proof before trust.",
+        ],
+    );
+    let app = script_app(root, false);
+    let home = render_text(&app, 104, 44);
+    assert!(home.contains("Categories"), "{home}");
+    assert!(home.contains("Proof before trust."), "{home}");
+    assert!(
+        !home.contains("@core-eng") && !home.contains("@platform-team"),
+        "{home}"
+    );
+    let targets = whetstone::tui::book::page_targets(&app.page, &Page::Contents, "@core-eng");
+    assert_eq!(
+        targets,
+        vec![whetstone::tui::book::PageTarget::Category(
+            "verification".into()
+        )]
+    );
 }

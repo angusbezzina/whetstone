@@ -1,9 +1,11 @@
-//! When a rule last flagged: `wh explain <rule>` replays an AST rule over
-//! the last 50 commits and names the newest commit it flagged at, or says it
-//! flagged at none; a `whetstone/checks/` script gets the command that
-//! replays it, never a replay; every other enforcer gets nothing, and so
-//! does a shallow clone. `wh check --history` carries the same commit, and
-//! the dashboard's rule view shows it as one line at the bottom.
+//! When a rule last flagged: `wh explain <rule>` replays an AST rule or a
+//! `whetstone/checks/` script rule over the last 50 commits and names the
+//! newest commit it flagged at, or says it flagged at none (a script whose
+//! replay runs past its budget gets the command instead, covered in
+//! `src/service/check/history.rs`); every other enforcer gets nothing, and
+//! so does a shallow clone. `wh check --history` carries the same commit,
+//! and the dashboard's rule view shows it as the last row of its grid,
+//! above Test Cases, date first.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -50,6 +52,20 @@ fn commit(root: &Path, rel: &str, text: &str, subject: &str) {
     git(root, &["commit", "--quiet", "-m", subject]);
 }
 
+/// A script rule that flags every file in scope holding a `dbg!`.
+const FLAG_DBG_SCRIPT: &str = "#!/bin/sh\nfound=0\nwhile IFS= read -r path; do\n  if grep -q 'dbg!' \"$path\"; then echo \"$path:1: dbg! left in\"; found=1; fi\ndone < \"$WH_PATHS\"\nexit $found\n";
+
+fn script(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&path, text).expect("write");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+}
+
 impl Repo {
     /// A repository whose second commit adds a `dbg!` the third removes,
     /// with one rule of each kind the note treats differently.
@@ -88,6 +104,10 @@ impl Repo {
                 json!({"kind": "validator", "command": "whetstone/checks/script.sh"}),
             ),
             (
+                "rule.quiet-script",
+                json!({"kind": "validator", "command": "./whetstone/checks/quiet.sh"}),
+            ),
+            (
                 "rule.formatted",
                 json!({"kind": "formatter", "tool": "cargo fmt --all --check"}),
             ),
@@ -104,12 +124,10 @@ impl Repo {
                 }),
             );
         }
-        commit(
-            &root,
-            "whetstone/checks/script.sh",
-            "#!/bin/sh\nexit 0\n",
-            "add the rulebook",
-        );
+        script(&root, "whetstone/checks/quiet.sh", "#!/bin/sh\nexit 0\n");
+        script(&root, "whetstone/checks/script.sh", FLAG_DBG_SCRIPT);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "--quiet", "-m", "add the rulebook"]);
         Self { _temp: temp, root }
     }
 
@@ -183,16 +201,32 @@ fn explain_says_an_ast_rule_flagged_at_none_of_the_commits_inspected() {
 }
 
 #[test]
-fn explain_gives_a_script_rule_the_command_and_does_not_replay_it() {
+fn explain_replays_a_script_rule_like_an_ast_rule() {
     let repo = Repo::new();
     let response = repo.ok(&["explain", "rule.script"]);
-    assert_eq!(
-        response["data"]["last_flagged"],
-        json!({"state": "not_replayed", "command": "wh check --rule rule.script --history 50"})
+    let note = &response["data"]["last_flagged"];
+    assert_eq!(note["state"], "flagged", "{note}");
+    assert_eq!(note["subject"], "add a debug print", "{note}");
+    assert_eq!(note["commits_inspected"], 4, "{note}");
+    let commit = note["commit"].as_str().expect("commit");
+    assert!(
+        text(&response).contains(&format!("Last flagged: {} (", &commit[..7])),
+        "{}",
+        text(&response)
     );
-    assert!(text(&response).contains(
-        "Last flagged: a script rule is not replayed here; run wh check --rule rule.script --history 50\n"
-    ));
+    // The same commit `wh check --history` names, the full replay.
+    let history = repo.ok(&["check", "--rule", "rule.script", "--history", "50"]);
+    assert_eq!(
+        history["data"]["history"][0]["last_flagged"]["commit"], commit,
+        "{history}"
+    );
+
+    let quiet = repo.ok(&["explain", "rule.quiet-script"]);
+    assert_eq!(
+        quiet["data"]["last_flagged"],
+        json!({"state": "not_flagged", "commits_inspected": 4})
+    );
+    assert!(text(&quiet).contains("Last flagged: not in the last 4 commits.\n"));
 }
 
 #[test]
@@ -255,8 +289,24 @@ fn rule_view(app: &mut App, id: &str) -> String {
     render(app, 100, 60)
 }
 
+/// `Dec 3`: a three-letter month, a space and the day.
+fn starts_with_a_day(text: &str) -> bool {
+    let mut words = text.split(' ');
+    let month = words.next().unwrap_or_default();
+    let day = words.next().unwrap_or_default();
+    [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .contains(&month)
+        && !day.is_empty()
+        && day
+            .trim_end_matches(',')
+            .chars()
+            .all(|c| c.is_ascii_digit())
+}
+
 #[test]
-fn the_rule_view_shows_when_it_last_flagged_as_its_last_line_and_nothing_elsewhere() {
+fn the_rule_view_shows_when_it_last_flagged_above_test_cases_date_first() {
     let repo = Repo::new();
     let page = whetstone::service::load_page(&repo.root).expect("page");
     let mut app = App::from_page(
@@ -272,40 +322,47 @@ fn the_rule_view_shows_when_it_last_flagged_as_its_last_line_and_nothing_elsewhe
     assert!(!app.last_flagged.waiting());
     assert!(!render(&app, 100, 60).contains("Last flagged"));
 
-    let last_line = |view: &str| -> String {
-        view.lines()
-            .rev()
-            .find(|line| !line.trim().is_empty() && line.contains("Last flagged"))
+    // While the replay runs, the row holds its place above Test Cases.
+    let page = page_for_record(&app.page, "rule.script").expect("the rule's page");
+    app.turn_to(page, whetstone::tui::anim::TurnDir::Forward);
+    app.refresh_last_flagged();
+    let checking = render(&app, 100, 60);
+    assert!(
+        checking.contains("Last flagged  Checking the last 50 commits…"),
+        "{checking}"
+    );
+    assert!(checking.find("Last flagged") < checking.find("Test Cases"));
+
+    let row = |view: &str| -> String {
+        let line = view
+            .lines()
+            .find(|line| line.contains("Last flagged"))
             .unwrap_or_default()
-            .trim()
+            .trim();
+        line.strip_prefix("Last flagged  ")
+            .unwrap_or(line)
+            .trim_end()
             .to_string()
     };
 
-    let flagged = rule_view(&mut app, "rule.no-dbg");
-    let line = last_line(&flagged);
-    assert!(
-        line.starts_with("Last flagged  ") && line.ends_with("· add a debug print"),
-        "{flagged}"
-    );
-    assert_eq!(flagged.matches("Last flagged").count(), 1, "{flagged}");
-    assert!(
-        flagged.find("Test Cases") < flagged.find("Last flagged"),
-        "the section comes last: {flagged}"
-    );
+    for id in ["rule.no-dbg", "rule.script"] {
+        let flagged = rule_view(&mut app, id);
+        let value = row(&flagged);
+        assert!(
+            starts_with_a_day(&value) && value.ends_with(" · add a debug print"),
+            "{id}: {value:?}\n{flagged}"
+        );
+        assert_eq!(flagged.matches("Last flagged").count(), 1, "{flagged}");
+        assert!(
+            flagged.find("Last flagged") < flagged.find("Test Cases"),
+            "the row sits above Test Cases: {flagged}"
+        );
+    }
 
     let none = rule_view(&mut app, "rule.no-unsafe");
-    assert_eq!(
-        last_line(&none),
-        "Last flagged  Not in the last 4 commits",
-        "{none}"
-    );
-
-    let script = rule_view(&mut app, "rule.script");
-    assert_eq!(
-        last_line(&script),
-        "Last flagged  wh check --rule rule.script --history 50",
-        "{script}"
-    );
+    assert_eq!(row(&none), "Not in the last 4 commits", "{none}");
+    let quiet = rule_view(&mut app, "rule.quiet-script");
+    assert_eq!(row(&quiet), "Not in the last 4 commits", "{quiet}");
 
     let formatted = rule_view(&mut app, "rule.formatted");
     assert!(!formatted.contains("Last flagged"), "{formatted}");

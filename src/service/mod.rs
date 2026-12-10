@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::{
-    ActorKind, Enforcer, RuleExample, RuleSource, Strength, SweepClass, SweepScope,
+    ActorKind, AgentReach, EditBudget, Enforcer, RuleExample, RuleSource, Strength,
 };
 use crate::layout::{LayoutError, ProjectLayout};
 
@@ -282,9 +282,15 @@ pub struct RuleFields {
     pub exclude: Option<Vec<String>>,
     pub mode: Option<crate::domain::RuleMode>,
     pub batch: Option<BatchField>,
-    pub sweep: Option<SweepClass>,
+    /// What an agent may do with the rule's flags; `sweep`, its old name,
+    /// reads the same.
+    #[serde(alias = "sweep")]
+    pub agents_may: Option<AgentReach>,
     pub sweep_priority: Option<u8>,
-    pub sweep_scope: Option<SweepScope>,
+    /// How far an agent's fix may edit; `sweep_scope`, its old name, reads
+    /// the same.
+    #[serde(alias = "sweep_scope")]
+    pub edit_budget: Option<EditBudget>,
     pub sweep_unsure: Option<Vec<crate::domain::SweepUnsure>>,
     /// The rule's examples, replacing the ones it has.
     pub examples: Option<Vec<RuleExample>>,
@@ -346,15 +352,17 @@ pub enum ChangeDefinition {
         /// `by-file` or `by-crate`: how a sweep groups its flags.
         #[serde(default)]
         batch: Option<crate::domain::Batch>,
-        /// How a night sweep works the rule's flags (discuss when absent).
-        #[serde(default)]
-        sweep: Option<SweepClass>,
+        /// What an agent may do with the rule's flags (discuss when absent);
+        /// `sweep`, its old name, reads the same.
+        #[serde(default, alias = "sweep")]
+        agents_may: Option<AgentReach>,
         /// How urgent its sweep findings are, 0 (most) to 4 (2 when absent).
         #[serde(default)]
         sweep_priority: Option<u8>,
-        /// Permitted edit budget for an automated sweep fix (flagged_lines_only when absent).
-        #[serde(default)]
-        sweep_scope: Option<SweepScope>,
+        /// How far an agent's fix may edit (flagged_lines_only when absent);
+        /// `sweep_scope`, its old name, reads the same.
+        #[serde(default, alias = "sweep_scope")]
+        edit_budget: Option<EditBudget>,
         /// Where its own flags are doubtful: findings there say `unsure`.
         #[serde(default)]
         sweep_unsure: Vec<crate::domain::SweepUnsure>,

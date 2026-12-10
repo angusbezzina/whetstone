@@ -2,7 +2,7 @@
 //! shell, so every action on the page names the command that does the same
 //! from a terminal. Built here, never in the page.
 
-use crate::domain::{Enforcer, ExampleVerdict, RuleExample, RuleMode, SweepClass, SweepScope};
+use crate::domain::{AgentReach, EditBudget, Enforcer, ExampleVerdict, RuleExample, RuleMode};
 
 use super::{BatchField, ChangeDefinition, ChangeKind, ChangeRequest, RuleFields};
 
@@ -251,28 +251,28 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
             },
         );
     }
-    if let Some(sweep) = fields.sweep {
+    if let Some(class) = fields.agents_may {
         flag(
-            "sweep-class",
-            match sweep {
-                SweepClass::Discuss => "discuss",
-                SweepClass::ConfirmFirst => "confirm_first",
-                SweepClass::DraftPr => "draft_pr",
-                SweepClass::Merge => "merge",
+            "agents-may",
+            match class {
+                AgentReach::Discuss => "discuss",
+                AgentReach::ConfirmFirst => "confirm_first",
+                AgentReach::DraftPr => "draft_pr",
+                AgentReach::Merge => "merge",
             },
         );
     }
     if let Some(priority) = fields.sweep_priority {
         flag("sweep-priority", &priority.to_string());
     }
-    if let Some(scope) = fields.sweep_scope {
+    if let Some(budget) = fields.edit_budget {
         flag(
-            "sweep-scope",
-            match scope {
-                SweepScope::FlaggedLinesOnly => "flagged_lines_only",
-                SweepScope::SameFileMechanical => "same_file_mechanical",
-                SweepScope::DeleteSymbol => "delete_symbol",
-                SweepScope::CrossFile => "cross_file",
+            "edit-budget",
+            match budget {
+                EditBudget::FlaggedLinesOnly => "flagged_lines_only",
+                EditBudget::SameFileMechanical => "same_file_mechanical",
+                EditBudget::DeleteSymbol => "delete_symbol",
+                EditBudget::CrossFile => "cross_file",
             },
         );
     }

@@ -128,6 +128,10 @@ pub struct BriefRule {
     pub rationale: String,
     pub strength: &'static str,
     pub tolerated: Option<u32>,
+    /// How far an agent's fix may edit, when the rule names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit_budget: Option<&'static str>,
+    /// `edit_budget` under the name a host read before it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sweep_scope: Option<&'static str>,
     pub validation: &'static str,
@@ -634,7 +638,8 @@ fn brief_rule(
         rationale: rule.rationale.clone(),
         strength: rule.strength.label(),
         tolerated: rule.tolerated,
-        sweep_scope: rule.sweep_scope.map(crate::domain::SweepScope::label),
+        edit_budget: rule.edit_budget.map(crate::domain::EditBudget::label),
+        sweep_scope: rule.edit_budget.map(crate::domain::EditBudget::label),
         validation: if rule.enforcer.is_rubric() {
             "soft"
         } else {

@@ -371,7 +371,7 @@ fn withdraw_restores_the_last_commit_and_a_retired_id_can_return() {
 
 #[cfg(unix)]
 #[test]
-fn the_file_holds_only_valid_rules_and_an_agent_never_widens_a_sweep() {
+fn the_file_holds_only_valid_rules_and_an_agent_never_widens_what_agents_may_do() {
     let repo = Repo::new();
     repo.wh(&["change", "--kind", "mission", "--content", "Ship."]);
     let missing = repo.wh(&[
@@ -425,7 +425,7 @@ fn the_file_holds_only_valid_rules_and_an_agent_never_widens_a_sweep() {
             "type": "rule",
             "strength": "should",
             "enforcer": {"kind": "test", "command": "cargo test"},
-            "sweep": "draft_pr"
+            "agents_may": "draft_pr"
         })
         .to_string(),
     ]);
@@ -433,7 +433,7 @@ fn the_file_holds_only_valid_rules_and_an_agent_never_widens_a_sweep() {
     assert!(
         widened["blocking_questions"][0]
             .as_str()
-            .is_some_and(|question| question.contains("a person sets the sweep class")),
+            .is_some_and(|question| question.contains("a person sets agents_may")),
         "{widened}"
     );
     let principle = repo.wh(&[

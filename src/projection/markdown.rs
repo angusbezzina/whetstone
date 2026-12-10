@@ -366,18 +366,14 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
         scope_parts.push(format!("Campaign: `{campaign}`"));
     }
     if rule.validation != "soft" {
+        let budget = rule.agents_may.edit_budget;
         if rule.strength != "must" {
-            let scope = rule
-                .sweep
-                .scope
-                .map(|scope| format!(" · scope: `{scope}`"))
-                .unwrap_or_default();
             scope_parts.push(format!(
-                "Sweep: `{}` (P{}){scope}",
-                rule.sweep.class, rule.sweep.priority
+                "Agents may: `{}` · Edit budget: `{budget}` · Priority: P{}",
+                rule.agents_may.class, rule.sweep.priority
             ));
-        } else if let Some(scope) = rule.sweep.scope {
-            scope_parts.push(format!("Sweep scope: `{scope}`"));
+        } else if budget != crate::domain::EditBudget::default().label() {
+            scope_parts.push(format!("Edit budget: `{budget}`"));
         }
         if !rule.sweep.unsure.is_empty() {
             scope_parts.push(format!("Unsure: {} clause(s)", rule.sweep.unsure.len()));

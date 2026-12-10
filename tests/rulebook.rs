@@ -163,9 +163,9 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         "exclude": ["src/vendor/**"],
         "mode": "change",
         "batch": "by-crate",
-        "sweep": "draft_pr",
+        "agents_may": "draft_pr",
         "sweep_priority": 0,
-        "sweep_scope": "same_file_mechanical",
+        "edit_budget": "same_file_mechanical",
         "sweep_unsure": [{"paths": ["tests/**"], "exclude": ["tests/golden/**"], "matching": "fixture", "reason": "fixtures may flag"}]
     });
     let full_principle = json!({
@@ -218,7 +218,28 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         .chain(keys(&book["categories"][1]))
         .collect();
     assert_eq!(keys(&defs["category"]["properties"]), category_keys);
-    assert_eq!(keys(&defs["rule"]["properties"]), keys(&book["rules"][0]));
+    // `sweep` and `sweep_scope` are the old names of `agents_may` and
+    // `edit_budget`: the schema lists them, a rule holds one or the other.
+    let mut rule_properties = keys(&defs["rule"]["properties"]);
+    rule_properties.retain(|key| key != "sweep" && key != "sweep_scope");
+    assert_eq!(rule_properties, keys(&book["rules"][0]));
+    for (old, new) in [("sweep", "agents_may"), ("sweep_scope", "edit_budget")] {
+        assert_eq!(
+            defs["rule"]["properties"][old]["$ref"],
+            format!("#/$defs/rule/properties/{new}")
+        );
+        let mut renamed = book.clone();
+        let rule = renamed["rules"][0].as_object_mut().expect("rule");
+        let value = rule.remove(new).expect("the new name");
+        rule.insert(old.into(), value);
+        assert_eq!(
+            rulebook::parse(&renamed.to_string(), Revision::Uncommitted)
+                .expect("the old name reads"),
+            rulebook::parse(&book.to_string(), Revision::Uncommitted).expect("the new name reads"),
+        );
+        renamed["rules"][0][new] = book["rules"][0][new].clone();
+        assert!(rulebook::parse(&renamed.to_string(), Revision::Uncommitted).is_err());
+    }
     assert_eq!(
         keys(&defs["principle"]["properties"]),
         keys(&book["principles"][0])

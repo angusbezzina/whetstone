@@ -18,9 +18,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
-    Batch, Campaign, CampaignStatus, Category, ContentDigest, DomainError, Enforcer, Measure,
-    Principle, PrincipleSource, Purpose, RecordId, Rule, RuleExample, RuleMode, RuleSource,
-    RuleSourceKind, Strength, SweepClass, SweepScope, SweepUnsure, YieldsTo, RULE_SCHEMA_V2,
+    AgentReach, Batch, Campaign, CampaignStatus, Category, ContentDigest, DomainError, EditBudget,
+    Enforcer, Measure, Principle, PrincipleSource, Purpose, RecordId, Rule, RuleExample, RuleMode,
+    RuleSource, RuleSourceKind, Strength, SweepUnsure, YieldsTo, RULE_SCHEMA_V2,
 };
 
 pub const RULEBOOK_SCHEMA: &str = "whetstone.rulebook.v1";
@@ -416,12 +416,19 @@ struct RuleFile {
     mode: RuleMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     batch: Option<Batch>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sweep: Option<SweepClass>,
+    /// Written as `agents_may`; a file that still says `sweep` reads the same.
+    #[serde(default, alias = "sweep", skip_serializing_if = "Option::is_none")]
+    agents_may: Option<AgentReach>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sweep_priority: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sweep_scope: Option<SweepScope>,
+    /// Written as `edit_budget`; a file that still says `sweep_scope` reads
+    /// the same.
+    #[serde(
+        default,
+        alias = "sweep_scope",
+        skip_serializing_if = "Option::is_none"
+    )]
+    edit_budget: Option<EditBudget>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sweep_unsure: Vec<SweepUnsure>,
 }
@@ -442,9 +449,9 @@ impl RuleFile {
             exclude: self.exclude,
             mode: self.mode,
             batch: self.batch,
-            sweep: self.sweep,
+            agents_may: self.agents_may,
             sweep_priority: self.sweep_priority,
-            sweep_scope: self.sweep_scope,
+            edit_budget: self.edit_budget,
             sweep_unsure: self.sweep_unsure,
         }
     }
@@ -464,9 +471,9 @@ impl RuleFile {
             exclude: rule.exclude.clone(),
             mode: rule.mode,
             batch: rule.batch,
-            sweep: rule.sweep,
+            agents_may: rule.agents_may,
             sweep_priority: rule.sweep_priority,
-            sweep_scope: rule.sweep_scope,
+            edit_budget: rule.edit_budget,
             sweep_unsure: rule.sweep_unsure.clone(),
         }
     }
@@ -539,6 +546,7 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
     let value: Value = serde_json::from_str(text)
         .map_err(|error| RulebookError::Invalid(format!("not JSON: {error}")))?;
     check_schema(&value)?;
+    one_name_per_field(&value)?;
     let file: RulebookFile = serde_path_to_error::deserialize(
         &mut serde_json::Deserializer::from_str(text),
     )
@@ -915,6 +923,27 @@ fn check_schema(value: &Value) -> Result<(), RulebookError> {
             "schema: missing; a rulebook names {RULEBOOK_SCHEMA}"
         ))),
     }
+}
+
+/// A rule says `agents_may` and `edit_budget` once each: under the name the
+/// writer writes, or under the old name an earlier file says. Both at once
+/// is refused naming both, where serde would name only the new one.
+fn one_name_per_field(value: &Value) -> Result<(), RulebookError> {
+    let rules = value["rules"].as_array().into_iter().flatten();
+    for (index, rule) in rules.enumerate() {
+        for (name, old) in [("agents_may", "sweep"), ("edit_budget", "sweep_scope")] {
+            if rule.get(name).is_some() && rule.get(old).is_some() {
+                let entry = match rule["id"].as_str() {
+                    Some(id) => format!("rules[{index}] ({id})"),
+                    None => format!("rules[{index}]"),
+                };
+                return Err(RulebookError::Invalid(format!(
+                    "{entry}: names both `{name}` and `{old}`, its old name; keep `{name}`"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn domain_message(error: &DomainError) -> String {
@@ -1300,6 +1329,56 @@ mod tests {
             render(&shuffled).expect("render"),
             text,
             "entries are sorted by id"
+        );
+    }
+
+    #[test]
+    fn a_rule_that_says_sweep_and_sweep_scope_reads_the_same_and_is_written_with_the_new_names() {
+        let mut old = rulebook();
+        old["rules"][0]["sweep"] = json!("draft_pr");
+        old["rules"][0]["sweep_scope"] = json!("same_file_mechanical");
+        let mut new = rulebook();
+        new["rules"][0]["agents_may"] = json!("draft_pr");
+        new["rules"][0]["edit_budget"] = json!("same_file_mechanical");
+        let book = read(&old).expect("the old names still read");
+        assert_eq!(
+            book.rules,
+            read(&new).expect("the new names read").rules,
+            "the same rule, with the same digest"
+        );
+        assert_eq!(book.rules[0].rule.agents_may(), AgentReach::DraftPr);
+        assert_eq!(
+            book.rules[0].rule.edit_budget(),
+            EditBudget::SameFileMechanical
+        );
+        let text = render(&book).expect("render");
+        assert!(
+            text.contains("\"agents_may\": \"draft_pr\"")
+                && text.contains("\"edit_budget\": \"same_file_mechanical\""),
+            "{text}"
+        );
+        assert!(
+            !text.contains("\"sweep\"") && !text.contains("\"sweep_scope\""),
+            "{text}"
+        );
+        assert!(text.contains("\"sweep_priority\": 1"), "{text}");
+    }
+
+    #[test]
+    fn a_rule_that_names_a_field_under_both_names_is_refused() {
+        let mut value = rulebook();
+        value["rules"][0]["sweep"] = json!("discuss");
+        value["rules"][0]["agents_may"] = json!("draft_pr");
+        assert_eq!(
+            error(&value),
+            "rules[0] (rule.no-dbg): names both `agents_may` and `sweep`, its old name; keep `agents_may`"
+        );
+        let mut value = rulebook();
+        value["rules"][0]["edit_budget"] = json!("cross_file");
+        value["rules"][0]["sweep_scope"] = json!("cross_file");
+        assert_eq!(
+            error(&value),
+            "rules[0] (rule.no-dbg): names both `edit_budget` and `sweep_scope`, its old name; keep `edit_budget`"
         );
     }
 

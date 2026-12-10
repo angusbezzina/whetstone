@@ -62,9 +62,11 @@ The interface is split into three clean layers:
    across agent hosts (Claude Code, Codex, Cursor, Antigravity, Gemini CLI).
 3. **`wh dash` (TUI) & `--export` (HTML):** deterministic human viewers for
    auditing, reviewing diffs, accepting commits, and sharing static pages.
-   TUI form expansion is frozen in favor of CLI + Skill; every TUI write goes
-   through `wh change` and stays a draft until accepted. The dashboard is not a
-   task tracker, a fleet console or a CI replacement.
+   TUI form expansion is frozen in favor of CLI + Skill. The dashboard changes
+   the rulebook only through `wh change`, and each change stays a draft until
+   accepted; the one other write is a person's own editor on a
+   `whetstone/checks/` script, opened from the Script page. The dashboard is
+   not a task tracker, a fleet console or a CI replacement.
 
 ## Surfaces
 
@@ -96,11 +98,22 @@ The interface is split into three clean layers:
    - **Category → Principle → Rule drill-down:** Open a Category to see its
      Principles (mechanical proof tallies kept separate from rubrics); open a
      Principle to see it at the top with its serving Rules (`✓ Verified` /
-     `◆ Judged by host`) underneath; open a Rule to see a plain-English 3-part
-     summary and either its **Hard check** (`How It Checks` + animated
-     `Commit · Push · CI` sweep + compact `Examples`) or its **Soft rubric**
-     (`Checklist` + numbered criteria with `✓ Pass`, `✗ Flag`, `Unsure`).
-     Technical plumbing stays folded under **`Details (D)`**.
+     `◆ Judged by host`) underneath; open a Rule to see its statement and
+     rationale over one aligned grid. A **Hard check**'s grid reads Enforces
+     (with the animated `Commit · Push · CI` sweep), Check, Scope (with the
+     files it matches), Except, From, Agents may (what an agent may do with
+     its flags and how far it may edit; absent on a must rule, which files no
+     finding), Unsure and Last flagged (when an AST or script rule last
+     flagged, date first), then Test Cases. In an editable dashboard `↑↓`
+     select the Enforces, Check, Scope, Except and Agents may rows and
+     `Enter` edits the selected one through the picker or form that writes
+     it. A **Soft rubric** shows its `Checklist` of numbered criteria with
+     `✓ Pass`, `✗ Flag`, `Unsure`. Technical plumbing stays folded under
+     **`Metadata (D)`**.
+   - **Script page:** on a rule that runs a `whetstone/checks/` script, `O`
+     opens the script as a page of its own (line numbers, no wrapping, `< >`
+     to pan); `E` there opens it in the person's `$VISUAL` / `$EDITOR`, and
+     the page reads the file again when the editor exits.
    - **Modals with pinned footers:** Auto-sized modals (`Issues To Fix`,
      `Pending Drafts`, `Picker`, `Prompt`, `Help`) keep commands pinned to the
      bottom modal footer, show explicit `Fix:` guidance, and let `Enter` wire
@@ -112,9 +125,15 @@ The interface is split into three clean layers:
        `Enter` to turn straight to the affected rule/principle.
      - `f` Fixtures: run `wh check --fixtures` live.
      - `s` Strength picker (`must` / `tolerate` / `should`; rubrics locked
-       to `should`), `v` Link principle, `r` Retire, `e` Inline editor
+       to `should`), `W` Agents may (what an agent may do with the rule's
+       flags, its edit budget, the finding priority and batch; not on a
+       rubric), `v` Link principle, `r` Retire, `e` Inline editor
        (`Ctrl+O` for `$EDITOR`, auto-probed on save), `n` New record
-       (including a 3-criterion soft rubric starter template).
+       (including a 3-criterion soft rubric starter template). On a hard
+       rule's page `Enter` on a selected grid row opens the strength picker,
+       the Agents may picker, or the inline editor on that row's field, so
+       `s` and `W` stay keys but leave the footer.
+     - `o` Script: a script rule's `whetstone/checks/` script as its own page.
    - **Guided Setup (`wh init`):** When no purpose and rule are committed
      yet, a short 3-step terminal screen (Purpose, Starters / Principles,
      Wire hooks & CI) ending in one commit.
@@ -132,8 +151,11 @@ The interface is split into three clean layers:
   behaviour.
 - CLI and TUI share `src/projection/page.rs` directly; schema parity is
   checked at compile time and verified with `TestBackend` snapshot tests.
-- Every TUI write goes through `CommandService::execute(ServiceRequest::Change(...))`
-  and stays a draft until a person accepts it.
+- Every TUI change to the rulebook goes through
+  `CommandService::execute(ServiceRequest::Change(...))` and stays a draft
+  until a person accepts it. The one other write is a person's own editor on
+  a `whetstone/checks/` script, opened from the Script page; it never
+  touches `whetstone/rulebook.json`.
 - Works cleanly over SSH/tmux, adapts to narrow terminals (`80×24`
   single-pane drilldown, `≥100` cols two-pane), adapts to both light and
   dark terminal themes (`Color::Reset`), and honors `NO_COLOR`.
@@ -146,5 +168,7 @@ The interface is split into three clean layers:
 Purpose (formerly mission), campaign, category, owner, principle, rule,
 gate strength (`must`, `tolerate`, `should`), validation (`hard check` vs
 `soft rubric`), proof (`proven`, `failing`, `no_evidence`, `unknown`,
-`not_run`, `judged_by_host`), rulebook, draft, accepted, retired, check,
-finding, sweep.
+`not_run`, `judged_by_host`), agents may (what an agent may do with a
+rule's flags: `discuss`, `confirm_first`, `draft_pr`, `merge`), edit budget
+(how far an agent's fix may edit), rulebook, draft, accepted, retired,
+check, finding, sweep.

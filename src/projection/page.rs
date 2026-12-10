@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::diff::{self, EntryChange, FieldChange};
 use super::{examples, rule_edit, starter_view, EditBase, StarterView};
 use crate::domain::{
-    Batch, Enforcer, PrincipleSource, Rule, RuleMode, Strength, SweepClass, SweepScope, SweepUnsure,
+    AgentReach, Batch, EditBudget, Enforcer, PrincipleSource, Rule, RuleMode, Strength, SweepUnsure,
 };
 use crate::rulebook::{self, Rulebook};
 
@@ -311,6 +311,10 @@ pub struct Check {
     pub label: &'static str,
     pub command: String,
     pub language: Option<String>,
+    /// The repository path of the `whetstone/checks/` script the command
+    /// runs, when it runs one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -347,6 +351,8 @@ pub fn prose_origin(rule: &Rule) -> Option<ProseView> {
     })
 }
 
+/// How a sweep files the rule's flags. `class`, `label` and `scope` say
+/// what [`AgentsMayView`] says, under the names a host read before it.
 #[derive(Debug, Clone, Serialize)]
 pub struct SweepView {
     pub class: &'static str,
@@ -357,6 +363,40 @@ pub struct SweepView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub batch: Option<&'static str>,
     pub unsure: Vec<SweepUnsure>,
+}
+
+/// What an agent may do with the rule's flags.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentsMayView {
+    /// `discuss`, `confirm_first`, `draft_pr` or `merge`.
+    pub class: &'static str,
+    /// The class in plain words, completing "Agents may ...".
+    pub label: &'static str,
+    /// The edit budget (`flagged_lines_only` when the rule names none).
+    pub edit_budget: &'static str,
+    /// The edit budget in plain words.
+    pub edit_budget_label: &'static str,
+}
+
+/// What an agent may do with `rule`'s flags, as the page and `wh explain`
+/// show it.
+pub fn agents_may(rule: &Rule) -> AgentsMayView {
+    AgentsMayView {
+        class: rule.agents_may().label(),
+        label: match rule.agents_may() {
+            AgentReach::Discuss => "Post the flag and ask; never fix it",
+            AgentReach::ConfirmFirst => "Fix it once a person approves the plan",
+            AgentReach::DraftPr => "Open the fix as a draft PR",
+            AgentReach::Merge => "Open the fix and hand it to the host's merge gate with no person",
+        },
+        edit_budget: rule.edit_budget().label(),
+        edit_budget_label: match rule.edit_budget() {
+            EditBudget::FlaggedLinesOnly => "Edit the flagged lines only",
+            EditBudget::SameFileMechanical => "Make mechanical edits within the flagged file",
+            EditBudget::DeleteSymbol => "Delete the flagged symbol and its local bindings",
+            EditBudget::CrossFile => "Edit across files",
+        },
+    }
 }
 
 /// One commit in a rule's own history.
@@ -427,6 +467,7 @@ pub struct RuleView {
     pub source: SourceView,
     /// The principle the rule serves, when its source names one held here.
     pub serves: Option<ServesView>,
+    pub agents_may: AgentsMayView,
     pub sweep: SweepView,
     /// `accepted` (as committed), `changed` (edited since) or `new`.
     pub lifecycle: &'static str,
@@ -578,12 +619,12 @@ pub fn check_label(enforcer: &Enforcer) -> &'static str {
     }
 }
 
-fn sweep_label(class: SweepClass) -> &'static str {
+fn sweep_label(class: AgentReach) -> &'static str {
     match class {
-        SweepClass::Discuss => "Discuss before fixing",
-        SweepClass::ConfirmFirst => "Fix once a person approves the plan",
-        SweepClass::DraftPr => "An agent may open a fix as a draft PR",
-        SweepClass::Merge => "A host may merge the fix with no person when its own guards pass",
+        AgentReach::Discuss => "Discuss before fixing",
+        AgentReach::ConfirmFirst => "Fix once a person approves the plan",
+        AgentReach::DraftPr => "An agent may open a fix as a draft PR",
+        AgentReach::Merge => "A host may merge the fix with no person when its own guards pass",
     }
 }
 
@@ -623,6 +664,7 @@ fn check(rule: &Rule) -> Check {
             Enforcer::Ast { language, .. } => language.clone(),
             _ => None,
         },
+        script: rule.enforcer.script().map(str::to_string),
     }
 }
 
@@ -1284,11 +1326,12 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                         id: entry.id.as_str().into(),
                         statement: entry.principle.statement.clone(),
                     }),
+                agents_may: agents_may(rule),
                 sweep: SweepView {
-                    class: rule.sweep_class().label(),
-                    label: sweep_label(rule.sweep_class()),
+                    class: rule.agents_may().label(),
+                    label: sweep_label(rule.agents_may()),
                     priority: rule.sweep_priority(),
-                    scope: rule.sweep_scope.map(SweepScope::label),
+                    scope: rule.edit_budget.map(EditBudget::label),
                     batch: rule.batch.map(Batch::label),
                     unsure: rule.sweep_unsure.clone(),
                 },

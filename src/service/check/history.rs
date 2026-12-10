@@ -121,6 +121,18 @@ pub fn replay_rule(
     rule: &Rule,
     limit: usize,
 ) -> Result<HistoryReport, String> {
+    replay_rule_within(project_root, id, rule, limit, SCRIPT_TOTAL_BUDGET)
+}
+
+/// [`replay_rule`], stopping a script rule's walk once `script_budget` is
+/// spent and marking the report `truncated`.
+fn replay_rule_within(
+    project_root: &Path,
+    id: &RecordId,
+    rule: &Rule,
+    limit: usize,
+    script_budget: Duration,
+) -> Result<HistoryReport, String> {
     let started = Instant::now();
     let requested = limit.clamp(1, MAX_HISTORY_COMMITS);
     let enforcer_kind = rule.enforcer.kind();
@@ -256,7 +268,8 @@ pub fn replay_rule(
         if map.is_empty() {
             continue;
         }
-        if rule.enforcer.is_script() && started.elapsed() > SCRIPT_TOTAL_BUDGET {
+        // `>=` so a zero budget truncates at the first commit in scope.
+        if rule.enforcer.is_script() && started.elapsed() >= script_budget {
             truncated = true;
             break;
         }
@@ -327,23 +340,29 @@ pub fn replay_rule(
 /// to say when a rule last flagged.
 pub const LAST_FLAGGED_WINDOW: usize = 50;
 
+/// How long a `whetstone/checks/` script rule's last-flagged replay may run.
+/// Only the commits that touch the rule's scope run the script, so this is
+/// enough for most repositories; past it the note gives the command instead.
+pub const LAST_FLAGGED_SCRIPT_BUDGET: Duration = Duration::from_secs(3);
+
 /// When a rule last flagged, as `wh explain <rule>` and the dashboard's rule
 /// view say it. Information only: it never changes a check's verdict, never
 /// makes a rule worth retiring and never runs at a gate.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum LastFlaggedNote {
-    /// The newest commit inspected at which an AST rule flagged.
+    /// The newest commit inspected at which an AST or script rule flagged.
     Flagged {
         commit: String,
         at: String,
         subject: String,
         commits_inspected: usize,
     },
-    /// An AST rule that flagged at none of the commits inspected.
+    /// An AST or script rule that flagged at none of the commits inspected.
     NotFlagged { commits_inspected: usize },
-    /// A `whetstone/checks/` script, which is not replayed here because it
-    /// can take many seconds; `command` replays it.
+    /// A `whetstone/checks/` script whose replay did not finish within
+    /// `LAST_FLAGGED_SCRIPT_BUDGET`, so the window would be incomplete;
+    /// `command` replays it in full.
     NotReplayed { command: String },
 }
 
@@ -365,7 +384,7 @@ impl LastFlaggedNote {
                 format!("Last flagged: {}.", not_in_last(*commits_inspected))
             }
             Self::NotReplayed { command } => {
-                format!("Last flagged: a script rule is not replayed here; run {command}")
+                format!("Last flagged: the script took too long to replay here; run {command}")
             }
         }
     }
@@ -390,16 +409,31 @@ fn day(at: &str) -> &str {
     at.get(..10).unwrap_or(at)
 }
 
-/// When `rule` last flagged in the last `LAST_FLAGGED_WINDOW` commits: an
-/// AST rule is replayed, a `whetstone/checks/` script gets the command that
-/// replays it, and every other enforcer gets nothing. Nothing either outside
-/// a Git repository, in a shallow clone, without commits or when the replay
-/// fails.
+/// When `rule` last flagged in the last `LAST_FLAGGED_WINDOW` commits. An
+/// AST rule and a `whetstone/checks/` script rule are replayed (a script
+/// within `LAST_FLAGGED_SCRIPT_BUDGET`, else it gets the command that
+/// replays it); every other enforcer gets nothing. Nothing either outside a
+/// Git repository, in a shallow clone, without commits or when the replay
+/// fails. `wh explain <rule>` and the dashboard both call this, so they say
+/// the same thing.
 pub fn last_flagged(project_root: &Path, id: &RecordId, rule: &Rule) -> Option<LastFlaggedNote> {
+    last_flagged_within(project_root, id, rule, LAST_FLAGGED_SCRIPT_BUDGET)
+}
+
+/// [`last_flagged`] with the script budget given, so a test can force the
+/// fallback without depending on timing.
+fn last_flagged_within(
+    project_root: &Path,
+    id: &RecordId,
+    rule: &Rule,
+    script_budget: Duration,
+) -> Option<LastFlaggedNote> {
     if !rule.enforcer.runs_staged() || !full_history(project_root) {
         return None;
     }
-    if rule.enforcer.is_script() {
+    let report =
+        replay_rule_within(project_root, id, rule, LAST_FLAGGED_WINDOW, script_budget).ok()?;
+    if report.truncated {
         return Some(LastFlaggedNote::NotReplayed {
             command: format!(
                 "wh check --rule {} --history {LAST_FLAGGED_WINDOW}",
@@ -407,7 +441,6 @@ pub fn last_flagged(project_root: &Path, id: &RecordId, rule: &Rule) -> Option<L
             ),
         });
     }
-    let report = replay_rule(project_root, id, rule, LAST_FLAGGED_WINDOW).ok()?;
     if !report.replayable || report.commits_inspected == 0 {
         return None;
     }
@@ -461,7 +494,9 @@ fn eval_blobs(
             })?;
             Ok(run.failures)
         }
-        Enforcer::Validator { command } if rule.enforcer.is_script() => {
+        Enforcer::Validator { command } | Enforcer::Test { command }
+            if rule.enforcer.is_script() =>
+        {
             eval_script_on_blobs(project_root, id, command, &blobs)
         }
         _ => Ok(Vec::new()),
@@ -760,4 +795,85 @@ pub(crate) fn history_response(
         "commits_requested": limit.clamp(1, MAX_HISTORY_COMMITS),
     });
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(root: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// A zero script budget gives the command, not an answer about an
+    /// incomplete window, once a commit touches the rule's scope.
+    #[test]
+    fn a_script_replay_past_its_budget_gives_the_command() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        git(root, &["init", "--quiet"]);
+        git(root, &["config", "user.name", "Test Owner"]);
+        git(root, &["config", "user.email", "owner@example.invalid"]);
+        git(root, &["config", "commit.gpgsign", "false"]);
+        fs::create_dir_all(root.join("src")).expect("src");
+        fs::create_dir_all(root.join("whetstone/checks")).expect("checks");
+        fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").expect("lib");
+        let script = root.join("whetstone/checks/quiet.sh");
+        fs::write(&script, "#!/bin/sh\nexit 0\n").expect("script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        fs::write(
+            root.join("whetstone/rulebook.json"),
+            serde_json::to_vec_pretty(&json!({
+                "schema": "whetstone.rulebook.v1",
+                "mission": {"statement": "Nothing broken reaches the team."},
+                "principles": [],
+                "rules": [{
+                    "id": "rule.quiet",
+                    "statement": "The quiet script holds.",
+                    "rationale": "The team relies on it.",
+                    "source": {"kind": "owner"},
+                    "strength": "should",
+                    "enforcer": {"kind": "validator", "command": "whetstone/checks/quiet.sh"},
+                    "paths": ["src/**"],
+                }],
+            }))
+            .expect("encode"),
+        )
+        .expect("rulebook");
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "--quiet", "-m", "base"]);
+
+        let book = crate::rulebook::load(root).expect("rulebook");
+        let entry = book.rules.first().expect("rule");
+        let fallback = last_flagged_within(root, &entry.id, &entry.rule, Duration::ZERO);
+        assert_eq!(
+            fallback,
+            Some(LastFlaggedNote::NotReplayed {
+                command: "wh check --rule rule.quiet --history 50".into(),
+            })
+        );
+        assert_eq!(
+            fallback.map(|note| note.line()).unwrap_or_default(),
+            "Last flagged: the script took too long to replay here; run wh check --rule rule.quiet --history 50"
+        );
+        assert_eq!(
+            last_flagged(root, &entry.id, &entry.rule),
+            Some(LastFlaggedNote::NotFlagged {
+                commits_inspected: 1
+            })
+        );
+    }
 }

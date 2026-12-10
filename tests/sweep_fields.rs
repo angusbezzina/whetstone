@@ -1,7 +1,9 @@
-//! The sweep fields of a rule set through `wh change`: an agent cannot widen
-//! a rule's sweep class and a person can, out-of-range priorities and doubts
-//! that cover every flag are refused, and what was set lands in
-//! `whetstone/rulebook.json`. Every repository is a throwaway.
+//! The fields that say what agents may do with a rule's flags and how a
+//! sweep files them, set through `wh change`: an agent cannot widen what
+//! agents may do or the edit budget and a person can, out-of-range
+//! priorities and doubts that cover every flag are refused, what was set
+//! lands in `whetstone/rulebook.json`, and the old names `sweep` and
+//! `sweep_scope` still read. Every repository is a throwaway.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -113,15 +115,15 @@ fn a_rules_sweep_fields_are_set_through_change_into_the_rulebook() {
         ],
     );
     assert_eq!(mission["state"], "success", "{mission}");
-    let rule = |strength: &str, sweep: Option<&str>| {
+    let rule = |strength: &str, class: Option<&str>| {
         let mut definition = print_rule(strength);
-        if let Some(sweep) = sweep {
-            definition["sweep"] = json!(sweep);
+        if let Some(class) = class {
+            definition["agents_may"] = json!(class);
         }
         definition
     };
 
-    // An agent cannot widen a sweep class; a person can.
+    // An agent cannot widen what agents may do; a person can.
     let widened = draft_rule(
         root,
         "rule.print-should",
@@ -203,14 +205,17 @@ fn a_rules_sweep_fields_are_set_through_change_into_the_rulebook() {
             .map(|rule| rule[field].clone())
     };
     assert_eq!(
-        field_of("rule.print-should", "sweep"),
+        field_of("rule.print-should", "agents_may"),
         Some(json!("draft_pr"))
     );
     assert_eq!(
         field_of("rule.print-should", "sweep_priority"),
         Some(json!(0))
     );
-    assert_eq!(field_of("rule.print-doubtful", "sweep"), Some(Value::Null));
+    assert_eq!(
+        field_of("rule.print-doubtful", "agents_may"),
+        Some(Value::Null)
+    );
     assert_eq!(
         field_of("rule.print-must", "sweep_priority"),
         Some(Value::Null)
@@ -223,7 +228,7 @@ fn a_rules_sweep_fields_are_set_through_change_into_the_rulebook() {
 }
 
 #[test]
-fn the_sweep_flags_set_and_edit_a_rules_sweep_fields_one_by_one() {
+fn the_flags_set_and_edit_what_agents_may_do_and_the_sweep_fields_one_by_one() {
     let temp = repository();
     let root = temp.path();
     let mission = wh(
@@ -258,7 +263,7 @@ fn the_sweep_flags_set_and_edit_a_rules_sweep_fields_one_by_one() {
             PRINT,
             "--language",
             "python",
-            "--sweep-class",
+            "--agents-may",
             "discuss",
             "--sweep-priority",
             "1",
@@ -277,7 +282,7 @@ fn the_sweep_flags_set_and_edit_a_rules_sweep_fields_one_by_one() {
         book["rules"][0].clone()
     };
     let rule = read();
-    assert_eq!(rule["sweep"], "discuss", "{rule}");
+    assert_eq!(rule["agents_may"], "discuss", "{rule}");
     assert_eq!(rule["sweep_priority"], 1);
     assert_eq!(rule["sweep_unsure"][0]["paths"], json!(["scripts/**"]));
     // A person widens it with the same fields the flags send; nothing else moves.
@@ -287,18 +292,18 @@ fn the_sweep_flags_set_and_edit_a_rules_sweep_fields_one_by_one() {
         kind: Some(ChangeKind::Rule),
         record_id: Some("rule.print".into()),
         rule: Some(Box::new(
-            serde_json::from_value(json!({"sweep": "draft_pr"})).expect("fields"),
+            serde_json::from_value(json!({"agents_may": "draft_pr"})).expect("fields"),
         )),
         ..ChangeRequest::default()
     }));
     assert_eq!(widened.state, ServiceState::Success, "{}", widened.summary);
     let mut expected = rule.clone();
-    expected["sweep"] = json!("draft_pr");
+    expected["agents_may"] = json!("draft_pr");
     assert_eq!(read(), expected);
 }
 
 #[test]
-fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rubrics() {
+fn edit_budget_enforces_person_only_widening_projects_everywhere_and_rejects_rubrics() {
     let temp = repository();
     let root = temp.path();
     let mission = wh(
@@ -314,7 +319,7 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
     );
     assert_eq!(mission["state"], "success", "{mission}");
 
-    // An agent cannot widen sweep_scope above flagged_lines_only on a new rule.
+    // An agent cannot widen edit_budget above flagged_lines_only on a new rule.
     let widened_by_agent = wh(
         root,
         &[
@@ -334,7 +339,7 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
             PRINT,
             "--language",
             "python",
-            "--sweep-scope",
+            "--edit-budget",
             "same_file_mechanical",
         ],
     );
@@ -366,20 +371,20 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
             PRINT,
             "--language",
             "python",
-            "--sweep-scope",
+            "--edit-budget",
             "flagged_lines_only",
         ],
     );
     assert_eq!(narrow["state"], "success", "{narrow}");
 
-    // A person widens sweep_scope to delete_symbol; rulebook stores it canonically.
+    // A person widens edit_budget to delete_symbol; rulebook stores it canonically.
     let person_widen = CommandService.execute(ServiceRequest::Change(ChangeRequest {
         project_dir: root.to_path_buf(),
         actor: ActorKind::Person,
         kind: Some(ChangeKind::Rule),
         record_id: Some("rule.print".into()),
         rule: Some(Box::new(
-            serde_json::from_value(json!({"sweep_scope": "delete_symbol"})).expect("fields"),
+            serde_json::from_value(json!({"edit_budget": "delete_symbol"})).expect("fields"),
         )),
         ..ChangeRequest::default()
     }));
@@ -390,7 +395,7 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
         person_widen.summary
     );
 
-    // An agent can keep or narrow sweep_scope (delete_symbol -> same_file_mechanical),
+    // An agent can keep or narrow edit_budget (delete_symbol -> same_file_mechanical),
     // and is refused if trying to widen (same_file_mechanical -> cross_file).
     let narrowed_by_agent = wh(
         root,
@@ -401,7 +406,7 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
             "rule",
             "--record-id",
             "rule.print",
-            "--sweep-scope",
+            "--edit-budget",
             "same_file_mechanical",
         ],
     );
@@ -416,7 +421,7 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
             "rule",
             "--record-id",
             "rule.print",
-            "--sweep-scope",
+            "--edit-budget",
             "cross_file",
         ],
     );
@@ -429,7 +434,7 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
     );
 
     // PageView (wh dash --json), wh dash --format markdown, wh explain <rule>,
-    // and wh dash --export all reflect sweep_scope.
+    // and wh dash --export all reflect edit_budget.
     let dash = wh(root, &["dash", "--json"]);
     let groups = dash["data"]["current"]["groups"]
         .as_array()
@@ -439,17 +444,29 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
         .flat_map(|g| g["rules"].as_array().expect("rules"))
         .find(|r| r["id"] == "rule.print")
         .expect("rule.print in PageView");
+    assert_eq!(
+        rule_view["agents_may"]["edit_budget"],
+        "same_file_mechanical"
+    );
+    assert_eq!(
+        rule_view["agents_may"]["edit_budget_label"],
+        "Make mechanical edits within the flagged file"
+    );
     assert_eq!(rule_view["sweep"]["scope"], "same_file_mechanical");
 
     let md = run(root, &["dash", "--format", "markdown"]);
     assert!(md.status.success());
     let md_text = String::from_utf8_lossy(&md.stdout);
     assert!(
-        md_text.contains("scope: `same_file_mechanical`"),
-        "wh dash --format markdown must show sweep_scope:\n{md_text}"
+        md_text.contains("Edit budget: `same_file_mechanical`"),
+        "wh dash --format markdown must show edit_budget:\n{md_text}"
     );
 
     let explained = wh(root, &["explain", "rule.print", "--json"]);
+    assert_eq!(
+        explained["data"]["rule"]["agents_may"]["edit_budget"],
+        "same_file_mechanical"
+    );
     assert_eq!(
         explained["data"]["rule"]["sweep"]["scope"],
         "same_file_mechanical"
@@ -458,12 +475,12 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
         explained["data"]["text"]
             .as_str()
             .expect("text")
-            .contains("scope same_file_mechanical"),
+            .contains("edit budget same_file_mechanical"),
         "{explained}"
     );
 
     // Accept the draft so wh dash --export (which renders the last committed
-    // rulebook) includes rule.print and its sweep_scope.
+    // rulebook) includes rule.print and its edit_budget.
     let accepted = wh(
         root,
         &[
@@ -471,7 +488,7 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
             "--json",
             "--accept",
             "--rationale",
-            "Accept rule.print with sweep_scope.",
+            "Accept rule.print with an edit budget.",
         ],
     );
     assert_eq!(accepted["state"], "success", "{accepted}");
@@ -490,14 +507,14 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
     let html = std::fs::read_to_string(export_dir.path().join("index.html")).expect("html");
     assert!(
         html.contains("same_file_mechanical"),
-        "wh dash --export HTML must show sweep_scope:\n{html}"
+        "wh dash --export HTML must show edit_budget:\n{html}"
     );
 
-    // A rubric rule refuses sweep_scope even when authored by a person.
+    // A rubric rule refuses edit_budget even when authored by a person.
     let rubric_def = json!({
         "type": "rule",
         "strength": "should",
-        "sweep_scope": "flagged_lines_only",
+        "edit_budget": "flagged_lines_only",
         "enforcer": {
             "kind": "rubric",
             "scope": "the diff",
@@ -543,8 +560,212 @@ fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rub
         rubric_refused
             .blocking_questions
             .join(" ")
-            .contains("sweep_scope")
-            || rubric_refused.summary.contains("sweep_scope"),
+            .contains("edit_budget")
+            || rubric_refused.summary.contains("edit_budget"),
         "{rubric_refused:?}"
     );
+}
+
+#[test]
+fn the_old_names_still_read_from_flags_requests_and_the_file_and_the_writer_writes_the_new_ones() {
+    let temp = repository();
+    let root = temp.path();
+    let mission = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "mission",
+            "--content",
+            "Ship.",
+        ],
+    );
+    assert_eq!(mission["state"], "success", "{mission}");
+    let rulebook = || -> Value {
+        serde_json::from_slice(
+            &std::fs::read(root.join("whetstone/rulebook.json")).expect("rulebook"),
+        )
+        .expect("JSON")
+    };
+    let rule_in_file = |id: &str| {
+        rulebook()["rules"]
+            .as_array()
+            .and_then(|rules| rules.iter().find(|rule| rule["id"] == id).cloned())
+            .expect("the rule is in the file")
+    };
+
+    // `--help` shows the new flags; the old ones still work, hidden.
+    let help = run(root, &["change", "--help"]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help.contains("--agents-may") && help.contains("--edit-budget"),
+        "{help}"
+    );
+    assert!(
+        !help.contains("--sweep-class") && !help.contains("--sweep-scope"),
+        "{help}"
+    );
+    let flagged = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--content",
+            "Prefer logging to print.",
+            "--rationale",
+            "Routable output.",
+            "--strength",
+            "should",
+            "--ast",
+            PRINT,
+            "--language",
+            "python",
+            "--sweep-class",
+            "discuss",
+            "--sweep-scope",
+            "flagged_lines_only",
+        ],
+    );
+    assert_eq!(flagged["state"], "success", "{flagged}");
+    assert!(
+        flagged["data"]["command"].as_str().is_some_and(
+            |command| command.contains("--agents-may discuss --edit-budget flagged_lines_only")
+        ),
+        "the equivalent command says the new flags: {flagged}"
+    );
+    let written = rule_in_file("rule.print");
+    assert_eq!(written["agents_may"], "discuss", "{written}");
+    assert_eq!(written["edit_budget"], "flagged_lines_only", "{written}");
+    assert!(
+        written.get("sweep").is_none() && written.get("sweep_scope").is_none(),
+        "{written}"
+    );
+
+    // A request and a definition that say `sweep` and `sweep_scope` read the same.
+    let by_person = CommandService.execute(ServiceRequest::Change(ChangeRequest {
+        project_dir: root.to_path_buf(),
+        actor: ActorKind::Person,
+        kind: Some(ChangeKind::Rule),
+        record_id: Some("rule.print".into()),
+        rule: Some(Box::new(
+            serde_json::from_value(json!({"sweep": "draft_pr", "sweep_scope": "delete_symbol"}))
+                .expect("fields"),
+        )),
+        ..ChangeRequest::default()
+    }));
+    assert_eq!(
+        by_person.state,
+        ServiceState::Success,
+        "{}",
+        by_person.summary
+    );
+    let written = rule_in_file("rule.print");
+    assert_eq!(written["agents_may"], "draft_pr", "{written}");
+    assert_eq!(written["edit_budget"], "delete_symbol", "{written}");
+    let definition = json!({
+        "type": "rule",
+        "strength": "should",
+        "enforcer": {
+            "kind": "ast",
+            "language": "python",
+            "query": "((call function: (identifier) @f) @match (#eq? @f \"open\"))",
+        },
+        "sweep": "discuss",
+        "sweep_scope": "flagged_lines_only",
+    });
+    let defined = draft_rule(
+        root,
+        "rule.no-bare-open",
+        "Open files in a with.",
+        definition,
+    );
+    assert_eq!(defined["state"], "success", "{defined}");
+    let written = rule_in_file("rule.no-bare-open");
+    assert_eq!(written["agents_may"], "discuss", "{written}");
+    assert_eq!(written["edit_budget"], "flagged_lines_only", "{written}");
+
+    // A file that says the old names reads the same, and the next change
+    // writes the new names.
+    let text = std::fs::read_to_string(root.join("whetstone/rulebook.json")).expect("rulebook");
+    let old = text
+        .replace("\"agents_may\":", "\"sweep\":")
+        .replace("\"edit_budget\":", "\"sweep_scope\":");
+    assert_ne!(old, text);
+    std::fs::write(root.join("whetstone/rulebook.json"), &old).expect("write");
+    let dash = wh(root, &["dash", "--json"]);
+    assert_eq!(dash["state"], "success", "{dash}");
+    let rule_view = dash["data"]["current"]["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .flat_map(|group| group["rules"].as_array().expect("rules"))
+        .find(|rule| rule["id"] == "rule.print")
+        .cloned()
+        .expect("rule.print in the page");
+    // What describes the rule carries the new names and the old beside them.
+    assert_eq!(
+        rule_view["agents_may"],
+        json!({
+            "class": "draft_pr",
+            "label": "Open the fix as a draft PR",
+            "edit_budget": "delete_symbol",
+            "edit_budget_label": "Delete the flagged symbol and its local bindings",
+        })
+    );
+    assert_eq!(rule_view["sweep"]["class"], "draft_pr");
+    assert_eq!(rule_view["sweep"]["scope"], "delete_symbol");
+    // What is fed back to `wh change --definition` carries only the new names.
+    let definition = &rule_view["edit"]["definition"];
+    assert_eq!(definition["agents_may"], "draft_pr", "{definition}");
+    assert_eq!(definition["edit_budget"], "delete_symbol", "{definition}");
+    assert!(
+        definition.get("sweep").is_none() && definition.get("sweep_scope").is_none(),
+        "{definition}"
+    );
+    let explained = wh(root, &["explain", "rule.print", "--json"]);
+    assert_eq!(
+        explained["data"]["rule"]["agents_may"],
+        rule_view["agents_may"]
+    );
+    assert_eq!(explained["data"]["rule"]["sweep"]["class"], "draft_pr");
+    assert_eq!(explained["data"]["rule"]["sweep"]["scope"], "delete_symbol");
+    let brief = wh(root, &["explain", "--for", "src/config.py", "--json"]);
+    let briefed = brief["data"]["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .find(|rule| rule["id"] == "rule.print")
+        .cloned()
+        .expect("rule.print covers src/config.py");
+    assert_eq!(briefed["edit_budget"], "delete_symbol", "{briefed}");
+    assert_eq!(briefed["sweep_scope"], "delete_symbol", "{briefed}");
+
+    let changed = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--sweep-priority",
+            "3",
+        ],
+    );
+    assert_eq!(changed["state"], "success", "{changed}");
+    let rewritten = std::fs::read_to_string(root.join("whetstone/rulebook.json")).expect("file");
+    assert!(
+        !rewritten.contains("\"sweep\":") && !rewritten.contains("\"sweep_scope\":"),
+        "{rewritten}"
+    );
+    let written = rule_in_file("rule.print");
+    assert_eq!(written["agents_may"], "draft_pr", "{written}");
+    assert_eq!(written["edit_budget"], "delete_symbol", "{written}");
+    assert_eq!(written["sweep_priority"], 3, "{written}");
 }

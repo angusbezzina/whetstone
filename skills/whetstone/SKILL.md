@@ -22,7 +22,7 @@ Whenever the user asks to **view, inspect, summarize, or audit** the rulebook:
 - **High confidence or silence:** Prefer five trusted rules to fifty noisy ones. Choose native linters and formatters before AST queries; use `ast` only for type-independent structure native tools miss; never use raw regex as an enforcement strategy.
 - **Honest states:** `unknown`, `stale`, `not_run`, `no_evidence`, and `judged_by_host` are never passes. Never claim a green check proves more than the rules that ran.
 - **Machine-readable calls:** Pass `--json` on operational calls (`init`, `change`, `check`, `explain`) to read the `whetstone.command-response.v1` envelope (`state`, `summary`, `blocking_questions`, `permitted_actions`, `data`).
-- **Human governance:** A rule takes force only when a person commits `whetstone/rulebook.json`. Agents draft changes and stop for human acceptance; never attempt to widen `--sweep-class` or `--sweep-scope`, or pass `--allow-commands` as an agent.
+- **Human governance:** A rule takes force only when a person commits `whetstone/rulebook.json`. Agents draft changes and stop for human acceptance; never attempt to widen `--agents-may` or `--edit-budget`, or pass `--allow-commands` as an agent.
 
 ## Core Workflows
 
@@ -88,7 +88,7 @@ For copy-pasteable flag recipes (templates, campaigns, categories, `yields-to`, 
 When `wh explain --base <ref> --json` (`data.rubrics[]`, `data.principles[].yields_to`), `wh explain --for <paths> --json`, or `wh check --json` (including `--ci --base <ref> --json` and `--sweep --json`, `data.judgement[]` and `data.tradeoffs[]`) surfaces a soft rubric:
 1. Evaluate each numbered criterion independently against the diff within the rubric's `scope`, recording `rule` and `rule_digest` alongside any active `yields_to` trade-offs.
 2. **Reasoning before verdict:** For every criterion, write brief concrete evidence citing file/line first, then emit `yes` (holds), `no` (flags), or `unsure` (abstain when context is insufficient or matches the criterion's `unsure` clause).
-3. Never treat a rubric as a mechanical pass and never claim it satisfies or blocks a `must` gate. Mechanical sweep rules declare their permitted edit budget via `--sweep-scope` (`flagged_lines_only`, `same_file_mechanical`, `delete_symbol`, `cross_file`; emitted as `sweepScope` in `findings.json`); only a person widens `--sweep-scope`, and rubrics never carry one.
+3. Never treat a rubric as a mechanical pass and never claim it satisfies or blocks a `must` gate. Mechanical rules declare how far an agent's fix may edit via `--edit-budget` (`flagged_lines_only`, `same_file_mechanical`, `delete_symbol`, `cross_file`; emitted as `sweepScope` in `findings.json`); only a person widens `--edit-budget`, and rubrics never carry one.
 
 ### 4b. PR Review Mode ("Review as the Owner")
 When asked to review a branch or PR against the rulebook:
@@ -135,7 +135,7 @@ Never overwrite a rule's existing regression corpus when fixing a false positive
 ### 6. Project Rulebook Effectiveness Audit
 When asked whether rules are working, noisy, stale, or ready to graduate (`should -> must`):
 1. Print `wh dash --format markdown` **verbatim** first.
-2. Collect zero-DB diagnostics: `wh check --json` (`data.retire_candidates`: each rule worth retiring with one mechanical reason, `duplicate`, `scope_rot` or `fought_not_followed`; `duration_ms`, `files_in_scope`, `finding_count`, `suppression_count`, `suppression_delta`), `wh explain <rule-id> --json` (`data.trajectory`: scope rot, inline suppressions, `exclude`/`sweep_unsure` narrowing churn, `tolerate` burn-down, strength trajectory, proof depth; `data.last_flagged`: the newest of the last 50 commits an AST rule flagged at, information only and never a reason to retire), and for AST/`whetstone/checks/` script rules, `wh check --rule <rule-id> --history 50 --json` (and `wh change --preview --history 50 --json` for candidate edits).
+2. Collect zero-DB diagnostics: `wh check --json` (`data.retire_candidates`: each rule worth retiring with one mechanical reason, `duplicate`, `scope_rot` or `fought_not_followed`; `duration_ms`, `files_in_scope`, `finding_count`, `suppression_count`, `suppression_delta`), `wh explain <rule-id> --json` (`data.trajectory`: scope rot, inline suppressions, `exclude`/`sweep_unsure` narrowing churn, `tolerate` burn-down, strength trajectory, proof depth; `data.last_flagged`: the newest of the last 50 commits an AST or `whetstone/checks/` script rule flagged at (a script replay past 3 seconds gives the `--history` command instead), information only and never a reason to retire), and for AST/`whetstone/checks/` script rules, `wh check --rule <rule-id> --history 50 --json` (and `wh change --preview --history 50 --json` for candidate edits).
 3. Report raw, honest per-rule facts — **never** compute a blended health score or A–F grade, and **never** treat 0 flags on `main` as a dead `must` rule (check `files_in_scope` and `--history` scope activity instead).
 4. Propose concrete next commands: `--add-pass-example` to tighten false positives, `--from-diff <commit> --append-examples` (or `--append-criterion <N>` for a rubric) for escaped bugs, promote proven low-noise `should` rules (`< 10%` historical flag rate) to `must`, or `--retire` dead weight, starting with the `retire_candidates` (a person decides and accepts).
 

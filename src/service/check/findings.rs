@@ -38,9 +38,10 @@ pub(crate) struct SweepFinding {
     pub(crate) subject_digest: String,
     pub(crate) class: &'static str,
     pub(crate) priority: u8,
-    /// Permitted edit budget for an automated fix, when declared on the rule.
+    /// The rule's `edit_budget`, when it names one: how far an agent's fix
+    /// may edit.
     #[serde(rename = "sweepScope", skip_serializing_if = "Option::is_none")]
-    pub(crate) sweep_scope: Option<&'static str>,
+    pub(crate) edit_budget: Option<&'static str>,
     pub(crate) title: String,
     pub(crate) responsibility: String,
     /// The principle the rule serves, when its source names one held in the
@@ -224,8 +225,8 @@ fn flagged_content(project: &Path, path: &str, line: Option<usize>) -> Vec<u8> {
 /// proof has lapsed (its examples no longer hold, or were never run for
 /// this version) files as draft_pr, so no unproven fix merges unseen.
 fn class_now(project: &Path, book: &Rulebook, id: &str, rule: &Rule) -> &'static str {
-    let class = rule.sweep_class();
-    if class != crate::domain::SweepClass::Merge {
+    let class = rule.agents_may();
+    if class != crate::domain::AgentReach::Merge {
         return class.label();
     }
     let entry = book.rules.iter().find(|entry| entry.id.as_str() == id);
@@ -239,7 +240,7 @@ fn class_now(project: &Path, book: &Rulebook, id: &str, rule: &Rule) -> &'static
     if proven {
         class.label()
     } else {
-        crate::domain::SweepClass::DraftPr.label()
+        crate::domain::AgentReach::DraftPr.label()
     }
 }
 
@@ -284,7 +285,7 @@ pub(crate) fn findings(
             subject_digest: flag.subject_digest,
             class,
             priority: rule.sweep_priority(),
-            sweep_scope: rule.sweep_scope.map(crate::domain::SweepScope::label),
+            edit_budget: rule.edit_budget.map(crate::domain::EditBudget::label),
             title: format!("{} ({})", rule.statement, flag.place)
                 .chars()
                 .take(300)
@@ -596,7 +597,7 @@ mod tests {
             subject_digest: "sha256:d".into(),
             class: "discuss",
             priority: 2,
-            sweep_scope: None,
+            edit_budget: None,
             title: "Print is a smell. (src/app.py)".into(),
             responsibility: "rule.print-doubtful".into(),
             principle: None,

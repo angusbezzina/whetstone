@@ -1790,9 +1790,9 @@ fn a_chosen_subset_travels_and_holds_in_another_repository() {
 }
 
 #[test]
-fn pack_export_preserves_sweep_scope_and_agent_import_narrows_wide_budgets() {
+fn pack_export_preserves_edit_budget_and_agent_import_narrows_wide_budgets() {
     let a = source_repository();
-    // Person widens rule.no-unwrap's sweep_scope and accepts it.
+    // Person widens rule.no-unwrap's edit_budget and accepts it.
     let widened = whetstone::service::CommandService.execute(
         whetstone::service::ServiceRequest::Change(whetstone::service::ChangeRequest {
             project_dir: a.root.clone(),
@@ -1800,7 +1800,7 @@ fn pack_export_preserves_sweep_scope_and_agent_import_narrows_wide_budgets() {
             kind: Some(whetstone::service::ChangeKind::Rule),
             record_id: Some("rule.no-unwrap".into()),
             rule: Some(Box::new(
-                serde_json::from_value(json!({"sweep_scope": "same_file_mechanical"}))
+                serde_json::from_value(json!({"edit_budget": "same_file_mechanical"}))
                     .expect("fields"),
             )),
             ..whetstone::service::ChangeRequest::default()
@@ -1815,11 +1815,12 @@ fn pack_export_preserves_sweep_scope_and_agent_import_narrows_wide_budgets() {
     let pack: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("pack")).expect("json");
     assert_eq!(
-        pack["rules"][0]["rule"]["sweep_scope"],
+        pack["rules"][0]["rule"]["edit_budget"],
         "same_file_mechanical"
     );
+    assert!(pack["rules"][0]["rule"].get("sweep_scope").is_none());
 
-    // Agent import strips wide sweep_scope back to the default (omitted).
+    // Agent import strips a wide edit_budget back to the default (omitted).
     let b_agent = Repo::new(&[("src/lib.rs", "pub fn f() {}\n")]);
     let agent_imported = b_agent.wh(&["change", "--import-pack", &path]);
     assert_eq!(agent_imported["state"], "success", "{agent_imported}");
@@ -1831,11 +1832,11 @@ fn pack_export_preserves_sweep_scope_and_agent_import_narrows_wide_budgets() {
         .expect("rule.no-unwrap")
         .clone();
     assert!(
-        agent_rule.get("sweep_scope").is_none(),
-        "agent pack import must not widen sweep_scope: {agent_rule}"
+        agent_rule.get("edit_budget").is_none(),
+        "agent pack import must not widen edit_budget: {agent_rule}"
     );
 
-    // Person import preserves sweep_scope cleanly.
+    // Person import preserves edit_budget cleanly.
     let b_person = Repo::new(&[("src/lib.rs", "pub fn f() {}\n")]);
     let person_imported = b_person.consent(&path, &[], &[]);
     assert_eq!(person_imported["state"], "success", "{person_imported}");
@@ -1846,5 +1847,5 @@ fn pack_export_preserves_sweep_scope_and_agent_import_narrows_wide_budgets() {
         .find(|r| r["id"] == "rule.no-unwrap")
         .expect("rule.no-unwrap")
         .clone();
-    assert_eq!(person_rule["sweep_scope"], "same_file_mechanical");
+    assert_eq!(person_rule["edit_budget"], "same_file_mechanical");
 }

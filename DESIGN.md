@@ -69,11 +69,24 @@ expansion is frozen.
      enforcement + check metadata (`Blocks Push & CI · Automatic (formatter)`)
      sits dimmed underneath on line 2.
    - **Rule (`Page::Rule`):** Statement + right-aligned proof/status badge on
-     line 1, rationale below, then a compact 12-column aligned specification
-     grid (`Enforces`, `Check` / `Judges`, `Scope`, optional `Except`),
-     followed by:
-     - **Hard check:** Inline `□ Commit · ■ Push · ■ CI` stage indicators and
-       compact `Examples` (`2/2 held`, `✗ Flag` / `✓ Pass` · `✓ Held`).
+     line 1, rationale below, then a compact aligned specification grid with
+     a 14-column label rail (`Last flagged` fits it) and a 2-column gutter
+     that carries the selection cursor (`›`):
+     - **Hard check:** `Enforces` (with inline `□ Commit · ■ Push · ■ CI`
+       stage indicators), `Check` (the kind, then the command dim and in
+       brackets, `Script (whetstone/checks/x.sh)`, wrapping under the kind
+       when narrow; an AST query keeps its `│` block), `Scope` (`Whole repo`,
+       one path on the row, or one `• path` per line; the matched-file count
+       dim after ` · ` or on its own line, and `0 files: these paths match
+       nothing (scope rot)` in the warn style), `Except` (the same, dim),
+       `From`, `Agents may` (the class in words with its name dim, then the
+       edit budget in words with its name, `· Priority P2` and any batching
+       dim; absent on a must rule), `Unsure`, `Last flagged` (date first,
+       `Checking the last 50 commits…` while the history is read), then
+       `Test Cases` (`2/2 passed`, `✗ Flag` / `✓ Pass` · `✓ Passed`). When
+       editable, `↑↓` select the Enforces, Check, Scope, Except and Agents
+       may rows (`›` in the gutter, the label in the selected style) and
+       `Enter` edits the selected row.
      - **Soft rubric:** `Judges` scope and an interactive numbered `Checklist`
        where `↑↓` selects criteria, `Enter` edits a criterion's question,
        Pass/Flag examples, unsure note, or scope in-TUI, `A` adds (up to 7),
@@ -82,9 +95,17 @@ expansion is frozen.
        header/modal text cleanly; vertical scroll auto-tracks the selected item
        and clamps strictly to content height, with `< >` / `Shift+←→`
        horizontal panning whenever any line exceeds viewport width. Low-level
-       metadata (`Priority`, `Digest`, recent `History`, and `CLI` commands)
-       toggles quietly via **`D Metadata`** in the footer with no inline
-       heading when collapsed.
+       metadata (`Mode`, `Agents may` for a must rule, `Digest`, recent
+       `History`, and `CLI` commands) toggles quietly via **`D Metadata`** in
+       the footer with no inline heading when collapsed.
+   - **Script (`Page::Script`, `O` on a script rule):** a full page in the
+     stack, breadcrumb `… › rule.id › Script`: the repository-relative path
+     and line count dim, a blank line, then the file behind a right-aligned
+     dim line-number gutter in the code style, never wrapped (`< >` pans,
+     tabs are four spaces). Capped at 2,000 lines / 256 KiB with a dim
+     `… N more lines not shown`; a missing, unreadable or non-UTF-8 file is
+     one warn line. Footer: `← Back`, `↑↓ Scroll`, `E Edit Script`, `H Home`,
+     `? Help`.
    - **Modals (`Issues To Fix`, `Pending Drafts`, `Picker`, `Prompt`, `Help`):**
      Vivid Whetstone orange modal titles (explicitly stripping `DIM` from the
      hairline border), bold headlines for every issue in `Issues To Fix`,

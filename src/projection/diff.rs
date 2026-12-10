@@ -45,21 +45,43 @@ const FIELD_ORDER: &[&str] = &[
     "batch",
     "examples",
     "source",
-    "sweep",
+    "agents_may",
     "sweep_priority",
-    "sweep_scope",
+    "edit_budget",
     "sweep_unsure",
 ];
 
-fn entries<'a>(book: Option<&'a Value>, list: &str) -> Vec<(&'a str, &'a Value)> {
+fn entries<'a>(book: Option<&'a Value>, list: &str) -> Vec<(&'a str, Value)> {
     book.and_then(|book| book[list].as_array())
         .map(|items| {
             items
                 .iter()
-                .filter_map(|item| Some((item["id"].as_str()?, item)))
+                .filter_map(|item| Some((item["id"].as_str()?, current_names(item))))
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The entry with a rule's fields under the names the writer writes, so a
+/// rule rewritten from `sweep` to `agents_may`, or from `sweep_scope` to
+/// `edit_budget`, shows no change.
+fn current_names(entry: &Value) -> Value {
+    let Some(object) = entry.as_object() else {
+        return entry.clone();
+    };
+    Value::Object(
+        object
+            .iter()
+            .map(|(key, value)| {
+                let key = match key.as_str() {
+                    "sweep" => "agents_may",
+                    "sweep_scope" => "edit_budget",
+                    other => other,
+                };
+                (key.to_string(), value.clone())
+            })
+            .collect(),
+    )
 }
 
 fn retired_reason<'a>(book: Option<&'a Value>, id: &str) -> Option<&'a str> {
@@ -185,8 +207,8 @@ pub fn diff(before: Option<&Value>, after: &Value) -> Vec<EntryChange> {
         ids.sort_unstable();
         ids.dedup();
         for id in ids {
-            let then = old.iter().find(|(key, _)| *key == id).map(|(_, v)| *v);
-            let now = new.iter().find(|(key, _)| *key == id).map(|(_, v)| *v);
+            let then = old.iter().find(|(key, _)| *key == id).map(|(_, v)| v);
+            let now = new.iter().find(|(key, _)| *key == id).map(|(_, v)| v);
             let change = match (then, now) {
                 (None, Some(now)) => EntryChange {
                     kind,
@@ -309,9 +331,9 @@ pub fn field_label(field: &str) -> &str {
         "batch" => "sweep batching",
         "examples" => "examples",
         "source" => "source",
-        "sweep" => "sweep class",
+        "agents_may" => "agents may",
         "sweep_priority" => "sweep priority",
-        "sweep_scope" => "sweep scope",
+        "edit_budget" => "edit budget",
         "sweep_unsure" => "unsure areas",
         other => other,
     }

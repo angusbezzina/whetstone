@@ -240,18 +240,19 @@ fn render_rule(out: &mut String, entry: &RuleEntry, files_in_scope: Option<usize
             "<dt>Pre-land</dt><dd>Host-judged on matching diffs (<code>wh explain --base</code> / <code>wh check --json</code>; never blocks gates)</dd>"
         );
     } else {
-        let sweep_scope = rule
-            .sweep_scope
-            .map(|scope| format!(", scope <code>{}</code>", escape(scope.label())))
-            .unwrap_or_default();
+        let _ = write!(
+            out,
+            "<dt>Agents may</dt><dd>{}, edit budget <code>{}</code></dd>",
+            escape(&rule.agents_may().label().replace('_', " ")),
+            escape(rule.edit_budget().label()),
+        );
         let sweep_batch = rule
             .batch
             .map(|batch| format!(", batch <code>{}</code>", escape(batch.label())))
             .unwrap_or_default();
         let _ = write!(
             out,
-            "<dt>Sweep</dt><dd>{}, priority {}{sweep_scope}{sweep_batch}</dd>",
-            escape(&rule.sweep_class().label().replace('_', " ")),
+            "<dt>Sweep</dt><dd>priority {}{sweep_batch}</dd>",
             rule.sweep_priority(),
         );
         if !rule.sweep_unsure.is_empty() {

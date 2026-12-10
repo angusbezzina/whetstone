@@ -13,7 +13,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
@@ -80,17 +80,43 @@ pub struct PackedRule {
     pub files: Vec<String>,
 }
 
+fn content(principles: &[PackedPrinciple], rules: &[PackedRule], files: &[PackedFile]) -> Value {
+    let mut content = json!({"principles": principles, "rules": rules});
+    if !files.is_empty() {
+        content["files"] = json!(files);
+    }
+    content
+}
+
+fn digest_of(content: &Value) -> String {
+    let bytes = serde_json::to_vec(content).unwrap_or_default();
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
 fn content_digest(
     principles: &[PackedPrinciple],
     rules: &[PackedRule],
     files: &[PackedFile],
 ) -> String {
-    let mut content = json!({"principles": principles, "rules": rules});
-    if !files.is_empty() {
-        content["files"] = json!(files);
+    digest_of(&content(principles, rules, files))
+}
+
+/// The content as an earlier `wh` sealed it, with each rule's `agents_may`
+/// and `edit_budget` under their old names, `sweep` and `sweep_scope`, in
+/// the same place: such a pack still reads, so its digest still holds.
+fn with_old_field_names(mut content: Value) -> Value {
+    let rules = content["rules"].as_array_mut().into_iter().flatten();
+    for rule in rules.filter_map(|packed| packed.get_mut("rule")?.as_object_mut()) {
+        *rule = std::mem::take(rule)
+            .into_iter()
+            .map(|(key, value)| match key.as_str() {
+                "agents_may" => ("sweep".to_string(), value),
+                "edit_budget" => ("sweep_scope".to_string(), value),
+                _ => (key, value),
+            })
+            .collect();
     }
-    let bytes = serde_json::to_vec(&content).unwrap_or_default();
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    content
 }
 
 impl RulePack {
@@ -122,8 +148,9 @@ impl RulePack {
         if self.schema != RULE_PACK_SCHEMA && self.schema != RULE_PACK_SCHEMA_V1 {
             return Err(format!("a rule pack's schema is {RULE_PACK_SCHEMA}"));
         }
-        let expected = content_digest(&self.principles, &self.rules, &self.files);
-        if self.digest != expected {
+        let content = content(&self.principles, &self.rules, &self.files);
+        let expected = digest_of(&content);
+        if self.digest != expected && self.digest != digest_of(&with_old_field_names(content)) {
             return Err(format!(
                 "the pack's digest {} does not match its content ({expected}); it was changed after export",
                 self.digest
@@ -506,9 +533,9 @@ fn starter_rule(
             prose: None,
         },
         paths: Vec::new(),
-        sweep: None,
+        agents_may: None,
         sweep_priority: None,
-        sweep_scope: None,
+        edit_budget: None,
         sweep_unsure: Vec::new(),
         exclude: None,
         mode: crate::domain::RuleMode::Tree,
@@ -691,6 +718,34 @@ mod tests {
             }
         }
         assert!(built_in("cobol").is_none());
+    }
+
+    #[test]
+    fn a_pack_sealed_with_the_old_field_names_reads_and_verifies() {
+        let mut pack = built_in("rust").expect("rust");
+        pack.rules[0].rule.agents_may = Some(crate::domain::AgentReach::DraftPr);
+        pack.rules[0].rule.edit_budget = Some(crate::domain::EditBudget::SameFileMechanical);
+        // As an earlier `wh` wrote it: `sweep` and `sweep_scope` in the same
+        // places, and the digest over that text.
+        let text = serde_json::to_string(&pack)
+            .expect("pack")
+            .replace("\"agents_may\":", "\"sweep\":")
+            .replace("\"edit_budget\":", "\"sweep_scope\":");
+        let mut old: Value = serde_json::from_str(&text).expect("JSON");
+        let mut sealed = json!({"principles": old["principles"], "rules": old["rules"]});
+        if old.get("files").is_some() {
+            sealed["files"] = old["files"].clone();
+        }
+        old["digest"] = json!(digest_of(&sealed));
+        let read: RulePack = serde_json::from_value(old).expect("the old names read");
+        assert_eq!(read.rules, pack.rules);
+        read.verify().expect("its digest holds");
+        let mut tampered = read;
+        tampered.rules[0].rule.strength = Strength::Should;
+        assert!(tampered
+            .verify()
+            .expect_err("tampered")
+            .contains("does not match"));
     }
 
     #[test]

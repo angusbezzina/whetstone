@@ -35,10 +35,12 @@ host-specific code. A check's evidence (command output) is written under
   (`must`, `should`, `tolerate`), one `enforcer` (mechanical or soft `rubric`),
   optional labelled `examples`, a `source`, optional `paths` and `exclude`
   (absent: `**/generated/**`), `mode` (`tree`, or `change`: checked only
-  against a base), and the sweep fields `sweep`, `sweep_priority`,
-  `sweep_scope` (`flagged_lines_only`, `same_file_mechanical`, `delete_symbol`,
-  `cross_file`; absent means `flagged_lines_only`, person-only widening,
-  invalid on rubric rules), `sweep_unsure` and `batch` (`by-file`, `by-crate`);
+  against a base), what agents may do with its flags (`agents_may`, and
+  `edit_budget`: `flagged_lines_only`, `same_file_mechanical`,
+  `delete_symbol`, `cross_file`; absent means `flagged_lines_only`,
+  person-only widening, invalid on rubric rules; `sweep` and `sweep_scope`,
+  their old names, still read), and how a sweep files them
+  (`sweep_priority`, `sweep_unsure` and `batch`: `by-file`, `by-crate`);
   each example is `{input, expected: pass|flag, reason}` with an optional
   `path` (the file the input stands for) and, for a command enforcer, an
   optional `fixture` (a repository directory the command runs in, by
@@ -74,9 +76,9 @@ flags in `data.counts`.
 | --- | --- |
 | `fingerprint` | sha256 of rule, repository origin and subject; stable across runs, repeats in one file numbered in source order |
 | `subjectDigest` | digest of the flagged content, so a host sees when it changed |
-| `class` | the rule's `sweep`: `discuss`, `confirm_first`, `draft_pr` or `merge` |
+| `class` | the rule's `agents_may`: `discuss`, `confirm_first`, `draft_pr` or `merge` |
 | `priority` | the rule's `sweep_priority`, 0 (most urgent) to 4 |
-| `sweepScope` | present when the rule sets `sweep_scope`: `flagged_lines_only`, `same_file_mechanical`, `delete_symbol` or `cross_file` (absent means `flagged_lines_only`); declares the permitted edit budget while enforcement stays in the host |
+| `sweepScope` | present when the rule sets `edit_budget`: `flagged_lines_only`, `same_file_mechanical`, `delete_symbol` or `cross_file` (absent means `flagged_lines_only`); declares how far an agent's fix may edit while enforcement stays in the host |
 | `title` | the rule's statement and where it was flagged |
 | `responsibility` | the rule id |
 | `principle` | present when the rulebook names the principle the rule serves: its id |
@@ -87,9 +89,9 @@ flags in `data.counts`.
 The class bounds a host's reach: `merge` hands a proven fix to the host's own
 merge gate when its guards pass, `draft_pr` is a mechanical fix the host
 may open as a draft pull request, `confirm_first` needs a person to approve
-the exact plan first, and `discuss` only posts and asks. `sweepScope` declares
-the rule's permitted edit budget (`flagged_lines_only` when absent). Only a
-person widens `sweep` or `sweep_scope`, by changing the rule. Guard
+the exact plan first, and `discuss` only posts and asks. `sweepScope` carries
+the rule's `edit_budget` (`flagged_lines_only` when absent). Only a person
+widens `agents_may` or `edit_budget`, by changing the rule. Guard
 enforcement, custom fixer commands, and consequence/risk-tier policy remain
 host-owned. The shape is a contract; new fields are additive and existing ones
 never change meaning.
@@ -107,7 +109,12 @@ repair and recheck in a loop without knowing anything else about Whetstone.
 
 Bare `wh --json` (and `wh dash --json`) carries the rulebook map in
 `data.current`: the same projection the dashboard renders, with each rule's
-proof and the `wh` command behind each action. `wh dash --format markdown`
+proof and the `wh` command behind each action. Each rule says what an agent
+may do with its flags in `agents_may` (`class`, `label`, `edit_budget`,
+`edit_budget_label`), and its `sweep` keeps `class`, `label` and `scope`,
+the names a host read before, beside it; its `edit.definition`, which
+`wh change --definition` takes back, names only `agents_may` and
+`edit_budget`. `wh dash --format markdown`
 (and `--detail`) renders the same `PageView` as deterministic, lossless
 Markdown even when stdout is piped, so agent Skills display the full hierarchy
 verbatim without paraphrasing JSON. Every `wh change` answer

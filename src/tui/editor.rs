@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::domain::{
-    ActorKind, CampaignStatus, Criterion, Enforcer, ExampleVerdict, RuleExample, Strength,
-    SweepClass, SweepScope,
+    ActorKind, AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict,
+    RuleExample, Strength,
 };
 use crate::projection::page::PageView;
 use crate::service::{
@@ -422,29 +422,29 @@ pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineE
 
             if r.validation != "soft" {
                 fields.push(FormField::new(
-                    "sweep_class",
-                    "Sweep Class",
+                    "agents_may",
+                    "Agents may",
                     "discuss, confirm_first, draft_pr, or merge.",
-                    r.sweep.class.to_string(),
+                    r.agents_may.class.to_string(),
                     false,
                 ));
                 fields.push(FormField::new(
-                    "sweep_scope",
-                    "Sweep Scope",
+                    "edit_budget",
+                    "Edit budget",
                     "flagged_lines_only, same_file_mechanical, delete_symbol, or cross_file.",
-                    r.sweep.scope.unwrap_or("").to_string(),
+                    r.agents_may.edit_budget.to_string(),
                     false,
                 ));
                 fields.push(FormField::new(
                     "sweep_priority",
-                    "Sweep Priority",
+                    "Finding priority",
                     "0 (most urgent) to 4 (lowest).",
                     r.sweep.priority.to_string(),
                     false,
                 ));
                 fields.push(FormField::new(
                     "batch",
-                    "Sweep Batch",
+                    "Batch",
                     "none, by-file, or by-crate.",
                     r.batch.unwrap_or("none").to_string(),
                     false,
@@ -455,7 +455,7 @@ pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineE
                 Some("Tip: press Esc, then Enter on any checklist item to edit criteria.".into())
             } else {
                 Some(
-                    "Strength (S), sweep (W), and principle link (V) also have quick pickers on the rule page."
+                    "Strength (S), agents may (W), and principle link (V) also have quick pickers on the rule page."
                         .into(),
                 )
             };
@@ -535,7 +535,7 @@ pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineE
                 raw_editor_initial: raw,
             })
         }
-        Page::Campaigns | Page::Changelog | Page::Retired => None,
+        Page::Campaigns | Page::Changelog | Page::Retired | Page::Script { .. } => None,
     }
 }
 
@@ -1060,42 +1060,42 @@ pub fn build_inline_change(
                 rule_fields.enforcer = updated_enforcer;
             }
 
-            if let Some(sc_field) = state.field("sweep_class") {
-                if sc_field.changed() {
+            if let Some(class_field) = state.field("agents_may") {
+                if class_field.changed() {
                     let parsed =
-                        match sc_field.trimmed().to_ascii_lowercase().as_str() {
-                            "discuss" => SweepClass::Discuss,
-                            "confirm_first" => SweepClass::ConfirmFirst,
-                            "draft_pr" => SweepClass::DraftPr,
-                            "merge" => SweepClass::Merge,
+                        match class_field.trimmed().to_ascii_lowercase().as_str() {
+                            "discuss" => AgentReach::Discuss,
+                            "confirm_first" => AgentReach::ConfirmFirst,
+                            "draft_pr" => AgentReach::DraftPr,
+                            "merge" => AgentReach::Merge,
                             _ => return Err((
-                                field_idx("sweep_class"),
-                                "Sweep class must be discuss, confirm_first, draft_pr, or merge."
+                                field_idx("agents_may"),
+                                "Agents may must be discuss, confirm_first, draft_pr, or merge."
                                     .into(),
                             )),
                         };
-                    rule_fields.sweep = Some(parsed);
+                    rule_fields.agents_may = Some(parsed);
                 }
             }
 
-            if let Some(ss_field) = state.field("sweep_scope") {
-                if ss_field.changed() {
-                    let raw = ss_field.trimmed().to_ascii_lowercase();
+            if let Some(budget_field) = state.field("edit_budget") {
+                if budget_field.changed() {
+                    let raw = budget_field.trimmed().to_ascii_lowercase();
                     if !raw.is_empty() {
                         let parsed = match raw.as_str() {
-                            "flagged_lines_only" => SweepScope::FlaggedLinesOnly,
-                            "same_file_mechanical" => SweepScope::SameFileMechanical,
-                            "delete_symbol" => SweepScope::DeleteSymbol,
-                            "cross_file" => SweepScope::CrossFile,
+                            "flagged_lines_only" => EditBudget::FlaggedLinesOnly,
+                            "same_file_mechanical" => EditBudget::SameFileMechanical,
+                            "delete_symbol" => EditBudget::DeleteSymbol,
+                            "cross_file" => EditBudget::CrossFile,
                             _ => {
                                 return Err((
-                                    field_idx("sweep_scope"),
-                                    "Sweep scope must be flagged_lines_only, same_file_mechanical, delete_symbol, or cross_file."
+                                    field_idx("edit_budget"),
+                                    "Edit budget must be flagged_lines_only, same_file_mechanical, delete_symbol, or cross_file."
                                         .into(),
                                 ))
                             }
                         };
-                        rule_fields.sweep_scope = Some(parsed);
+                        rule_fields.edit_budget = Some(parsed);
                     }
                 }
             }
@@ -1105,13 +1105,13 @@ pub fn build_inline_change(
                     let parsed: u8 = sp_field.trimmed().parse().map_err(|_| {
                         (
                             field_idx("sweep_priority"),
-                            "Sweep priority must be a whole number from 0 to 4.".into(),
+                            "Finding priority must be a whole number from 0 to 4.".into(),
                         )
                     })?;
                     if parsed > crate::domain::MAX_SWEEP_PRIORITY {
                         return Err((
                             field_idx("sweep_priority"),
-                            "Sweep priority must be a whole number from 0 to 4.".into(),
+                            "Finding priority must be a whole number from 0 to 4.".into(),
                         ));
                     }
                     rule_fields.sweep_priority = Some(parsed);
@@ -1127,7 +1127,7 @@ pub fn build_inline_change(
                         _ => {
                             return Err((
                                 field_idx("batch"),
-                                "Sweep batch must be none, by-file, or by-crate.".into(),
+                                "Batch must be none, by-file, or by-crate.".into(),
                             ))
                         }
                     };
@@ -1334,9 +1334,9 @@ pub fn build_inline_change(
                 exclude: None,
                 mode: crate::domain::RuleMode::Tree,
                 batch: None,
-                sweep: Some(SweepClass::Discuss),
+                agents_may: Some(AgentReach::Discuss),
                 sweep_priority: None,
-                sweep_scope: None,
+                edit_budget: None,
                 sweep_unsure: Vec::new(),
             };
             Ok(InlineSavePlan {
@@ -1428,9 +1428,9 @@ pub fn build_inline_change(
                 exclude: None,
                 mode: crate::domain::RuleMode::Tree,
                 batch: None,
-                sweep: None,
+                agents_may: None,
                 sweep_priority: None,
-                sweep_scope: None,
+                edit_budget: None,
                 sweep_unsure: Vec::new(),
             };
             Ok(InlineSavePlan {
@@ -1646,7 +1646,7 @@ pub fn template_for_new(kind: NewRecordKind, serves_principle: Option<&str>) -> 
                     ]
                 },
                 "paths": ["src/**"],
-                "sweep": "discuss"
+                "agents_may": "discuss"
             }
         }),
     };
@@ -1738,7 +1738,7 @@ pub fn template_for_edit(page: &PageView, current: &Page) -> Option<String> {
                 }
             })
         }
-        Page::Campaigns | Page::Changelog | Page::Retired => return None,
+        Page::Campaigns | Page::Changelog | Page::Retired | Page::Script { .. } => return None,
     };
     serde_json::to_string_pretty(&value).ok()
 }
@@ -1794,10 +1794,9 @@ pub fn parse_draft(
     })
 }
 
-/// Suspend the terminal, open `$VISUAL` / `$EDITOR` on a temporary JSON file,
-/// and return the new contents if modified.
-pub fn open_in_editor(initial: &str) -> Result<Option<String>, String> {
-    let editor = std::env::var("VISUAL")
+/// The person's editor: `$VISUAL`, then `$EDITOR`, then `vi`.
+fn editor_command() -> String {
+    std::env::var("VISUAL")
         .ok()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| {
@@ -1805,31 +1804,39 @@ pub fn open_in_editor(initial: &str) -> Result<Option<String>, String> {
                 .ok()
                 .filter(|value| !value.trim().is_empty())
         })
-        .unwrap_or_else(|| "vi".into());
-    let path = std::env::temp_dir().join(format!("whetstone-edit-{}.json", std::process::id()));
-    std::fs::write(&path, initial)
-        .map_err(|error| format!("could not write temporary edit file: {error}"))?;
+        .unwrap_or_else(|| "vi".into())
+}
+
+/// Run the person's editor on `path` and wait for it to exit.
+pub fn run_editor_on(path: &Path) -> Result<(), String> {
+    let editor = editor_command();
     let mut parts = editor.split_whitespace();
     let Some(program) = parts.next() else {
-        let _ = std::fs::remove_file(&path);
         return Err("EDITOR is empty".into());
     };
     let status = Command::new(program)
         .args(parts)
-        .arg(&path)
+        .arg(path)
         .status()
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&path);
-            format!("could not launch {program}: {error}")
-        })?;
-    let after = std::fs::read_to_string(&path).map_err(|error| {
-        let _ = std::fs::remove_file(&path);
-        format!("could not read edited file: {error}")
-    })?;
-    let _ = std::fs::remove_file(&path);
-    if !status.success() {
-        return Err(format!("{program} exited with status {status}"));
+        .map_err(|error| format!("could not launch {program}: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{program} exited with status {status}"))
     }
+}
+
+/// Suspend the terminal, open `$VISUAL` / `$EDITOR` on a temporary JSON file,
+/// and return the new contents if modified.
+pub fn open_in_editor(initial: &str) -> Result<Option<String>, String> {
+    let path = std::env::temp_dir().join(format!("whetstone-edit-{}.json", std::process::id()));
+    std::fs::write(&path, initial)
+        .map_err(|error| format!("could not write temporary edit file: {error}"))?;
+    let ran = run_editor_on(&path);
+    let after = std::fs::read_to_string(&path);
+    let _ = std::fs::remove_file(&path);
+    ran?;
+    let after = after.map_err(|error| format!("could not read edited file: {error}"))?;
     if after.trim() == initial.trim() {
         Ok(None)
     } else {

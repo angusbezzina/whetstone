@@ -25,8 +25,8 @@ use crate::proof::ProofState;
 use super::anim::{render_gate_pass_stages, render_stone_logo, ticker_slice};
 use super::book::{
     chapters, find_campaign, find_principle, find_rule, has_multiple_categories, plural,
-    principle_tally, sibling_rule, title_case, Chapter, Page, PageTarget, UNCATEGORIZED_ID,
-    UNLINKED_ID,
+    principle_tally, rule_rows, sibling_rule, title_case, Chapter, Page, PageTarget, RuleRow,
+    UNCATEGORIZED_ID, UNLINKED_ID,
 };
 use super::editor::{EditorTarget, InlineEditorState};
 use super::theme::Theme;
@@ -350,6 +350,11 @@ fn subpage_breadcrumbs(app: &App) -> Vec<String> {
             category_id,
             principle_id,
             id,
+        }
+        | Page::Script {
+            category_id,
+            principle_id,
+            id,
         } => {
             let mut crumbs = Vec::new();
             if has_multiple_categories(&app.page) {
@@ -359,6 +364,9 @@ fn subpage_breadcrumbs(app: &App) -> Vec<String> {
                 crumbs.push(title_case(pid));
             }
             crumbs.push(id.clone());
+            if matches!(app.current, Page::Script { .. }) {
+                crumbs.push("Script".into());
+            }
             crumbs
         }
         Page::Changelog => vec!["Changelog".into()],
@@ -378,6 +386,7 @@ fn draw_page_body(frame: &mut Frame, area: Rect, app: &App) {
         Page::Rule { id, .. } => render_rule_page(app, id, width),
         Page::Changelog => (render_changelog_page(app, width), None),
         Page::Retired => (render_retired_page(app, width), None),
+        Page::Script { .. } => (render_script_page(app), None),
     };
 
     // Every line is pre-wrapped with exact left-gutter indentation, so no raw
@@ -973,7 +982,7 @@ fn render_principle_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static
 }
 
 fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
-    const LABEL_W: usize = 12;
+    const LABEL_W: usize = 14;
     let theme = &app.theme;
     let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
     let value_w = width.saturating_sub(2 + LABEL_W + 2).max(16);
@@ -1030,7 +1039,48 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
     push_wrapped(&mut lines, &r.rationale, prose_w, "  ", "  ", theme.dim());
     lines.push(Line::from(""));
 
-    // 2. Compact 12-column aligned specification grid: Enforces / Check (or Judges) / Scope.
+    // 2. The specification grid. On an editable mechanical rule its rows
+    //    (`rule_rows`) are selectable, and Enter edits the selected one.
+    let rows = if app.editable() {
+        rule_rows(r)
+    } else {
+        Vec::new()
+    };
+    let selected_row = (!rows.is_empty()).then(|| rows[app.cursor.min(rows.len() - 1)]);
+    let mut selected_line: Option<usize> = None;
+    let mut push_row = |lines: &mut Vec<Line<'static>>,
+                        label: &str,
+                        row: Option<RuleRow>,
+                        value_lines: Vec<Vec<Span<'static>>>| {
+        let is_sel = row.is_some() && row == selected_row;
+        if is_sel {
+            selected_line = Some(lines.len());
+        }
+        for (idx, value) in value_lines.into_iter().enumerate() {
+            let mut spans = if idx == 0 {
+                vec![
+                    if is_sel {
+                        Span::styled("› ", theme.selected_cursor())
+                    } else {
+                        Span::raw("  ")
+                    },
+                    Span::styled(
+                        pad_right(label, LABEL_W),
+                        if is_sel {
+                            theme.selected()
+                        } else {
+                            theme.dim()
+                        },
+                    ),
+                ]
+            } else {
+                vec![Span::raw(hang_pad.clone())]
+            };
+            spans.extend(value);
+            lines.push(Line::from(spans));
+        }
+    };
+
     let (enforce_text, enforce_style) = rule_enforce_summary(r, theme);
     if let Some(rubric) = &r.rubric {
         let rubric_note = format!(
@@ -1039,200 +1089,134 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
         );
         let enforce_w = enforce_text.chars().count();
         let note_w = rubric_note.chars().count();
+        let mut value = vec![vec![Span::styled(enforce_text, enforce_style)]];
         if enforce_w + 2 + note_w <= value_w {
             let pad = value_w.saturating_sub(enforce_w + note_w);
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
-                Span::styled(enforce_text, enforce_style),
-                Span::raw(" ".repeat(pad.max(2))),
-                Span::styled(rubric_note, theme.dim()),
-            ]));
+            value[0].push(Span::raw(" ".repeat(pad.max(2))));
+            value[0].push(Span::styled(rubric_note, theme.dim()));
         } else {
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
-                Span::styled(enforce_text, enforce_style),
-            ]));
-            push_wrapped(
-                &mut lines,
-                &rubric_note,
-                value_w,
-                &hang_pad,
-                &hang_pad,
-                theme.dim(),
-            );
+            value.extend(styled_lines(&rubric_note, value_w, theme.dim()));
         }
-        push_wrapped_styled_prefix(
+        push_row(&mut lines, "Enforces", None, value);
+        push_row(
             &mut lines,
-            &rubric.scope,
-            value_w,
-            Span::styled(format!("  {}", pad_right("Judges", LABEL_W)), theme.dim()),
-            Span::raw(hang_pad.clone()),
-            theme.fg(),
+            "Judges",
+            None,
+            styled_lines(&rubric.scope, value_w, theme.fg()),
         );
     } else {
         let stage_pairs: Vec<(bool, &str)> = r.stages.iter().map(|s| (s.runs, s.label)).collect();
         let stage_spans = render_gate_pass_stages(&stage_pairs, &app.anim, theme);
         let enforce_w = enforce_text.chars().count();
         let stages_w: usize = stage_spans.iter().map(|s| s.content.chars().count()).sum();
+        let mut value = vec![vec![Span::styled(enforce_text, enforce_style)]];
         if enforce_w + 2 + stages_w <= value_w {
             let pad = value_w.saturating_sub(enforce_w + stages_w);
-            let mut enforce_spans = vec![
-                Span::raw("  "),
-                Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
-                Span::styled(enforce_text, enforce_style),
-                Span::raw(" ".repeat(pad.max(2))),
-            ];
-            enforce_spans.extend(stage_spans);
-            lines.push(Line::from(enforce_spans));
+            value[0].push(Span::raw(" ".repeat(pad.max(2))));
+            value[0].extend(stage_spans);
         } else {
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(pad_right("Enforces", LABEL_W), theme.dim()),
-                Span::styled(enforce_text, enforce_style),
-            ]));
-            let mut stage_line = vec![Span::raw(hang_pad.clone())];
-            stage_line.extend(stage_spans);
-            lines.push(Line::from(stage_line));
+            value.push(stage_spans);
         }
+        push_row(&mut lines, "Enforces", Some(RuleRow::Enforces), value);
 
         let check_kind = check_kind_label(&r.check);
+        let mut value = vec![vec![Span::styled(check_kind.clone(), theme.fg())]];
         if r.check.kind == "ast" {
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(pad_right("Check", LABEL_W), theme.dim()),
-                Span::styled(check_kind, theme.fg()),
-            ]));
             let query_w = value_w.saturating_sub(2).max(16);
             for seg in wrap_words(&r.check.command, query_w) {
-                lines.push(Line::from(vec![
-                    Span::raw(hang_pad.clone()),
+                value.push(vec![
                     Span::styled("│ ", theme.hairline()),
                     Span::styled(seg, theme.dim()),
-                ]));
+                ]);
             }
         } else {
-            let inline_w = check_kind.chars().count() + 5 + r.check.command.chars().count();
-            if inline_w <= value_w {
-                lines.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(pad_right("Check", LABEL_W), theme.dim()),
-                    Span::styled(check_kind, theme.fg()),
-                    Span::styled("  ·  ", theme.dim()),
-                    Span::styled(r.check.command.clone(), theme.code()),
-                ]));
+            let command = format!("({})", r.check.command.trim_start_matches("./"));
+            if check_kind.chars().count() + 1 + command.chars().count() <= value_w {
+                value[0].push(Span::styled(format!(" {command}"), theme.dim()));
             } else {
-                lines.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(pad_right("Check", LABEL_W), theme.dim()),
-                    Span::styled(check_kind, theme.fg()),
-                ]));
-                let cmd_w = value_w.saturating_sub(2).max(16);
-                for seg in wrap_words(&r.check.command, cmd_w) {
-                    lines.push(Line::from(vec![
-                        Span::raw(hang_pad.clone()),
-                        Span::styled("│ ", theme.hairline()),
-                        Span::styled(seg, theme.code()),
-                    ]));
-                }
+                value.extend(styled_lines(&command, value_w, theme.dim()));
             }
         }
+        push_row(&mut lines, "Check", Some(RuleRow::Check), value);
     }
 
-    let scope_summary = if r.paths.is_empty() {
-        "Whole repo".to_string()
-    } else {
-        r.paths.join(", ")
-    };
-    push_wrapped_styled_prefix(
-        &mut lines,
-        &scope_summary,
+    let count_part = r.files_in_scope.map(|count| {
+        if count == 0 {
+            (
+                "0 files: these paths match nothing (scope rot)".to_string(),
+                theme.warn(),
+            )
+        } else {
+            (plural(count, "file", "files"), theme.dim())
+        }
+    });
+    let scope_row = (r.rubric.is_none()).then_some(RuleRow::Scope);
+    let scope_value = path_list_lines(
+        &r.paths,
+        "Whole repo",
+        count_part,
         value_w,
-        Span::styled(format!("  {}", pad_right("Scope", LABEL_W)), theme.dim()),
-        Span::raw(hang_pad.clone()),
         theme.fg(),
+        theme,
     );
+    push_row(&mut lines, "Scope", scope_row, scope_value);
     if !r.exclude.is_empty() {
-        push_wrapped_styled_prefix(
-            &mut lines,
-            &r.exclude.join(", "),
-            value_w,
-            Span::styled(format!("  {}", pad_right("Except", LABEL_W)), theme.dim()),
-            Span::raw(hang_pad.clone()),
-            theme.dim(),
-        );
+        let except_row = (r.rubric.is_none()).then_some(RuleRow::Except);
+        let except_value = path_list_lines(&r.exclude, "", None, value_w, theme.dim(), theme);
+        push_row(&mut lines, "Except", except_row, except_value);
     }
     if let Some(prose) = &r.source.prose {
-        push_wrapped_styled_prefix(
+        push_row(
             &mut lines,
-            &format!("{} · \u{201c}{}\u{201d}", prose.at, prose.text),
-            value_w,
-            Span::styled(format!("  {}", pad_right("From", LABEL_W)), theme.dim()),
-            Span::raw(hang_pad.clone()),
-            theme.dim(),
+            "From",
+            None,
+            styled_lines(
+                &format!("{} · \u{201c}{}\u{201d}", prose.at, prose.text),
+                value_w,
+                theme.dim(),
+            ),
         );
     }
     if r.rubric.is_some() {
-        if let Some(count) = r.files_in_scope {
-            let (matched_text, matched_style) = if count == 0 {
-                (
-                    "0 files in scope — paths match nothing (scope rot)".to_string(),
-                    theme.warn(),
-                )
-            } else {
-                (
-                    format!("{} in scope", plural(count, "file", "files")),
-                    theme.fg(),
-                )
-            };
-            push_wrapped_styled_prefix(
-                &mut lines,
-                &matched_text,
-                value_w,
-                Span::styled(format!("  {}", pad_right("Matched", LABEL_W)), theme.dim()),
-                Span::raw(hang_pad.clone()),
-                matched_style,
-            );
-        }
-        push_wrapped_styled_prefix(
+        push_row(
             &mut lines,
-            "Host-judged on matching diffs (wh explain --base / wh check --json)",
-            value_w,
-            Span::styled(format!("  {}", pad_right("Pre-land", LABEL_W)), theme.dim()),
-            Span::raw(hang_pad.clone()),
-            theme.dim(),
+            "Pre-land",
+            None,
+            styled_lines(
+                "Host-judged on matching diffs (wh explain --base / wh check --json)",
+                value_w,
+                theme.dim(),
+            ),
         );
     } else {
-        if r.files_in_scope == Some(0) {
-            push_wrapped_styled_prefix(
-                &mut lines,
-                "0 files in scope — paths match nothing (scope rot)",
+        if r.strength != "must" {
+            let batch_part = match r.sweep.batch.or(r.batch) {
+                Some("by-file") => " · one finding per file",
+                Some("by-crate") => " · one finding per crate",
+                _ => "",
+            };
+            let mut value = wrap_styled(
+                &[
+                    (r.agents_may.label.to_string(), theme.fg()),
+                    (format!("({})", r.agents_may.class), theme.dim()),
+                ],
                 value_w,
-                Span::styled(format!("  {}", pad_right("Matched", LABEL_W)), theme.dim()),
-                Span::raw(hang_pad.clone()),
-                theme.warn(),
             );
+            value.extend(wrap_styled(
+                &[
+                    (r.agents_may.edit_budget_label.to_string(), theme.fg()),
+                    (
+                        format!(
+                            "({}) · Priority P{}{batch_part}",
+                            r.agents_may.edit_budget, r.sweep.priority
+                        ),
+                        theme.dim(),
+                    ),
+                ],
+                value_w,
+            ));
+            push_row(&mut lines, "Agents may", Some(RuleRow::AgentsMay), value);
         }
-        let scope_label = r.sweep.scope.unwrap_or("flagged_lines_only (default)");
-        let batch_part = r
-            .sweep
-            .batch
-            .or(r.batch)
-            .map(|batch| format!(" · batch {batch}"))
-            .unwrap_or_default();
-        let sweep_summary = format!(
-            "{} · scope {scope_label} · P{}{batch_part}",
-            r.sweep.class, r.sweep.priority
-        );
-        push_wrapped_styled_prefix(
-            &mut lines,
-            &sweep_summary,
-            value_w,
-            Span::styled(format!("  {}", pad_right("Sweep", LABEL_W)), theme.dim()),
-            Span::raw(hang_pad.clone()),
-            theme.fg(),
-        );
         for (idx, unsure) in r.sweep.unsure.iter().enumerate() {
             let target = if !unsure.paths.is_empty() {
                 unsure.paths.join(", ")
@@ -1241,25 +1225,63 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
             } else {
                 "flagged lines".into()
             };
-            let label = if idx == 0 {
-                Span::styled(format!("  {}", pad_right("Unsure", LABEL_W)), theme.dim())
-            } else {
-                Span::raw(hang_pad.clone())
-            };
-            push_wrapped_styled_prefix(
-                &mut lines,
+            let value = styled_lines(
                 &format!("{target} — {}", unsure.reason),
                 value_w,
-                label,
-                Span::raw(hang_pad.clone()),
                 theme.dim(),
+            );
+            push_row(
+                &mut lines,
+                if idx == 0 { "Unsure" } else { "" },
+                None,
+                value,
+            );
+        }
+
+        // When the rule last flagged: the grid's last row. While its replay
+        // runs the row holds its place, so Test Cases never moves down late.
+        let replayable = r.check.kind == "ast" || r.check.script.is_some();
+        if let Some(note) = app.last_flagged.note(&r.digest) {
+            use crate::service::check::history::{not_in_last, short_sha, LastFlaggedNote};
+            let value = match note {
+                LastFlaggedNote::Flagged {
+                    commit,
+                    at,
+                    subject,
+                    ..
+                } => {
+                    let text = format!(
+                        "{} · {} · {subject}",
+                        commit_day(at, current_year()),
+                        short_sha(commit)
+                    );
+                    vec![vec![Span::styled(truncate(&text, value_w), theme.fg())]]
+                }
+                LastFlaggedNote::NotFlagged { commits_inspected } => {
+                    let text = not_in_last(*commits_inspected).replacen('n', "N", 1);
+                    vec![vec![Span::styled(text, theme.dim())]]
+                }
+                LastFlaggedNote::NotReplayed { command } => {
+                    styled_lines(command, value_w, theme.code())
+                }
+            };
+            push_row(&mut lines, "Last flagged", None, value);
+        } else if replayable && app.last_flagged.waiting_for(&r.digest) {
+            use crate::service::check::history::LAST_FLAGGED_WINDOW;
+            push_row(
+                &mut lines,
+                "Last flagged",
+                None,
+                vec![vec![Span::styled(
+                    format!("Checking the last {LAST_FLAGGED_WINDOW} commits…"),
+                    theme.dim(),
+                )]],
             );
         }
     }
     lines.push(Line::from(""));
 
     // 3. Soft Rubric Checklist (interactive!) OR Mechanical Test Cases.
-    let mut selected_line: Option<usize> = None;
     if let Some(rubric) = &r.rubric {
         let rubric_hint = if app.editable() {
             format!(
@@ -1427,24 +1449,30 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
         lines.push(indented_divider(app, width));
         lines.push(Line::from(""));
 
-        let scope_part = r
-            .sweep
-            .scope
-            .map(|scope| format!(" · {scope}"))
-            .unwrap_or_default();
-        let priority_text = if r.mode == "active" {
-            format!("{} · P{}{scope_part}", r.sweep.label, r.sweep.priority)
-        } else {
-            format!(
-                "{} · P{}{} · {}",
-                r.sweep.label, r.sweep.priority, scope_part, r.mode
-            )
-        };
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(pad_right("Priority", LABEL_W), theme.dim()),
-            Span::styled(priority_text, theme.fg()),
+            Span::styled(pad_right("Mode", LABEL_W), theme.dim()),
+            Span::styled(r.mode, theme.fg()),
         ]));
+        if r.rubric.is_none() && r.strength == "must" {
+            push_wrapped_styled_prefix(
+                &mut lines,
+                &format!(
+                    "{} ({}) · {} · P{}",
+                    r.agents_may.label,
+                    r.agents_may.class,
+                    r.agents_may.edit_budget,
+                    r.sweep.priority
+                ),
+                value_w,
+                Span::styled(
+                    format!("  {}", pad_right("Agents may", LABEL_W)),
+                    theme.dim(),
+                ),
+                Span::raw(hang_pad.clone()),
+                theme.fg(),
+            );
+        }
         lines.push(Line::from(vec![
             Span::raw("  "),
             Span::styled(pad_right("Digest", LABEL_W), theme.dim()),
@@ -1508,48 +1536,6 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
                 Span::raw(hang_pad.clone()),
                 theme.code(),
             );
-        }
-    }
-
-    // 5. When the rule last flagged, last on the view: one line, and nothing
-    //    at all for an enforcer history cannot replay.
-    if let Some(note) = app.last_flagged.note(&r.digest) {
-        use crate::service::check::history::{not_in_last, short_sha, LastFlaggedNote};
-        const LABEL: &str = "  Last flagged  ";
-        let note_w = width.saturating_sub(LABEL.chars().count() + 2).max(16);
-        lines.push(Line::from(""));
-        match note {
-            LastFlaggedNote::Flagged {
-                commit,
-                at,
-                subject,
-                ..
-            } => {
-                let text = format!(
-                    "{} · {} · {subject}",
-                    short_sha(commit),
-                    at.get(..10).unwrap_or(at)
-                );
-                lines.push(Line::from(vec![
-                    Span::styled(LABEL, theme.dim()),
-                    Span::styled(truncate(&text, note_w), theme.fg()),
-                ]));
-            }
-            LastFlaggedNote::NotFlagged { commits_inspected } => {
-                let text = not_in_last(*commits_inspected).replacen('n', "N", 1);
-                lines.push(Line::from(vec![
-                    Span::styled(LABEL, theme.dim()),
-                    Span::styled(text, theme.dim()),
-                ]));
-            }
-            LastFlaggedNote::NotReplayed { command } => push_wrapped_styled_prefix(
-                &mut lines,
-                command,
-                note_w,
-                Span::styled(LABEL, theme.dim()),
-                Span::raw(" ".repeat(LABEL.chars().count())),
-                theme.code(),
-            ),
         }
     }
 
@@ -1711,7 +1697,18 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         h.push(("Q", "Quit"));
         h
     } else if let Page::Rule { id, .. } = &app.current {
-        let is_soft = find_rule(&app.page, id).is_some_and(|r| r.validation == "soft");
+        // Hints drop from the end on a narrow terminal, so the order is the
+        // priority.
+        let rule = find_rule(&app.page, id);
+        let is_soft = rule.is_some_and(|r| r.validation == "soft");
+        let has_script = rule.is_some_and(|r| r.check.script.is_some());
+        let has_siblings = sibling_rule(&app.page, &app.current, -1).is_some()
+            || sibling_rule(&app.page, &app.current, 1).is_some();
+        let details = if app.show_details {
+            "Hide Metadata"
+        } else {
+            "Metadata"
+        };
         let mut h = vec![("←", "Back")];
         if is_soft {
             h.push(("↑↓", "Criterion"));
@@ -1721,28 +1718,33 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
                 h.push(("X", "Remove"));
                 h.push(("E", "Rule"));
             }
-        }
-        if sibling_rule(&app.page, &app.current, -1).is_some()
-            || sibling_rule(&app.page, &app.current, 1).is_some()
-        {
-            h.push(("[ ]", "Prev/Next"));
-        }
-        h.push((
-            "D",
-            if app.show_details {
-                "Hide Metadata"
-            } else {
-                "Metadata"
-            },
-        ));
-        if !is_soft {
-            h.push(("F", "Test"));
-            if app.editable() {
-                h.push(("S", "Strength"));
-                h.push(("W", "Sweep"));
-                h.push(("E", "Edit"));
+            if has_siblings {
+                h.push(("[ ]", "Prev/Next"));
             }
+            h.push(("D", details));
+        } else {
+            if app.editable() {
+                h.push(("↑↓", "Select"));
+                h.push(("Enter", "Edit Row"));
+                h.push(("E", "Edit Rule"));
+            }
+            if has_script {
+                h.push(("O", "Script"));
+            }
+            h.push(("F", "Test"));
+            if has_siblings {
+                h.push(("[ ]", "Prev/Next"));
+            }
+            h.push(("D", details));
         }
+        h.push(("?", "Help"));
+        h
+    } else if matches!(app.current, Page::Script { .. }) {
+        let mut h = vec![("←", "Back"), ("↑↓", "Scroll")];
+        if app.editable() {
+            h.push(("E", "Edit Script"));
+        }
+        h.push(("H", "Home"));
         h.push(("?", "Help"));
         h
     } else if matches!(
@@ -2185,14 +2187,10 @@ fn campaign_measure_label(camp: &crate::projection::page::CampaignView) -> Strin
         })
 }
 
+/// A Home category row's text: the statement only. Owners are often opaque
+/// ids; they stay on the Category page and in Home's search.
 fn category_summary(chap: &Chapter) -> String {
-    let owners = (!chap.owners.is_empty()).then(|| chap.owners.join(", "));
-    match (owners, &chap.statement) {
-        (Some(owners), Some(stmt)) => format!("{owners} · {stmt}"),
-        (Some(owners), None) => owners,
-        (None, Some(stmt)) => stmt.clone(),
-        (None, None) => String::new(),
-    }
+    chap.statement.clone().unwrap_or_default()
 }
 
 fn health_title(item: &crate::projection::page::HealthItem) -> String {
@@ -3184,6 +3182,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
             &[
                 ("↑↓ / J K", "Move selection or scroll vertically"),
                 ("Enter / →", "Open item, edit criterion, or jump with 1–9"),
+                ("Enter", "Edit the selected row of a rule's grid"),
                 (
                     "← / Esc",
                     "Go back one level or dismiss (also h / Backspace)",
@@ -3201,19 +3200,26 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
                 ("/", "Filter the current list"),
                 ("D", "Toggle metadata, history, and CLI commands"),
                 ("F", "Run fixture checks live (wh check --fixtures)"),
+                ("O", "View a script rule's whetstone/checks/ script"),
             ],
         ),
         (
             "Editing & Rubrics",
             &[
-                ("E", "Edit mission, principle, rule, or category inline"),
+                (
+                    "E",
+                    "Edit mission, principle, rule, or category inline; on a Script page, the script in $EDITOR",
+                ),
                 (
                     "N",
                     "Draft a new rule, rubric, principle, or campaign inline",
                 ),
                 ("A / X", "Add or remove criterion on a soft rubric"),
                 ("S / V", "Change rule strength or link to a principle"),
-                ("W", "Configure sweep class, scope, priority, batch"),
+                (
+                    "W",
+                    "Set what agents may do: class, edit budget, priority, batch",
+                ),
                 ("Ctrl+O", "Open raw JSON in $EDITOR from any inline editor"),
                 (
                     "r / Shift+R",
@@ -3453,5 +3459,204 @@ fn pad_left(text: &str, width: usize) -> String {
         text.to_string()
     } else {
         format!("{}{text}", " ".repeat(width - len))
+    }
+}
+
+/// `text` word-wrapped to `width`, one span per line, in `style`.
+fn styled_lines(text: &str, width: usize, style: Style) -> Vec<Vec<Span<'static>>> {
+    wrap_words(text, width)
+        .into_iter()
+        .map(|seg| vec![Span::styled(seg, style)])
+        .collect()
+}
+
+/// Parts of differing style joined by single spaces and word-wrapped to
+/// `width`, each word keeping its part's style. A ` · ` clause wraps whole
+/// (`· Priority P2`) when it fits a line, and a clause that starts a wrapped
+/// line drops its `·`.
+fn wrap_styled(parts: &[(String, Style)], width: usize) -> Vec<Vec<Span<'static>>> {
+    let width = width.max(8);
+    let mut out: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut line: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for (text, style) in parts {
+        let mut units: Vec<String> = Vec::new();
+        for (idx, clause) in text.split(" · ").enumerate() {
+            let clause = if idx == 0 {
+                clause.to_string()
+            } else {
+                format!("· {clause}")
+            };
+            if idx > 0 && clause.chars().count() <= width {
+                units.push(clause);
+            } else {
+                units.extend(clause.split_whitespace().map(str::to_string));
+            }
+        }
+        for word in &units {
+            for piece in chunk_chars(word, width) {
+                let piece_w = piece.chars().count();
+                if used > 0 && used + 1 + piece_w > width {
+                    out.push(std::mem::take(&mut line));
+                    used = 0;
+                }
+                let piece = match piece.strip_prefix("· ") {
+                    Some(rest) if used == 0 && !out.is_empty() => rest.to_string(),
+                    _ => piece,
+                };
+                if used > 0 {
+                    line.push(Span::styled(" ", *style));
+                    used += 1;
+                }
+                used += piece.chars().count();
+                line.push(Span::styled(piece, *style));
+            }
+        }
+    }
+    if !line.is_empty() || out.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
+/// A list of paths as a grid value: `empty` when there are none, the one
+/// path on the row, or one `• path` per line. `count` (the matched files)
+/// follows a single path after ` · `, or a bullet list on a line of its own.
+fn path_list_lines(
+    paths: &[String],
+    empty: &str,
+    count: Option<(String, Style)>,
+    width: usize,
+    style: Style,
+    theme: &Theme,
+) -> Vec<Vec<Span<'static>>> {
+    let mut out = Vec::new();
+    if paths.len() <= 1 {
+        let text = paths.first().map_or(empty, String::as_str);
+        out = styled_lines(text, width, style);
+        if let Some((count_text, count_style)) = count {
+            let last_w: usize = out.last().map_or(0, |spans| {
+                spans.iter().map(|s| s.content.chars().count()).sum()
+            });
+            let suffix_w = 3 + count_text.chars().count();
+            if last_w + suffix_w <= width {
+                if let Some(last) = out.last_mut() {
+                    last.push(Span::styled(" · ", theme.dim()));
+                    last.push(Span::styled(count_text, count_style));
+                }
+            } else {
+                out.extend(styled_lines(&count_text, width, count_style));
+            }
+        }
+        return out;
+    }
+    for path in paths {
+        for (idx, seg) in wrap_words(path, width.saturating_sub(2))
+            .into_iter()
+            .enumerate()
+        {
+            out.push(vec![
+                Span::styled(if idx == 0 { "• " } else { "  " }, theme.dim()),
+                Span::styled(seg, style),
+            ]);
+        }
+    }
+    if let Some((count_text, count_style)) = count {
+        out.extend(styled_lines(&count_text, width, count_style));
+    }
+    out
+}
+
+/// A commit's day as `Dec 3`, with the year (`Dec 3, 2025`) when it is not
+/// `this_year`.
+fn commit_day(at: &str, this_year: i64) -> String {
+    let day = short_month_day(at);
+    match at.get(..4).and_then(|year| year.parse::<i64>().ok()) {
+        Some(year) if year != this_year => format!("{day}, {year}"),
+        _ => day,
+    }
+}
+
+/// The current UTC year, from the system clock.
+fn current_year() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    // Civil-from-days (proleptic Gregorian), after Howard Hinnant.
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    yoe + era * 400 + i64::from(month <= 2)
+}
+
+/// The Script page: the path and line count, then the file's lines behind
+/// a line-number gutter, never wrapped (long lines are reached by panning).
+fn render_script_page(app: &App) -> Vec<Line<'static>> {
+    let theme = &app.theme;
+    let mut lines = vec![Line::from("")];
+    let Some(file) = &app.script else {
+        return lines;
+    };
+    if let Some(problem) = &file.problem {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(problem.clone(), theme.warn()),
+        ]));
+        return lines;
+    }
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled(
+            format!(
+                "{} · {}",
+                file.path,
+                plural(file.total_lines(), "line", "lines")
+            ),
+            theme.dim(),
+        ),
+    ]));
+    lines.push(Line::from(""));
+    let gutter = file.lines.len().max(1).to_string().len();
+    for (idx, text) in file.lines.iter().enumerate() {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(pad_left(&(idx + 1).to_string(), gutter), theme.dim()),
+            Span::raw("  "),
+            Span::styled(text.clone(), theme.code()),
+        ]));
+    }
+    if file.more_lines > 0 {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                format!(
+                    "… {} more {} not shown",
+                    file.more_lines,
+                    if file.more_lines == 1 {
+                        "line"
+                    } else {
+                        "lines"
+                    }
+                ),
+                theme.dim(),
+            ),
+        ]));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_day_names_the_year_only_when_it_is_not_this_one() {
+        assert_eq!(commit_day("2026-12-03T10:00:00+01:00", 2026), "Dec 3");
+        assert_eq!(commit_day("2025-12-03T10:00:00Z", 2026), "Dec 3, 2025");
+        assert!(current_year() >= 2025);
     }
 }

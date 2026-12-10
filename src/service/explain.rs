@@ -1,11 +1,11 @@
 //! `wh explain <fingerprint | rule id | principle id | campaign id |
 //! purpose>`: the rule behind a finding, its proof and the chain up to the
 //! purpose (its principle, the principle's category and owner, and the
-//! campaign it serves), its exact enforcer, what it covers, how a sweep
-//! works it, and the decisions that accepted and last changed it: the
-//! commits that changed the rule in `whetstone/rulebook.json`. `wh explain
-//! --for <paths>` is the brief for files in hand: every rule whose scope
-//! covers them. Read-only.
+//! campaign it serves), its exact enforcer, what it covers, what an agent
+//! may do with its flags, and the decisions that accepted and last changed
+//! it: the commits that changed the rule in `whetstone/rulebook.json`. `wh
+//! explain --for <paths>` is the brief for files in hand: every rule whose
+//! scope covers them. Read-only.
 //!
 //! A sweep finding's fingerprint is resolved from a findings file when one is
 //! given (or `findings.json` sits at the repository root), and otherwise by
@@ -205,10 +205,13 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "paths": rule.paths,
         "exclude": rule.exclusions(),
         "mode": rule.mode.label(),
+        "agents_may": crate::projection::page::agents_may(rule),
+        // `class` and `scope` repeat `agents_may` under the names a host
+        // read before it.
         "sweep": {
-            "class": rule.sweep_class().label(),
+            "class": rule.agents_may().label(),
             "priority": rule.sweep_priority(),
-            "scope": rule.sweep_scope.map(crate::domain::SweepScope::label),
+            "scope": rule.edit_budget.map(crate::domain::EditBudget::label),
             "unsure": rule.sweep_unsure,
             "batch": rule.batch.map(crate::domain::Batch::label),
         },
@@ -1262,12 +1265,18 @@ fn render_text(
     );
     let _ = writeln!(
         out,
-        "Sweep: {}, priority {}{}{}",
-        rule.sweep_class().label(),
+        "Agents may: {}{}",
+        rule.agents_may().label(),
+        if rule.enforcer.is_rubric() {
+            String::new()
+        } else {
+            format!(", edit budget {}", rule.edit_budget().label())
+        }
+    );
+    let _ = writeln!(
+        out,
+        "Sweep: priority {}{}",
         rule.sweep_priority(),
-        rule.sweep_scope
-            .map(|scope| format!(", scope {}", scope.label()))
-            .unwrap_or_default(),
         rule.batch
             .map(|batch| format!(", one finding per batch {}", batch.label()))
             .unwrap_or_default()

@@ -146,7 +146,7 @@ fn findings_schema_defines_owners_array_beside_owner() {
 }
 
 #[test]
-fn rulebook_and_findings_schemas_define_additive_sweep_scope_enum() {
+fn rulebook_and_findings_schemas_define_the_additive_edit_budget_enum() {
     let expected = json!([
         "flagged_lines_only",
         "same_file_mechanical",
@@ -156,9 +156,12 @@ fn rulebook_and_findings_schemas_define_additive_sweep_scope_enum() {
     let rulebook_schema: Value =
         serde_json::from_str(include_str!("../references/rulebook.schema.json"))
             .expect("valid JSON");
+    let rule = &rulebook_schema["$defs"]["rule"]["properties"];
+    assert_eq!(rule["edit_budget"]["enum"], expected);
+    // The old name reads as the new one.
     assert_eq!(
-        rulebook_schema["$defs"]["rule"]["properties"]["sweep_scope"]["enum"],
-        expected
+        rule["sweep_scope"]["$ref"],
+        "#/$defs/rule/properties/edit_budget"
     );
 
     let findings_schema: Value =

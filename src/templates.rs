@@ -547,9 +547,9 @@ mod tests {
             exclude: expanded.exclude.clone(),
             mode: crate::domain::RuleMode::Tree,
             batch: None,
-            sweep: None,
+            agents_may: None,
             sweep_priority: None,
-            sweep_scope: None,
+            edit_budget: None,
             sweep_unsure: Vec::new(),
         }
     }

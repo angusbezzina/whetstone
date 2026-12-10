@@ -7,8 +7,8 @@ use std::path::Path;
 use clap::{Args, ValueEnum};
 
 use crate::domain::{
-    CampaignStatus, Criterion, Enforcer, ExampleVerdict, Measure, RecordId, RuleExample, RuleMode,
-    Strength, SweepClass, SweepScope, SweepUnsure, YieldsTo,
+    AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict, Measure, RecordId,
+    RuleExample, RuleMode, Strength, SweepUnsure, YieldsTo,
 };
 use crate::service::{BatchField, CriterionExampleAppend, HierarchyFields, RuleFields};
 
@@ -179,7 +179,7 @@ pub(super) enum BatchArg {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-pub(super) enum SweepArg {
+pub(super) enum AgentsMayArg {
     Discuss,
     #[value(name = "confirm_first")]
     ConfirmFirst,
@@ -189,7 +189,7 @@ pub(super) enum SweepArg {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-pub(super) enum SweepScopeArg {
+pub(super) enum EditBudgetArg {
     #[value(name = "flagged_lines_only")]
     FlaggedLinesOnly,
     #[value(name = "same_file_mechanical")]
@@ -316,19 +316,30 @@ pub(super) struct RuleFlags {
     /// How a sweep groups the rule's flags: by-file, by-crate or none.
     #[arg(long, value_enum, help_heading = "Rule shape")]
     batch: Option<BatchArg>,
-    /// How far a host may go with a finding, narrowest first; merge lets the
-    /// host merge a proven rule's fix through its own gate. Only a person
-    /// widens it.
-    #[arg(long = "sweep-class", value_enum, help_heading = "Rule shape")]
-    sweep: Option<SweepArg>,
+    /// What an agent may do with the rule's flags, narrowest first: discuss
+    /// (post and ask), confirm_first (fix once a person approves the plan),
+    /// draft_pr (open the fix as a draft PR) or merge (hand a proven rule's
+    /// fix to the host's merge gate with no person). Only a person widens it.
+    #[arg(
+        long = "agents-may",
+        alias = "sweep-class",
+        value_enum,
+        help_heading = "Rule shape"
+    )]
+    agents_may: Option<AgentsMayArg>,
     /// How urgent the rule's sweep findings are, 0 (most) to 4.
     #[arg(long, value_name = "0-4", help_heading = "Rule shape")]
     sweep_priority: Option<u8>,
-    /// Permitted edit budget for an automated sweep fix, narrowest first
+    /// How far an agent's fix may edit, narrowest first
     /// (`flagged_lines_only` when absent). Only a person widens it; invalid
     /// on a rubric rule.
-    #[arg(long = "sweep-scope", value_enum, help_heading = "Rule shape")]
-    sweep_scope: Option<SweepScopeArg>,
+    #[arg(
+        long = "edit-budget",
+        alias = "sweep-scope",
+        value_enum,
+        help_heading = "Rule shape"
+    )]
+    edit_budget: Option<EditBudgetArg>,
     /// Where the rule's flags are doubtful: a path or glob (repeatable);
     /// needs --unsure-reason.
     #[arg(
@@ -741,18 +752,18 @@ impl RuleFlags {
                 BatchArg::ByCrate => BatchField::ByCrate,
                 BatchArg::None => BatchField::None,
             }),
-            sweep: self.sweep.map(|sweep| match sweep {
-                SweepArg::Discuss => SweepClass::Discuss,
-                SweepArg::ConfirmFirst => SweepClass::ConfirmFirst,
-                SweepArg::DraftPr => SweepClass::DraftPr,
-                SweepArg::Merge => SweepClass::Merge,
+            agents_may: self.agents_may.map(|class| match class {
+                AgentsMayArg::Discuss => AgentReach::Discuss,
+                AgentsMayArg::ConfirmFirst => AgentReach::ConfirmFirst,
+                AgentsMayArg::DraftPr => AgentReach::DraftPr,
+                AgentsMayArg::Merge => AgentReach::Merge,
             }),
             sweep_priority: self.sweep_priority,
-            sweep_scope: self.sweep_scope.map(|scope| match scope {
-                SweepScopeArg::FlaggedLinesOnly => SweepScope::FlaggedLinesOnly,
-                SweepScopeArg::SameFileMechanical => SweepScope::SameFileMechanical,
-                SweepScopeArg::DeleteSymbol => SweepScope::DeleteSymbol,
-                SweepScopeArg::CrossFile => SweepScope::CrossFile,
+            edit_budget: self.edit_budget.map(|budget| match budget {
+                EditBudgetArg::FlaggedLinesOnly => EditBudget::FlaggedLinesOnly,
+                EditBudgetArg::SameFileMechanical => EditBudget::SameFileMechanical,
+                EditBudgetArg::DeleteSymbol => EditBudget::DeleteSymbol,
+                EditBudgetArg::CrossFile => EditBudget::CrossFile,
             }),
             sweep_unsure: unsure,
             examples: replace_examples,

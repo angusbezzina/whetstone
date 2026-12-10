@@ -111,9 +111,9 @@ fn rule_definition(rule: &Rule) -> Value {
         "exclude": rule.exclude,
         "mode": rule.mode,
         "batch": rule.batch,
-        "sweep": rule.sweep,
+        "agents_may": rule.agents_may,
         "sweep_priority": rule.sweep_priority,
-        "sweep_scope": rule.sweep_scope,
+        "edit_budget": rule.edit_budget,
         "sweep_unsure": rule.sweep_unsure,
     })
 }

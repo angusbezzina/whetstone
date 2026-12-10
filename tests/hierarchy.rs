@@ -488,15 +488,15 @@ fn explain_for_names_the_rules_a_check_of_the_same_paths_selects() {
     );
 }
 
-/// `wh change` as a person: only a person may widen a sweep class.
-fn person_sets_sweep(repo: &Repo, id: &str, class: &str) -> Value {
+/// `wh change` as a person: only a person may widen what agents may do.
+fn person_sets_agents_may(repo: &Repo, id: &str, class: &str) -> Value {
     use whetstone::service::{ChangeKind, ChangeRequest, CommandService, ServiceRequest};
     let request = ChangeRequest {
         project_dir: repo.root.clone(),
         kind: Some(ChangeKind::Rule),
         record_id: Some(id.into()),
         rule: Some(Box::new(
-            serde_json::from_value(json!({ "sweep": class })).expect("fields"),
+            serde_json::from_value(json!({ "agents_may": class })).expect("fields"),
         )),
         actor: whetstone::domain::ActorKind::Person,
         ..ChangeRequest::default()
@@ -514,9 +514,9 @@ fn should_dbg_rule() -> Value {
 #[test]
 fn a_proven_rule_may_take_the_merge_class_and_its_findings_carry_it() {
     let repo = Repo::new(&book(vec![should_dbg_rule()]), &dbg_lines(1));
-    let widened = person_sets_sweep(&repo, "rule.no-dbg", "merge");
+    let widened = person_sets_agents_may(&repo, "rule.no-dbg", "merge");
     assert_eq!(widened["state"], "success", "{widened}");
-    assert_eq!(repo.rulebook()["rules"][0]["sweep"], "merge");
+    assert_eq!(repo.rulebook()["rules"][0]["agents_may"], "merge");
 
     let sweep = repo.wh(&["check", "--sweep"]);
     let findings: Value =
@@ -526,7 +526,7 @@ fn a_proven_rule_may_take_the_merge_class_and_its_findings_carry_it() {
 
     // An agent may keep or narrow the class, never widen to it.
     let mut narrow = repo.rulebook();
-    narrow["rules"][0]["sweep"] = json!("discuss");
+    narrow["rules"][0]["agents_may"] = json!("discuss");
     repo.write_book(&narrow);
     let agent = repo.wh(&[
         "change",
@@ -534,7 +534,7 @@ fn a_proven_rule_may_take_the_merge_class_and_its_findings_carry_it() {
         "rule",
         "--record-id",
         "rule.no-dbg",
-        "--sweep-class",
+        "--agents-may",
         "merge",
     ]);
     assert_eq!(agent["state"], "needs_input", "{agent}");
@@ -545,7 +545,7 @@ fn an_unproven_rule_cannot_take_the_merge_class() {
     let mut bare = should_dbg_rule();
     bare["examples"] = json!([]);
     let repo = Repo::new(&book(vec![bare]), &dbg_lines(1));
-    let refused = person_sets_sweep(&repo, "rule.no-dbg", "merge");
+    let refused = person_sets_agents_may(&repo, "rule.no-dbg", "merge");
     assert_eq!(refused["state"], "needs_input", "{refused}");
     assert!(
         refused["summary"]
@@ -553,13 +553,13 @@ fn an_unproven_rule_cannot_take_the_merge_class() {
             .is_some_and(|summary| summary.contains("merge")),
         "{refused}"
     );
-    assert!(repo.rulebook()["rules"][0].get("sweep").is_none());
+    assert!(repo.rulebook()["rules"][0].get("agents_may").is_none());
 }
 
 #[test]
 fn a_rubric_rule_cannot_take_the_merge_class() {
     let mut rubric = rubric_rule();
-    rubric["sweep"] = json!("merge");
+    rubric["agents_may"] = json!("merge");
     let repo = Repo::new(&book(vec![tolerate_rule(2)]), "fn main() {}\n");
     repo.write_book(&book(vec![rubric]));
     let refused = repo.wh(&["check"]);
@@ -575,7 +575,7 @@ fn a_rubric_rule_cannot_take_the_merge_class() {
 #[test]
 fn a_merge_rule_whose_proof_lapsed_sweeps_as_draft_pr() {
     let mut lapsed = should_dbg_rule();
-    lapsed["sweep"] = json!("merge");
+    lapsed["agents_may"] = json!("merge");
     // The flag example no longer flags: the rule's proof is failing.
     lapsed["examples"][0]["input"] = json!("fn f() {}");
     let repo = Repo::new(&book(vec![lapsed]), &dbg_lines(1));

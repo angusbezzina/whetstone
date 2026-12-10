@@ -122,7 +122,7 @@ fn a_sweep_reads_the_rulebook_file_and_its_findings_are_byte_stable_and_below_mu
     );
     std::fs::write(root.join("src/app.py"), "print('one')\nvalue = 1\n").expect("write");
     let mut should = print_rule("should");
-    should["sweep"] = json!("draft_pr");
+    should["agents_may"] = json!("draft_pr");
     should["sweep_priority"] = json!(0);
     rulebook::add_rule(
         root,
@@ -740,7 +740,7 @@ fn the_ci_scaffold_uses_annotations_and_passes_actionlint() {
 }
 
 #[test]
-fn sweep_emits_sweep_scope_when_set_and_omits_when_absent() {
+fn sweep_emits_the_edit_budget_as_sweep_scope_when_set_and_omits_it_when_absent() {
     let temp = repository();
     let root = temp.path();
     git(
@@ -757,7 +757,7 @@ fn sweep_emits_sweep_scope_when_set_and_omits_when_absent() {
 
     let mut scoped = print_rule("should");
     scoped["paths"] = json!(["src/a.py"]);
-    scoped["sweep_scope"] = json!("same_file_mechanical");
+    scoped["edit_budget"] = json!("same_file_mechanical");
 
     let mut plain = print_rule("should");
     plain["paths"] = json!(["src/b.py"]);
@@ -784,6 +784,6 @@ fn sweep_emits_sweep_scope_when_set_and_omits_when_absent() {
         .expect("plain finding");
     assert!(
         plain_finding.get("sweepScope").is_none(),
-        "findings without sweep_scope must omit sweepScope: {plain_finding}"
+        "findings without an edit_budget must omit sweepScope: {plain_finding}"
     );
 }

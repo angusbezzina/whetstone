@@ -346,11 +346,11 @@ impl RuleSource {
     }
 }
 
-/// How a below-must rule's flags are worked by a night sweep (Messo's, inside
-/// Virgil): the reach an agent has over them. Narrowest is the default.
+/// What an agent may do with a below-must rule's flags, narrowest first.
+/// Narrowest is the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SweepClass {
+pub enum AgentReach {
     /// The agent only posts and asks.
     #[default]
     Discuss,
@@ -364,7 +364,7 @@ pub enum SweepClass {
     Merge,
 }
 
-impl SweepClass {
+impl AgentReach {
     pub fn label(self) -> &'static str {
         match self {
             Self::Discuss => "discuss",
@@ -385,11 +385,11 @@ impl SweepClass {
     }
 }
 
-/// The permitted edit budget for an automated sweep fix, narrowest first.
+/// How far an agent's fix of a rule's flag may edit, narrowest first.
 /// Absent on a rule means `flagged_lines_only`. Only a person widens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SweepScope {
+pub enum EditBudget {
     /// Only the flagged lines themselves may be edited.
     #[default]
     FlaggedLinesOnly,
@@ -401,7 +401,7 @@ pub enum SweepScope {
     CrossFile,
 }
 
-impl SweepScope {
+impl EditBudget {
     pub fn label(self) -> &'static str {
         match self {
             Self::FlaggedLinesOnly => "flagged_lines_only",
@@ -579,17 +579,23 @@ pub struct Rule {
     /// finding per flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<Batch>,
-    /// How a night sweep works this rule's flags; absent means discuss.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sweep: Option<SweepClass>,
+    /// What an agent may do with this rule's flags; absent means discuss.
+    /// Written as `agents_may`; `sweep`, its old name, reads the same.
+    #[serde(default, alias = "sweep", skip_serializing_if = "Option::is_none")]
+    pub agents_may: Option<AgentReach>,
     /// How urgent this rule's sweep findings are, 0 (most) to 4; absent
     /// means 2. A person's priority on the task downstream still wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sweep_priority: Option<u8>,
-    /// Permitted edit budget for an automated sweep fix; absent means
-    /// `flagged_lines_only`. Only a person widens it; invalid on a rubric.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sweep_scope: Option<SweepScope>,
+    /// How far an agent's fix may edit; absent means `flagged_lines_only`.
+    /// Only a person widens it; invalid on a rubric. Written as
+    /// `edit_budget`; `sweep_scope`, its old name, reads the same.
+    #[serde(
+        default,
+        alias = "sweep_scope",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edit_budget: Option<EditBudget>,
     /// Where this rule's own flags are doubtful (see [`SweepUnsure`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sweep_unsure: Vec<SweepUnsure>,
@@ -634,14 +640,14 @@ impl Rule {
                     "a rubric rule files no flags, so it has no batch and no unsure entries",
                 ));
             }
-            if self.sweep_class() == SweepClass::Merge {
+            if self.agents_may() == AgentReach::Merge {
                 return Err(DomainError::InvalidField(
-                    "a rubric rule cannot take the merge sweep class: no tool proves its fix",
+                    "a rubric rule cannot take agents_may merge: no tool proves its fix",
                 ));
             }
-            if self.sweep_scope.is_some() {
+            if self.edit_budget.is_some() {
                 return Err(DomainError::InvalidField(
-                    "a rubric rule files no sweep findings, so it cannot take sweep_scope",
+                    "a rubric rule files no sweep findings, so it cannot take an edit_budget",
                 ));
             }
         }
@@ -734,9 +740,9 @@ impl Rule {
             .any(|pattern| super::entry_point_matches(pattern.trim_start_matches("./"), path))
     }
 
-    /// How a sweep works this rule's flags (discuss when unset).
-    pub fn sweep_class(&self) -> SweepClass {
-        self.sweep.unwrap_or_default()
+    /// What an agent may do with this rule's flags (discuss when unset).
+    pub fn agents_may(&self) -> AgentReach {
+        self.agents_may.unwrap_or_default()
     }
 
     /// How urgent this rule's sweep findings are (2 when unset).
@@ -744,9 +750,9 @@ impl Rule {
         self.sweep_priority.unwrap_or(DEFAULT_SWEEP_PRIORITY)
     }
 
-    /// Permitted edit budget for an automated sweep fix (`flagged_lines_only` when unset).
-    pub fn sweep_scope(&self) -> SweepScope {
-        self.sweep_scope.unwrap_or_default()
+    /// How far an agent's fix may edit (`flagged_lines_only` when unset).
+    pub fn edit_budget(&self) -> EditBudget {
+        self.edit_budget.unwrap_or_default()
     }
 
     /// Why a flag on `path` with `text` is doubtful, when the rule says so.

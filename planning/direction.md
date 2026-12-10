@@ -43,7 +43,7 @@ order, simple, customisable, versatile, strong and scalable.
      which reads only the committed rulebook.
 4. **Give findings to whatever works them.** `wh check --sweep` runs the
    rules below must and prints `findings.json`. A host decides what to do
-   with each finding, within the reach the rule's sweep class allows.
+   with each finding, within what the rule's `agents_may` allows.
 
 ## Fixed decisions
 
@@ -147,25 +147,30 @@ principles (in categories), rules, validation (hard or soft).
   a change against a base, and a sweep counts its flags without filing them.
 - `batch` (`by-file`, `by-crate`) groups a sweep's flags into one finding
   per file or crate.
-- Sweep fields: `sweep` (`discuss`, `confirm_first`, `draft_pr`, `merge`;
-  absent is discuss), `sweep_priority` (0 most urgent to 4; default 2),
-  `sweep_scope` (`flagged_lines_only`, `same_file_mechanical`, `delete_symbol`,
-  `cross_file`; absent is `flagged_lines_only`), and `sweep_unsure` (paths or a
-  pattern, with a reason). Four classes, narrowest first: discuss (the host
-  posts and asks), confirm_first (a person approves the plan), draft_pr (the
-  host opens the fix as a draft pull request) and merge (decided by the owner on
-  2026-12-04: the host may open the fix and hand it to its own merge gate with
-  no person, when the host's own guards pass). Decided by the owner on
-  2026-12-10: `sweep_scope` declares the permitted edit budget for an automated
-  fix, narrowest first, so automated upkeep hosts can enforce rule-scoped diff
-  budgets without hardcoding rule ids. Whetstone only carries `sweep` and
-  `sweep_scope` on the rule and on each finding (`class`, `sweepScope`); guard
-  enforcement, custom fixer commands, and consequence/risk-tier policy stay in
-  the host. A rubric rule cannot take `merge` or `sweep_scope`, nor can a rule
-  its examples do not prove take `merge`, and a sweep files a merge rule as
-  draft_pr while its proof has lapsed. Only a person widens a sweep class or
-  `sweep_scope`; an agent may keep or narrow either. A host reads a class it
-  does not know as discuss.
+- What agents may do with a rule's flags, and how a sweep files them:
+  `agents_may` (`discuss`, `confirm_first`, `draft_pr`, `merge`; absent is
+  discuss), `edit_budget` (`flagged_lines_only`, `same_file_mechanical`,
+  `delete_symbol`, `cross_file`; absent is `flagged_lines_only`),
+  `sweep_priority` (0 most urgent to 4; default 2) and `sweep_unsure` (paths
+  or a pattern, with a reason). Four classes, narrowest first: discuss (an
+  agent posts the flag and asks, and never fixes it), confirm_first (it fixes
+  it once a person approves the plan), draft_pr (it opens the fix as a draft
+  pull request) and merge (decided by the owner on 2026-12-04: it opens the
+  fix and hands it to the host's merge gate with no person, when the host's
+  own guards pass). Decided by the owner on 2026-12-10: `edit_budget` says how
+  far an agent's fix may edit, narrowest first, so automated upkeep hosts can
+  enforce rule-scoped diff budgets without hardcoding rule ids. Decided by the
+  owner on 2026-12-10: `sweep` is renamed `agents_may` and `sweep_scope` is
+  renamed `edit_budget`, because the field says what an agent may do with a
+  rule's flags; a file that says the old names still reads, and the writer
+  writes the new names on the next change. Whetstone only carries
+  `agents_may` and `edit_budget` on the rule and on each finding (`class`,
+  `sweepScope`); guard enforcement, custom fixer commands, and
+  consequence/risk-tier policy stay in the host. A rubric rule cannot take
+  `merge` or an `edit_budget`, nor can a rule its examples do not prove take
+  `merge`, and a sweep files a merge rule as draft_pr while its proof has
+  lapsed. Only a person widens `agents_may` or `edit_budget`; an agent may
+  keep or narrow either. A host reads a class it does not know as discuss.
 - Unknown, stale, skipped or unavailable evidence is never a pass, and a
   check where no must rule ran is not green.
 
@@ -235,7 +240,7 @@ rule or its principle serves), `category`, `owners` (its principle's
 category and that category's owners, any one of whom may answer; `owner` is
 the first and kept for compatibility) where the rulebook names them,
 `count` and `tolerated` on a tolerate rule's one finding, and (added
-2026-12-10) `sweepScope` when the rule declares `sweep_scope` (omitted when
+2026-12-10) `sweepScope` when the rule declares `edit_budget` (omitted when
 absent, where `flagged_lines_only` is the default).
 
 ### Hosts

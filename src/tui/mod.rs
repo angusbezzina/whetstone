@@ -4,16 +4,20 @@
 //!   Home       Logo + dynamic header + Project Name & Mission + revolving
 //!              Campaigns ticker + aligned sections (Issues, Categories or
 //!              Principles, Retired).
-//!   Drill-down Category -> Principle -> Rule (Hard check or Soft rubric).
+//!   Drill-down Category -> Principle -> Rule (Hard check or Soft rubric)
+//!              -> Script (`O`, a rule's `whetstone/checks/` script).
 //!   Shortcuts  `M` Campaigns, `C` Changelog, `P` Pending drafts, `H` Home.
 //!
-//! Every write goes through `CommandService::execute(ServiceRequest::Change(...))`
-//! so CLI-first parity is enforced at compile time.
+//! Every rulebook write goes through
+//! `CommandService::execute(ServiceRequest::Change(...))` so CLI-first parity
+//! is enforced at compile time. The one other write is the person's own
+//! editor on a script (`StepAction::EditFile`).
 
 pub mod anim;
 pub mod book;
 pub mod editor;
 pub mod render;
+pub mod script;
 pub mod theme;
 
 use std::cell::Cell;
@@ -25,7 +29,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use ratatui::Frame;
 
 use crate::domain::{
-    ActorKind, Criterion, Enforcer, ExampleVerdict, RuleExample, Strength, SweepClass, SweepScope,
+    ActorKind, AgentReach, Criterion, EditBudget, Enforcer, ExampleVerdict, RuleExample, Strength,
     RUBRIC_CRITERIA,
 };
 use crate::projection::page::PageView;
@@ -37,12 +41,12 @@ use crate::service::{
 
 use self::anim::{Animator, TurnDir};
 use self::book::{
-    find_rule, page_for_record, page_targets, parent_page, sibling_rule, Page, PageTarget,
-    UNCATEGORIZED_ID, UNLINKED_ID,
+    find_rule, page_for_record, page_targets, parent_page, rule_rows, sibling_rule, Page,
+    PageTarget, RuleRow, UNCATEGORIZED_ID, UNLINKED_ID,
 };
 use self::editor::{
     build_inline_change, inline_editor_for_new, inline_editor_for_page, open_in_editor,
-    parse_draft, InlineEditorState, NewRecordKind,
+    parse_draft, run_editor_on, InlineEditorState, NewRecordKind,
 };
 use self::theme::Theme;
 
@@ -58,9 +62,9 @@ pub enum PickerKind {
     Strength { rule_id: String },
     Serves { rule_id: String },
     RubricCriterion { rule_id: String, index: usize },
-    SweepMenu { rule_id: String },
-    SweepClass { rule_id: String },
-    SweepScope { rule_id: String },
+    AgentsMayMenu { rule_id: String },
+    AgentsMay { rule_id: String },
+    EditBudget { rule_id: String },
     SweepPriority { rule_id: String },
     SweepBatch { rule_id: String },
 }
@@ -132,10 +136,12 @@ pub enum Overlay {
     Help { scroll: u16 },
 }
 
-/// When each rule last flagged (`wh explain <rule>`'s `last_flagged`), keyed
-/// by rule digest. The replay takes up to a second per AST rule, so it never
-/// runs as the dashboard opens: it runs on a thread when a rule's own view is
-/// opened, and the view shows nothing for the rule until it is back.
+/// When each rule last flagged (`wh explain <rule>`'s `last_flagged`, the
+/// same function), keyed by rule digest. The replay takes up to a second per
+/// AST rule and up to `LAST_FLAGGED_SCRIPT_BUDGET` per script rule, so it
+/// never runs as the dashboard opens: it runs on a thread when a rule's own
+/// view is opened, and the view holds the row's place with a placeholder
+/// until it is back.
 #[derive(Debug, Default)]
 pub struct LastFlaggedCache {
     notes: HashMap<String, Option<LastFlaggedNote>>,
@@ -151,6 +157,13 @@ impl LastFlaggedCache {
     /// Whether a replay is still running.
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Whether the replay still running is the one for `digest`.
+    pub fn waiting_for(&self, digest: &str) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|(pending, _)| pending == digest)
     }
 
     /// Take a finished replay, then start one for the rule on view
@@ -193,7 +206,14 @@ impl LastFlaggedCache {
 pub enum StepAction {
     Continue,
     Quit,
-    LaunchEditor { initial: String },
+    LaunchEditor {
+        initial: String,
+    },
+    /// Run the person's editor on a `whetstone/checks/` script, then hand
+    /// the outcome to [`App::finish_edit_file`].
+    EditFile {
+        path: PathBuf,
+    },
 }
 
 pub struct App {
@@ -226,6 +246,9 @@ pub struct App {
     pub refused_draft: Option<String>,
     pub anim: Animator,
     pub last_flagged: LastFlaggedCache,
+    /// The Script page's file, read when the page opens, after an edit and
+    /// on reload; `None` off the Script page.
+    pub script: Option<script::ScriptFile>,
 }
 
 impl App {
@@ -272,6 +295,7 @@ impl App {
             refused_draft: None,
             anim,
             last_flagged: LastFlaggedCache::default(),
+            script: None,
         }
     }
 
@@ -334,6 +358,18 @@ impl App {
             .map_or(0, |rubric| rubric.criteria.len())
     }
 
+    /// The selectable grid rows of the mechanical rule on view, when the
+    /// dashboard can edit; none otherwise.
+    pub fn active_rule_rows(&self) -> Vec<RuleRow> {
+        let Page::Rule { id, .. } = &self.current else {
+            return Vec::new();
+        };
+        if !self.editable() {
+            return Vec::new();
+        }
+        find_rule(&self.page, id).map_or_else(Vec::new, rule_rows)
+    }
+
     pub fn in_setup(&self) -> bool {
         self.page.setup.is_some() && !self.setup_dismissed
     }
@@ -353,14 +389,62 @@ impl App {
         self.search.clear();
         self.show_details = false;
         self.status = None;
+        self.script = None;
         self.anim.trigger_turn(dir);
+        self.read_script();
+    }
+
+    /// Read the Script page's file into `script`, when the Script page is
+    /// on view.
+    fn read_script(&mut self) {
+        let Page::Script { id, .. } = &self.current else {
+            self.script = None;
+            return;
+        };
+        let path = find_rule(&self.page, id).and_then(|rule| rule.check.script.clone());
+        self.script = Some(match path {
+            Some(path) => script::read(&self.project_dir, &path),
+            None => script::ScriptFile {
+                path: String::new(),
+                lines: Vec::new(),
+                more_lines: 0,
+                problem: Some(format!("{id} runs no whetstone/checks/ script.")),
+            },
+        });
+    }
+
+    /// Finish an [`StepAction::EditFile`]: `before` is the file's bytes as
+    /// the editor opened it and `outcome` what running the editor gave.
+    pub fn finish_edit_file(&mut self, path: &Path, before: &[u8], outcome: Result<(), String>) {
+        let shown = path
+            .strip_prefix(&self.project_dir)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        self.reload();
+        match outcome {
+            Err(error) => self.set_status(error, true),
+            Ok(()) => match std::fs::read(path) {
+                Ok(after) if after == before => self.set_status("No change saved.", false),
+                Ok(_) => self.set_status(
+                    format!("Edited {shown}. Press F on the rule to run its test cases again."),
+                    false,
+                ),
+                Err(error) => self.set_status(format!("Could not read {shown}: {error}"), true),
+            },
+        }
     }
 
     pub fn reload(&mut self) {
         match crate::service::load_page(&self.project_dir) {
             Ok(page) => {
                 self.page = page;
-                let total = self.targets().len().max(self.active_rubric_len());
+                self.read_script();
+                let total = self
+                    .targets()
+                    .len()
+                    .max(self.active_rubric_len())
+                    .max(self.active_rule_rows().len());
                 if total == 0 {
                     self.cursor = 0;
                 } else {
@@ -740,16 +824,16 @@ impl App {
                     PickerKind::RubricCriterion { rule_id, index } => {
                         return self.handle_rubric_picker_choice(&rule_id, index, &chosen.value);
                     }
-                    PickerKind::SweepMenu { rule_id } => {
-                        self.open_sweep_field_picker(&rule_id, &chosen.value);
+                    PickerKind::AgentsMayMenu { rule_id } => {
+                        self.open_agents_may_field_picker(&rule_id, &chosen.value);
                         return StepAction::Continue;
                     }
-                    PickerKind::SweepClass { rule_id } => {
+                    PickerKind::AgentsMay { rule_id } => {
                         let class = match chosen.value.as_str() {
-                            "discuss" => SweepClass::Discuss,
-                            "confirm_first" => SweepClass::ConfirmFirst,
-                            "draft_pr" => SweepClass::DraftPr,
-                            "merge" => SweepClass::Merge,
+                            "discuss" => AgentReach::Discuss,
+                            "confirm_first" => AgentReach::ConfirmFirst,
+                            "draft_pr" => AgentReach::DraftPr,
+                            "merge" => AgentReach::Merge,
                             _ => return StepAction::Continue,
                         };
                         let request = ChangeRequest {
@@ -757,7 +841,7 @@ impl App {
                             kind: Some(ChangeKind::Rule),
                             record_id: Some(rule_id.clone()),
                             rule: Some(Box::new(RuleFields {
-                                sweep: Some(class),
+                                agents_may: Some(class),
                                 ..RuleFields::default()
                             })),
                             actor: self.actor,
@@ -765,15 +849,15 @@ impl App {
                         };
                         self.apply_change(
                             request,
-                            &format!("Drafted {rule_id} sweep class as {}.", class.label()),
+                            &format!("Drafted {rule_id}: agents may {}.", class.label()),
                         );
                     }
-                    PickerKind::SweepScope { rule_id } => {
-                        let scope = match chosen.value.as_str() {
-                            "flagged_lines_only" => SweepScope::FlaggedLinesOnly,
-                            "same_file_mechanical" => SweepScope::SameFileMechanical,
-                            "delete_symbol" => SweepScope::DeleteSymbol,
-                            "cross_file" => SweepScope::CrossFile,
+                    PickerKind::EditBudget { rule_id } => {
+                        let budget = match chosen.value.as_str() {
+                            "flagged_lines_only" => EditBudget::FlaggedLinesOnly,
+                            "same_file_mechanical" => EditBudget::SameFileMechanical,
+                            "delete_symbol" => EditBudget::DeleteSymbol,
+                            "cross_file" => EditBudget::CrossFile,
                             _ => return StepAction::Continue,
                         };
                         let request = ChangeRequest {
@@ -781,7 +865,7 @@ impl App {
                             kind: Some(ChangeKind::Rule),
                             record_id: Some(rule_id.clone()),
                             rule: Some(Box::new(RuleFields {
-                                sweep_scope: Some(scope),
+                                edit_budget: Some(budget),
                                 ..RuleFields::default()
                             })),
                             actor: self.actor,
@@ -789,7 +873,7 @@ impl App {
                         };
                         self.apply_change(
                             request,
-                            &format!("Drafted {rule_id} sweep scope as {}.", scope.label()),
+                            &format!("Drafted {rule_id} edit budget as {}.", budget.label()),
                         );
                     }
                     PickerKind::SweepPriority { rule_id } => {
@@ -809,7 +893,7 @@ impl App {
                         };
                         self.apply_change(
                             request,
-                            &format!("Drafted {rule_id} sweep priority as P{priority}."),
+                            &format!("Drafted {rule_id} finding priority as P{priority}."),
                         );
                     }
                     PickerKind::SweepBatch { rule_id } => {
@@ -832,7 +916,7 @@ impl App {
                         };
                         self.apply_change(
                             request,
-                            &format!("Drafted {rule_id} sweep batch as {}.", chosen.value),
+                            &format!("Drafted {rule_id} batch as {}.", chosen.value),
                         );
                     }
                 }
@@ -1313,6 +1397,7 @@ impl App {
         let targets = self.targets();
         let has_list = !targets.is_empty();
         let rubric_len = self.active_rubric_len();
+        let rule_rows = self.active_rule_rows();
 
         match key.code {
             KeyCode::Char('q' | 'Q') => return StepAction::Quit,
@@ -1352,6 +1437,10 @@ impl App {
             KeyCode::Enter if rubric_len > 0 && self.editable() => {
                 self.open_rubric_criterion_picker();
             }
+            KeyCode::Enter if !rule_rows.is_empty() => {
+                let row = rule_rows[self.cursor.min(rule_rows.len() - 1)];
+                self.edit_rule_row(row);
+            }
             KeyCode::Char('a' | 'A') if rubric_len > 0 && self.editable() => {
                 self.open_add_rubric_criterion_prompt();
             }
@@ -1372,7 +1461,13 @@ impl App {
             KeyCode::Down | KeyCode::Char('j' | 'J') => {
                 // Past the last selectable row the key scrolls, so text
                 // below it can be reached.
-                let rows = if has_list { targets.len() } else { rubric_len };
+                let rows = if has_list {
+                    targets.len()
+                } else if rubric_len > 0 {
+                    rubric_len
+                } else {
+                    rule_rows.len()
+                };
                 if self.cursor + 1 < rows {
                     self.cursor += 1;
                 } else {
@@ -1382,7 +1477,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k' | 'K') => {
                 // Above the first selectable row the key scrolls, so text
                 // above it can be reached.
-                if self.cursor > 0 && (has_list || rubric_len > 0) {
+                if self.cursor > 0 && (has_list || rubric_len > 0 || !rule_rows.is_empty()) {
                     self.cursor -= 1;
                 } else {
                     self.scroll_by(-2);
@@ -1458,8 +1553,9 @@ impl App {
                 self.open_strength_picker();
             }
             KeyCode::Char('w' | 'W') if self.editable() => {
-                self.open_sweep_picker();
+                self.open_agents_may_picker();
             }
+            KeyCode::Char('o' | 'O') => self.open_script_page(),
             KeyCode::Char('v' | 'V') if self.editable() => {
                 self.open_serves_picker();
             }
@@ -1467,6 +1563,21 @@ impl App {
                 self.open_new_picker();
             }
             KeyCode::Char('e' | 'E') if self.editable() => {
+                if let Page::Script { id, .. } = &self.current {
+                    let script = find_rule(&self.page, id).and_then(|r| r.check.script.clone());
+                    let readable = self.script.as_ref().is_some_and(|s| s.problem.is_none());
+                    match script {
+                        Some(rel) if readable => {
+                            return StepAction::EditFile {
+                                path: self.project_dir.join(rel),
+                            };
+                        }
+                        _ => {
+                            self.set_status("This script cannot be opened here.", true);
+                            return StepAction::Continue;
+                        }
+                    }
+                }
                 if let Some(editor) = inline_editor_for_page(&self.page, &self.current) {
                     self.status = None;
                     self.overlay = Overlay::InlineEditor(editor);
@@ -1552,6 +1663,55 @@ impl App {
         }
     }
 
+    /// Enter on a rule's grid row: the picker or the form field that row's
+    /// value is written with.
+    fn edit_rule_row(&mut self, row: RuleRow) {
+        let field = match row {
+            RuleRow::Enforces => return self.open_strength_picker(),
+            RuleRow::AgentsMay => return self.open_agents_may_picker(),
+            RuleRow::Check => None,
+            RuleRow::Scope => Some("paths"),
+            RuleRow::Except => Some("exclude"),
+        };
+        let Some(mut editor) = inline_editor_for_page(&self.page, &self.current) else {
+            return;
+        };
+        let active = match field {
+            Some(key) => editor.fields.iter().position(|f| f.key == key),
+            None => ["ast_query", "lint_tool", "fmt_tool", "command"]
+                .iter()
+                .find_map(|key| editor.fields.iter().position(|f| f.key == *key)),
+        };
+        if let Some(active) = active {
+            editor.active = active;
+        }
+        self.status = None;
+        self.overlay = Overlay::InlineEditor(editor);
+    }
+
+    /// `O` on a rule page: its `whetstone/checks/` script as a page of its own.
+    fn open_script_page(&mut self) {
+        let Page::Rule {
+            category_id,
+            principle_id,
+            id,
+        } = &self.current
+        else {
+            return;
+        };
+        let has_script = find_rule(&self.page, id).is_some_and(|r| r.check.script.is_some());
+        if !has_script {
+            self.set_status("This rule runs no whetstone/checks/ script.", false);
+            return;
+        }
+        let next = Page::Script {
+            category_id: category_id.clone(),
+            principle_id: principle_id.clone(),
+            id: id.clone(),
+        };
+        self.turn_to(next, TurnDir::Forward);
+    }
+
     fn run_fixtures(&mut self) {
         let rules = match &self.current {
             Page::Rule { id, .. } => vec![id.clone()],
@@ -1616,12 +1776,9 @@ impl App {
         });
     }
 
-    fn open_sweep_picker(&mut self) {
+    fn open_agents_may_picker(&mut self) {
         let Page::Rule { id: rule_id, .. } = &self.current else {
-            self.set_status(
-                "Turn to a rule page first to configure sweep settings.",
-                true,
-            );
+            self.set_status("Turn to a rule page first to set what agents may do.", true);
             return;
         };
         let rule_id = rule_id.clone();
@@ -1630,47 +1787,46 @@ impl App {
         };
         if rule.validation == "soft" {
             self.set_status(
-                "Soft rubrics are host-judged and cannot take sweep_scope, batch, or merge sweep settings.",
+                "Soft rubrics are host-judged and cannot take an edit_budget, a batch, or agents may merge.",
                 true,
             );
             return;
         }
-        let scope_now = rule.sweep.scope.unwrap_or("flagged_lines_only (default)");
         let batch_now = rule.sweep.batch.or(rule.batch).unwrap_or("none");
         let options = vec![
             PickerOption {
-                label: "Sweep class".into(),
+                label: "Agents may".into(),
                 hint: format!(
                     "Currently: {} (discuss, confirm_first, draft_pr, merge)",
-                    rule.sweep.class
+                    rule.agents_may.class
                 ),
                 value: "class".into(),
             },
             PickerOption {
-                label: "Sweep scope".into(),
-                hint: format!("Currently: {scope_now}"),
+                label: "Edit budget".into(),
+                hint: format!("Currently: {}", rule.agents_may.edit_budget),
                 value: "scope".into(),
             },
             PickerOption {
-                label: "Sweep priority".into(),
+                label: "Finding priority".into(),
                 hint: format!("Currently: P{} (0 urgent .. 4 low)", rule.sweep.priority),
                 value: "priority".into(),
             },
             PickerOption {
-                label: "Sweep batch".into(),
+                label: "Batch".into(),
                 hint: format!("Currently: {batch_now} (none, by-file, by-crate)"),
                 value: "batch".into(),
             },
         ];
         self.overlay = Overlay::Picker(PickerState {
-            title: format!("Sweep settings for {rule_id}"),
-            kind: PickerKind::SweepMenu { rule_id },
+            title: format!("What agents may do with {rule_id}"),
+            kind: PickerKind::AgentsMayMenu { rule_id },
             options,
             selected: 0,
         });
     }
 
-    fn open_sweep_field_picker(&mut self, rule_id: &str, field: &str) {
+    fn open_agents_may_field_picker(&mut self, rule_id: &str, field: &str) {
         let Some(rule) = find_rule(&self.page, rule_id) else {
             return;
         };
@@ -1679,32 +1835,33 @@ impl App {
                 let options = vec![
                     PickerOption {
                         label: "discuss".into(),
-                        hint: "Host only posts and asks".into(),
+                        hint: "Post the flag and ask; never fix it".into(),
                         value: "discuss".into(),
                     },
                     PickerOption {
                         label: "confirm_first".into(),
-                        hint: "A person approves the plan first".into(),
+                        hint: "Fix it once a person approves the plan".into(),
                         value: "confirm_first".into(),
                     },
                     PickerOption {
                         label: "draft_pr".into(),
-                        hint: "Host may open a mechanical fix as a draft PR".into(),
+                        hint: "Open the fix as a draft PR".into(),
                         value: "draft_pr".into(),
                     },
                     PickerOption {
                         label: "merge".into(),
-                        hint: "Host may merge proven rule fixes through its own gate".into(),
+                        hint: "Open the fix and hand it to the host's merge gate with no person"
+                            .into(),
                         value: "merge".into(),
                     },
                 ];
                 let selected = options
                     .iter()
-                    .position(|opt| opt.value == rule.sweep.class)
+                    .position(|opt| opt.value == rule.agents_may.class)
                     .unwrap_or(0);
                 self.overlay = Overlay::Picker(PickerState {
-                    title: format!("Sweep class for {rule_id}"),
-                    kind: PickerKind::SweepClass {
+                    title: format!("Agents may, for {rule_id}"),
+                    kind: PickerKind::AgentsMay {
                         rule_id: rule_id.to_string(),
                     },
                     options,
@@ -1715,33 +1872,32 @@ impl App {
                 let options = vec![
                     PickerOption {
                         label: "flagged_lines_only".into(),
-                        hint: "Default: only flagged lines may be edited".into(),
+                        hint: "Default: edit the flagged lines only".into(),
                         value: "flagged_lines_only".into(),
                     },
                     PickerOption {
                         label: "same_file_mechanical".into(),
-                        hint: "Mechanical edits confined to the same file".into(),
+                        hint: "Make mechanical edits within the flagged file".into(),
                         value: "same_file_mechanical".into(),
                     },
                     PickerOption {
                         label: "delete_symbol".into(),
-                        hint: "Delete an unused or prohibited symbol and local bindings".into(),
+                        hint: "Delete the flagged symbol and its local bindings".into(),
                         value: "delete_symbol".into(),
                     },
                     PickerOption {
                         label: "cross_file".into(),
-                        hint: "Edits may span multiple files".into(),
+                        hint: "Edit across files".into(),
                         value: "cross_file".into(),
                     },
                 ];
-                let current = rule.sweep.scope.unwrap_or("flagged_lines_only");
                 let selected = options
                     .iter()
-                    .position(|opt| opt.value == current)
+                    .position(|opt| opt.value == rule.agents_may.edit_budget)
                     .unwrap_or(0);
                 self.overlay = Overlay::Picker(PickerState {
-                    title: format!("Sweep scope for {rule_id}"),
-                    kind: PickerKind::SweepScope {
+                    title: format!("Edit budget for {rule_id}"),
+                    kind: PickerKind::EditBudget {
                         rule_id: rule_id.to_string(),
                     },
                     options,
@@ -1778,7 +1934,7 @@ impl App {
                 ];
                 let selected = usize::from(rule.sweep.priority).min(4);
                 self.overlay = Overlay::Picker(PickerState {
-                    title: format!("Sweep priority for {rule_id}"),
+                    title: format!("Finding priority for {rule_id}"),
                     kind: PickerKind::SweepPriority {
                         rule_id: rule_id.to_string(),
                     },
@@ -1810,7 +1966,7 @@ impl App {
                     .position(|opt| opt.value == current)
                     .unwrap_or(0);
                 self.overlay = Overlay::Picker(PickerState {
-                    title: format!("Sweep batch for {rule_id}"),
+                    title: format!("Batch for {rule_id}"),
                     kind: PickerKind::SweepBatch {
                         rule_id: rule_id.to_string(),
                     },
@@ -2184,6 +2340,13 @@ pub fn run(project_dir: &Path, read_only: bool, actor: ActorKind) -> i32 {
                             Ok(None) => app.set_status("No change saved.", false),
                             Err(error) => app.set_status(error, true),
                         }
+                    }
+                    StepAction::EditFile { path } => {
+                        let before = std::fs::read(&path).unwrap_or_default();
+                        ratatui::restore();
+                        let outcome = run_editor_on(&path);
+                        terminal = ratatui::init();
+                        app.finish_edit_file(&path, &before, outcome);
                     }
                 },
                 Ok(_) => {}

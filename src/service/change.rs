@@ -1237,12 +1237,12 @@ pub(super) fn draft(
     {
         return Err(Box::new(unproven(request_id, &probes, &fixtures)));
     }
-    // The merge class lets a host merge a fix with no person, so the rule
+    // Agents may merge lets a host merge a fix with no person, so the rule
     // must be proven by its examples; nothing waives it.
     let merge_unproven = checked
         .rules
         .iter()
-        .filter(|entry| entry.rule.sweep_class() == crate::domain::SweepClass::Merge)
+        .filter(|entry| entry.rule.agents_may() == crate::domain::AgentReach::Merge)
         .filter_map(|entry| {
             let report = fixtures
                 .iter()
@@ -1256,13 +1256,13 @@ pub(super) fn draft(
             "change",
             ServiceState::NeedsInput,
             format!(
-                "Only a rule its examples prove can take the merge sweep class, and {} is not proven; the rulebook was not changed. Add a flag and a pass example its enforcer holds, or choose --sweep draft_pr.",
+                "Only a rule its examples prove can take agents_may merge, and {} is not proven; the rulebook was not changed. Add a flag and a pass example its enforcer holds, or choose --agents-may draft_pr.",
                 merge_unproven.join(", ")
             ),
         );
         response.blocking_questions = merge_unproven
             .iter()
-            .map(|id| format!("{id} is not proven, so it cannot take the merge sweep class."))
+            .map(|id| format!("{id} is not proven, so it cannot take agents_may merge."))
             .collect();
         response.data = json!({
             "fixtures": fixtures_json(&fixtures),
@@ -2059,9 +2059,9 @@ fn rule_of(
                 exclude,
                 mode,
                 batch,
-                sweep,
+                agents_may,
                 sweep_priority,
-                sweep_scope,
+                edit_budget,
                 sweep_unsure,
                 ..
             }) => {
@@ -2075,9 +2075,9 @@ fn rule_of(
                     exclude.clone(),
                     *mode,
                     *batch,
-                    *sweep,
+                    *agents_may,
                     *sweep_priority,
-                    *sweep_scope,
+                    *edit_budget,
                     sweep_unsure.clone(),
                 ))
             }
@@ -2095,9 +2095,9 @@ fn rule_of(
                     rule.exclude.clone(),
                     rule.mode,
                     rule.batch,
-                    rule.sweep,
+                    rule.agents_may,
                     rule.sweep_priority,
-                    rule.sweep_scope,
+                    rule.edit_budget,
                     rule.sweep_unsure.clone(),
                 )
             }),
@@ -2111,9 +2111,9 @@ fn rule_of(
         exclude,
         mode,
         batch,
-        sweep,
+        agents_may,
         sweep_priority,
-        sweep_scope,
+        edit_budget,
         sweep_unsure,
     ) = match (defined, fields.strength, fields.enforcer.clone()) {
         (Some(defined), _, _) => defined,
@@ -2218,9 +2218,9 @@ fn rule_of(
     let exclude = fields.exclude.clone().map_or(exclude, Some);
     let mode = fields.mode.unwrap_or(mode);
     let batch = fields.batch.map_or(batch, super::BatchField::batch);
-    let sweep = fields.sweep.or(sweep);
+    let agents_may = fields.agents_may.or(agents_may);
     let sweep_priority = fields.sweep_priority.or(sweep_priority);
-    let sweep_scope = fields.sweep_scope.or(sweep_scope);
+    let edit_budget = fields.edit_budget.or(edit_budget);
     let sweep_unsure = fields.sweep_unsure.clone().unwrap_or(sweep_unsure);
     let source = &source;
     let enforcer = &enforcer;
@@ -2229,9 +2229,9 @@ fn rule_of(
     let exclude = &exclude;
     let mode = &mode;
     let batch = &batch;
-    let sweep = &sweep;
+    let agents_may = &agents_may;
     let sweep_priority = &sweep_priority;
-    let sweep_scope = &sweep_scope;
+    let edit_budget = &edit_budget;
     let sweep_unsure = &sweep_unsure;
     let strength = &strength;
     if let crate::domain::Enforcer::Test { command }
@@ -2319,29 +2319,29 @@ fn rule_of(
         exclude: exclude.clone(),
         mode: *mode,
         batch: *batch,
-        sweep: *sweep,
+        agents_may: *agents_may,
         sweep_priority: *sweep_priority,
-        sweep_scope: *sweep_scope,
+        edit_budget: *edit_budget,
         sweep_unsure: sweep_unsure.clone(),
     };
-    // How far a sweep may reach over this rule's flags — and the edit budget
-    // it allows — is a person's call: an agent never widens either.
+    // What an agent may do with this rule's flags — and the edit budget it
+    // allows — is a person's call: an agent never widens either.
     if request.actor != crate::domain::ActorKind::Person {
-        let current_class = current.map(Rule::sweep_class).unwrap_or_default();
-        if rule.sweep_class().reach() > current_class.reach() {
+        let current_class = current.map(Rule::agents_may).unwrap_or_default();
+        if rule.agents_may().reach() > current_class.reach() {
             return Err(format!(
-                "An agent cannot widen how a sweep works this rule (from {} to {}); a person sets the sweep class. {}",
+                "An agent cannot widen what agents may do with this rule's flags (from {} to {}); a person sets agents_may. {}",
                 current_class.label(),
-                rule.sweep_class().label(),
+                rule.agents_may().label(),
                 crate::service::agent_note(request.agent_reason.as_deref())
             ));
         }
-        let current_scope = current.map(Rule::sweep_scope).unwrap_or_default();
-        if rule.sweep_scope().reach() > current_scope.reach() {
+        let current_budget = current.map(Rule::edit_budget).unwrap_or_default();
+        if rule.edit_budget().reach() > current_budget.reach() {
             return Err(format!(
-                "An agent cannot widen a rule's sweep_scope (from {} to {}); a person sets the sweep scope. {}",
-                current_scope.label(),
-                rule.sweep_scope().label(),
+                "An agent cannot widen a rule's edit_budget (from {} to {}); a person sets the edit budget. {}",
+                current_budget.label(),
+                rule.edit_budget().label(),
                 crate::service::agent_note(request.agent_reason.as_deref())
             ));
         }
@@ -2418,9 +2418,9 @@ fn conflicts(
         exclude,
         mode,
         batch,
-        sweep,
+        agents_may,
         sweep_priority,
-        sweep_scope,
+        edit_budget,
         sweep_unsure,
         ..
     }) = definition
@@ -2468,8 +2468,10 @@ fn conflicts(
         fields.batch.is_some_and(|value| value.batch() != *batch),
     );
     clash(
-        "--sweep",
-        fields.sweep.is_some_and(|value| Some(value) != *sweep),
+        "--agents-may",
+        fields
+            .agents_may
+            .is_some_and(|value| Some(value) != *agents_may),
     );
     clash(
         "--sweep-priority",
@@ -2478,10 +2480,10 @@ fn conflicts(
             .is_some_and(|value| Some(value) != *sweep_priority),
     );
     clash(
-        "--sweep-scope",
+        "--edit-budget",
         fields
-            .sweep_scope
-            .is_some_and(|value| Some(value) != *sweep_scope),
+            .edit_budget
+            .is_some_and(|value| Some(value) != *edit_budget),
     );
     clash(
         "the unsure flags",

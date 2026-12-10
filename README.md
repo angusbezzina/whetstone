@@ -151,7 +151,7 @@ A rule that runs the same check as another (the same enforcer over the same file
 
 Rules already in the rulebook that are worth retiring are named once wherever you look: a closing `Worth retiring:` line in `wh check`, a Health item in `wh dash` and the bare `wh` map, and the reason with the exact command in `wh explain <rule>` (`data.retire_candidates` in the JSON). Each carries one mechanical reason, never a score: **duplicate** (it repeats another rule's check, so every break is reported twice), **scope rot** (it reads no file, so it cannot flag) or **fought, not followed** (a lint rule whose inline suppressions outnumber the files that hold it without one). A candidate never changes a verdict or enters `findings.json`, nothing is said when there are none, and only a person retires a rule (`wh change --retire <id> --rationale <why>`).
 
-To see which rules do the work, `wh explain <rule>` says when an AST rule last flagged in the last 50 commits (`Last flagged: <sha> (<date>) <subject>`, `data.last_flagged`), and the bottom of the rule's view in `wh dash` shows the same line; a `whetstone/checks/` script rule gets the `wh check --rule <id> --history 50` command instead, and other enforcers get nothing. It is information only: it never makes a rule worth retiring or changes a verdict.
+To see which rules do the work, `wh explain <rule>` says when an AST or `whetstone/checks/` script rule last flagged in the last 50 commits (`Last flagged: <sha> (<date>) <subject>`, `data.last_flagged`), and the rule's grid in `wh dash` shows the same, above Test Cases; a script rule whose replay takes more than 3 seconds gets the `wh check --rule <id> --history 50` command instead, and other enforcers get nothing. It is information only: it never makes a rule worth retiring or changes a verdict.
 
 You can also seed rules from built-in templates (`wh change --template list`), prose (`--from-file CONTRIBUTING.md`), diffs (`--from-diff HEAD`), findings (`--from-finding <fingerprint>`), or shareable rule packs (`--import-pack rust|typescript|python|<path-or-url>` and `--export-pack`; [schema](references/rule-pack-v2.schema.json)). See [CLI patterns](skills/whetstone/references/cli-patterns.md) for the full recipe reference.
 
@@ -187,9 +187,9 @@ wh check --sweep > findings.json                   # emit findings for rules bel
 ```
 
 - **Fail-closed:** Unknown or unavailable evidence (broken query, missing tool, timeout, uncommitted rulebook edits under `--ci`) never passes. Failures include repair instructions and the exact recheck command.
-- **Sweeps (`findings.json`):** Emits stable `fingerprint`, `subjectDigest`, `class` (`discuss`, `confirm_first`, `draft_pr`, `merge`), `priority`, rationale, principle/category/owners metadata, and optional `fix` diffs ([schema](references/findings-v1.schema.json)).
+- **Sweeps (`findings.json`):** Emits stable `fingerprint`, `subjectDigest`, `class` (the rule's `agents_may`: `discuss`, `confirm_first`, `draft_pr`, `merge`), `priority`, rationale, principle/category/owners metadata, and optional `fix` diffs ([schema](references/findings-v1.schema.json)).
 - **Decision brief on pull requests:** When a rubric covers a pull request or a trade-off between principles is in play, the scaffolded `whetstone/policy` job writes `wh explain --base … --format markdown` to the job summary. It needs no extra permission and never changes the verdict; otherwise it writes nothing.
-- **Reusable GitHub Action ([`action.yml`](action.yml)):** Consumes `findings.json` according to each rule's sweep class — opening draft PRs, approval issues, or discussion issues idempotently. Enable the scaffolded `whetstone/work` job by setting repository variable `WHETSTONE_WORK=on`.
+- **Reusable GitHub Action ([`action.yml`](action.yml)):** Consumes `findings.json` according to what each rule says agents may do — opening draft PRs, approval issues, or discussion issues idempotently. Enable the scaffolded `whetstone/work` job by setting repository variable `WHETSTONE_WORK=on`.
 
 ---
 

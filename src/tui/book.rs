@@ -38,6 +38,42 @@ pub enum Page {
     },
     Changelog,
     Retired,
+    /// The `whetstone/checks/` script a rule runs, opened from its rule.
+    Script {
+        category_id: String,
+        principle_id: Option<String>,
+        id: String,
+    },
+}
+
+/// A selectable row of a mechanical rule's specification grid. The renderer
+/// and the key handler both read [`rule_rows`], so the row a person sees
+/// selected is the row Enter edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleRow {
+    Enforces,
+    Check,
+    Scope,
+    Except,
+    AgentsMay,
+}
+
+/// The selectable rows of `rule`'s grid, in the order they are drawn. A
+/// rubric has none (its criteria are selected instead); `Except` is there
+/// only when the rule excludes paths, and `AgentsMay` only below `must`
+/// (a must rule blocks the gate and files no finding).
+pub fn rule_rows(rule: &RuleView) -> Vec<RuleRow> {
+    if rule.rubric.is_some() {
+        return Vec::new();
+    }
+    let mut rows = vec![RuleRow::Enforces, RuleRow::Check, RuleRow::Scope];
+    if !rule.exclude.is_empty() {
+        rows.push(RuleRow::Except);
+    }
+    if rule.strength != "must" {
+        rows.push(RuleRow::AgentsMay);
+    }
+    rows
 }
 
 /// One category chapter grouping principles (or unlinked rules).
@@ -428,7 +464,7 @@ pub fn page_targets(view: &PageView, current: &Page, search: &str) -> Vec<PageTa
                 })
                 .collect()
         }
-        Page::Rule { .. } | Page::Changelog | Page::Retired => Vec::new(),
+        Page::Rule { .. } | Page::Script { .. } | Page::Changelog | Page::Retired => Vec::new(),
     }
 }
 
@@ -463,6 +499,15 @@ pub fn parent_page(view: &PageView, current: &Page) -> Option<Page> {
             }),
             None => Some(Page::Contents),
         },
+        Page::Script {
+            category_id,
+            principle_id,
+            id,
+        } => Some(Page::Rule {
+            category_id: category_id.clone(),
+            principle_id: principle_id.clone(),
+            id: id.clone(),
+        }),
     }
 }
 
