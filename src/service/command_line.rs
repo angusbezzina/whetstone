@@ -69,6 +69,15 @@ pub fn change_command(request: &ChangeRequest) -> Option<String> {
     if let Some(text) = &request.from_text {
         flag("from-text", Some(text));
     }
+    for file in &request.from_file {
+        flag("from-file", Some(file));
+    }
+    if let Some(start) = request.start_at {
+        flag("start-at", Some(&start.to_string()));
+    }
+    if let Some(spec) = &request.source_prose {
+        flag("source-prose", Some(spec));
+    }
     if let Some(finding) = &request.from_finding {
         flag("from-finding", Some(finding));
     }

@@ -53,8 +53,15 @@ wh change --from-diff HEAD --append-criterion 2 --kind rule --record-id rule.<ru
 wh change --template list --json
 wh change --template import-boundary --param language=rust --param from='src/handlers/**' --param forbidden=storage --preview --json
 wh change --from-file CONTRIBUTING.md --json
+wh change --from-file AGENTS.md --from-file 'docs/**/*.md' --preview --json   # several files; data.files sums each
+wh change --from-file AGENTS.md --from-file 'docs/**/*.md' --preview --start-at 65 --json   # data.continue: the next page
+wh change --kind rule --record-id <id> --content '<text>' --rationale '<why>' --strength should --ast '<query>' --language rust --flag-example '<bad>' --pass-example '<good>' --source-prose AGENTS.md:12 --preview --json
+wh change --accept --json   # data.superseded: the prose proven rules replace
+wh change --template prose-budget --param 'paths={AGENTS.md,docs/**/*.md}' --param bytes=8192 --strength tolerate --tolerate <files over today> --preview --json
 wh change --from-diff HEAD --json
 ```
+
+A command the prose names is never run: its candidate comes back in `needs_enforcer` with `suggested_enforcer`. See [onboarding-existing-guidance.md](onboarding-existing-guidance.md) for the whole path.
 
 ## Hierarchy & Tolerance
 

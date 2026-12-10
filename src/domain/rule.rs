@@ -296,6 +296,43 @@ pub struct RuleSource {
     /// Exact files or commits read to derive the rule (never executed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provenance: Vec<super::EvidenceRef>,
+    /// The guidance sentence the rule was drafted from: where it was and
+    /// what it said, so the prose it replaces can be named once the rule is
+    /// proven. Independent of `kind`: a rule may serve a principle and still
+    /// come from a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prose: Option<Box<ProseSource>>,
+}
+
+/// Where in a repository's prose a rule came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProseSource {
+    /// The repository-relative file.
+    pub path: String,
+    /// The 1-based line the sentence starts on.
+    pub line: usize,
+    /// The 1-based line it ends on, when that is a later line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<usize>,
+    /// The sentence as written (list markers and emphasis removed).
+    pub text: String,
+}
+
+impl ProseSource {
+    /// The last line the sentence is on.
+    pub fn last_line(&self) -> usize {
+        self.end_line.unwrap_or(self.line).max(self.line)
+    }
+
+    /// `path:line` or `path:line-end`.
+    pub fn reference(&self) -> String {
+        if self.last_line() > self.line {
+            format!("{}:{}-{}", self.path, self.line, self.last_line())
+        } else {
+            format!("{}:{}", self.path, self.line)
+        }
+    }
 }
 
 impl RuleSource {
@@ -304,6 +341,7 @@ impl RuleSource {
             kind: RuleSourceKind::Owner,
             reference: None,
             provenance: Vec::new(),
+            prose: None,
         }
     }
 }

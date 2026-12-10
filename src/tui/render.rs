@@ -1152,6 +1152,16 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
             theme.dim(),
         );
     }
+    if let Some(prose) = &r.source.prose {
+        push_wrapped_styled_prefix(
+            &mut lines,
+            &format!("{} · \u{201c}{}\u{201d}", prose.at, prose.text),
+            value_w,
+            Span::styled(format!("  {}", pad_right("From", LABEL_W)), theme.dim()),
+            Span::raw(hang_pad.clone()),
+            theme.dim(),
+        );
+    }
     if r.rubric.is_some() {
         if let Some(count) = r.files_in_scope {
             let (matched_text, matched_style) = if count == 0 {
@@ -2347,6 +2357,28 @@ fn draw_setup(frame: &mut Frame, area: Rect, app: &App) {
         "1. Purpose".into(),
         purpose,
     ));
+    if !setup.guidance.is_empty() {
+        let guidance = &setup.guidance;
+        lines.push(Line::from(""));
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "Existing guidance: {} · {} bytes · {} candidate rules{} — compile it with wh change --from-file (wh init --json lists the command).",
+                plural(guidance.total_files, "file", "files"),
+                guidance.total_bytes,
+                guidance.total_candidates,
+                if guidance.left_out > 0 {
+                    format!(" ({} more not listed)", guidance.left_out)
+                } else {
+                    String::new()
+                }
+            ),
+            prose_w,
+            "  ",
+            "  ",
+            theme.dim(),
+        );
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::raw("  "),

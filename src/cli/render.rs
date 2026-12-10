@@ -479,12 +479,120 @@ fn change(data: &Value) -> String {
     for candidate in list(&data["needs_enforcer"]) {
         let _ = writeln!(
             out,
-            "Needs an enforcer: {}",
-            candidate["statement"]
+            "Needs an enforcer{}: {}{}",
+            prose_location(candidate),
+            candidate["prose"]
                 .as_str()
+                .or_else(|| candidate["statement"].as_str())
                 .or_else(|| candidate["text"].as_str())
+                .unwrap_or_default(),
+            candidate["suggested_enforcer"]["command"]
+                .as_str()
+                .map(|command| format!(" (names `{command}`; not run)"))
                 .unwrap_or_default()
         );
+    }
+    for covered in list(&data["already"]) {
+        let _ = writeln!(
+            out,
+            "Already covered{} by {}: {}",
+            prose_location(covered),
+            text(covered, "record_id"),
+            text(covered, "prose")
+        );
+    }
+    out.push_str(&files_table(data));
+    if let Some(command) = data["continue"].as_str() {
+        let _ = writeln!(
+            out,
+            "{} more candidate(s); continue: {command}",
+            data["remaining"].as_u64().unwrap_or_default()
+        );
+    }
+    out.push_str(&superseded_lines(data));
+    out
+}
+
+/// ` at path:line` or ` at path:line-end`, for a candidate that has a file.
+fn prose_location(entry: &Value) -> String {
+    let Some(file) = entry["file"].as_str() else {
+        return String::new();
+    };
+    let line = entry["line"].as_u64().unwrap_or_default();
+    match entry["end_line"].as_u64() {
+        Some(end) if end > line => format!(" at {file}:{line}-{end}"),
+        _ => format!(" at {file}:{line}"),
+    }
+}
+
+/// The per-file summary of a prose compile, as `data.files` has it.
+fn files_table(data: &Value) -> String {
+    let files = list(&data["files"]);
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let width = files
+        .iter()
+        .map(|file| text(file, "path").chars().count())
+        .max()
+        .unwrap_or(4)
+        .max(4);
+    let _ = writeln!(
+        out,
+        "{:<width$}  {:>7}  {:>10}  {:>7}  {:>14}  {:>14}  {:>15}",
+        "File",
+        "Bytes",
+        "Candidates",
+        "Drafted",
+        "Not validated",
+        "Needs enforcer",
+        "Already covered"
+    );
+    let count = |file: &Value, field: &str| file[field].as_u64().unwrap_or_default();
+    for file in files {
+        let _ = writeln!(
+            out,
+            "{:<width$}  {:>7}  {:>10}  {:>7}  {:>14}  {:>14}  {:>15}{}",
+            text(file, "path"),
+            count(file, "bytes"),
+            count(file, "candidates"),
+            count(file, "drafted"),
+            count(file, "not_validatable"),
+            count(file, "needs_enforcer"),
+            count(file, "already_covered"),
+            file["skipped"]
+                .as_str()
+                .map(|why| format!("  skipped: {why}"))
+                .unwrap_or_default()
+        );
+    }
+    for pattern in list(&data["unmatched"]).iter().filter_map(Value::as_str) {
+        let _ = writeln!(out, "{pattern} matches no tracked file");
+    }
+    out
+}
+
+/// What `wh change --accept` says the accepted rules make redundant.
+fn superseded_lines(data: &Value) -> String {
+    let mut out = String::new();
+    for entry in list(&data["superseded"]) {
+        let location = prose_location(entry);
+        if entry["stale"].as_bool() == Some(true) {
+            let _ = writeln!(
+                out,
+                "Superseded by {}, but the prose{location} has changed since; find it by its text: {}",
+                text(entry, "rule"),
+                text(entry, "prose")
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Superseded by {}{location}: {}",
+                text(entry, "rule"),
+                text(entry, "prose")
+            );
+        }
     }
     out
 }
@@ -623,6 +731,47 @@ fn finding_detail_lines(data: &Value) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_prose_compile_shows_each_file_its_figures_and_the_continue_command() {
+        let response = ServiceResponse {
+            schema: crate::service::RESPONSE_SCHEMA.into(),
+            schema_version: 1,
+            request_id: "prose".into(),
+            workflow: "change".into(),
+            state: crate::service::ServiceState::NeedsInput,
+            summary: "64 rule(s) found.".into(),
+            required_snapshot: None,
+            evidence: Vec::new(),
+            blocking_questions: Vec::new(),
+            permitted_actions: Vec::new(),
+            data: serde_json::json!({
+                "needs_enforcer": [{"file": "AGENTS.md", "line": 3, "end_line": 4, "prose": "Never push to main.",
+                    "suggested_enforcer": {"kind": "validator", "command": "task land"}}],
+                "already": [{"file": "REVIEW.md", "line": 9, "end_line": 9, "prose": "Scripts say why.", "record_id": "rule.why"}],
+                "files": [
+                    {"path": "AGENTS.md", "bytes": 9189, "candidates": 37, "drafted": 0, "not_validatable": 0, "needs_enforcer": 37, "already_covered": 0},
+                    {"path": "docs/huge.md", "bytes": 400000, "candidates": 0, "drafted": 0, "not_validatable": 0, "needs_enforcer": 0, "already_covered": 0, "skipped": "is 400000 bytes"}
+                ],
+                "unmatched": ["nope/**"],
+                "remaining": 18,
+                "continue": "wh change --from-file AGENTS.md --start-at 65",
+                "superseded": [{"rule": "rule.no-dbg", "file": "AGENTS.md", "line": 6, "end_line": 6, "prose": "No dbg!.", "stale": false}]
+            }),
+        };
+        let rendered = render(&response);
+        for expected in [
+            "Needs an enforcer at AGENTS.md:3-4: Never push to main. (names `task land`; not run)",
+            "Already covered at REVIEW.md:9 by rule.why: Scripts say why.",
+            "AGENTS.md        9189          37        0               0              37                0",
+            "skipped: is 400000 bytes",
+            "nope/** matches no tracked file",
+            "18 more candidate(s); continue: wh change --from-file AGENTS.md --start-at 65",
+            "Superseded by rule.no-dbg at AGENTS.md:6: No dbg!.",
+        ] {
+            assert!(rendered.contains(expected), "missing {expected}:\n{rendered}");
+        }
+    }
     use serde_json::json;
 
     use super::*;

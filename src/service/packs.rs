@@ -503,6 +503,7 @@ fn starter_rule(
             kind: RuleSourceKind::Pack,
             reference: Some(format!("{pack}@1")),
             provenance: Vec::new(),
+            prose: None,
         },
         paths: Vec::new(),
         sweep: None,

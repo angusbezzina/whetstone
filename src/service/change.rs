@@ -86,7 +86,9 @@ fn respond(request: ChangeRequest) -> ServiceResponse {
     if request.import_pack.is_some() || request.import_text.is_some() {
         return super::pack_import::import(&layout, request_id, &request);
     }
-    if request.from_text.is_some() || request.from_file.is_some() || request.from_finding.is_some()
+    if request.from_text.is_some()
+        || !request.from_file.is_empty()
+        || request.from_finding.is_some()
     {
         return super::compile::compile(&layout, request_id, &request);
     }
@@ -891,7 +893,12 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
         "\0{}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{}",
         request.allow_unvalidated,
         request.from_text,
-        request.from_file,
+        // One file reads as it did when the flag took one path.
+        match request.from_file.as_slice() {
+            [] => None,
+            [one] => Some(std::path::PathBuf::from(one)),
+            _ => Some(std::path::PathBuf::from(request.from_file.join("\0"))),
+        },
         request.from_finding,
         request.findings,
         request.export_pack,
@@ -905,7 +912,13 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
         request.pack_version,
         request.map_paths,
         request.allow_commands,
-    );
+    ) + &[
+        request.start_at.map(|start| format!("\0start-at {start}")),
+        request.source_prose.as_ref().map(|spec| format!("\0source-prose {spec}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<String>();
     format!(
         "change-{}",
         &format!("{:x}", Sha256::digest(input.as_bytes()))[..16]
@@ -1968,6 +1981,65 @@ fn category_of(
     Ok(category)
 }
 
+/// Read `path:line` or `path:line-end` as the guidance sentence there: the
+/// candidate the splitter finds on that line, or the lines' own text when it
+/// finds none.
+fn prose_source(root: &Path, spec: &str) -> Result<crate::domain::ProseSource, String> {
+    let shape = || {
+        format!("--source-prose {spec}: give the guidance as path:line or path:line-end, a tracked file in this repository.")
+    };
+    let (path, lines) = spec.rsplit_once(':').ok_or_else(shape)?;
+    let (line, end) = match lines.split_once('-') {
+        Some((line, end)) => (line.parse::<usize>(), Some(end.parse::<usize>())),
+        None => (lines.parse::<usize>(), None),
+    };
+    let line = line.ok().filter(|line| *line > 0).ok_or_else(shape)?;
+    let end = match end {
+        Some(Ok(end)) if end >= line => Some(end),
+        Some(_) => return Err(shape()),
+        None => None,
+    };
+    let path = path.trim_start_matches("./");
+    if !crate::domain::safe_relative_path(path) {
+        return Err(shape());
+    }
+    let text = std::fs::read_to_string(root.join(path))
+        .map_err(|error| format!("--source-prose {spec}: {path} could not be read: {error}"))?;
+    let count = text.lines().count();
+    if line > count || end.is_some_and(|end| end > count) {
+        return Err(format!(
+            "--source-prose {spec}: {path} has {count} line(s)."
+        ));
+    }
+    let spans = crate::compile::split(&text);
+    let found = spans.iter().find(|span| match end {
+        Some(end) => span.line == line && span.end_line == end,
+        None => span.line <= line && line <= span.end_line,
+    });
+    let (line, end_line, words) = match found {
+        Some(span) => (span.line, span.end_line, span.prose.clone()),
+        None => {
+            let end_line = end.unwrap_or(line);
+            (
+                line,
+                end_line,
+                crate::compile::prose_at(&text, line, end_line),
+            )
+        }
+    };
+    if words.trim().is_empty() {
+        return Err(format!(
+            "--source-prose {spec}: {path}:{line} holds no text."
+        ));
+    }
+    Ok(crate::domain::ProseSource {
+        path: path.to_string(),
+        line,
+        end_line: (end_line > line).then_some(end_line),
+        text: words.chars().take(2_000).collect(),
+    })
+}
+
 fn rule_of(
     root: &Path,
     request: &ChangeRequest,
@@ -2170,11 +2242,15 @@ fn rule_of(
     // The principle the rule serves: `--serves` wins over the definition's
     // source, and either has to name a principle the rulebook holds, so a
     // rule never cites an idea that is not there.
+    // A sentence the rule came from survives a change of the principle it
+    // serves.
+    let kept_prose = source.as_ref().and_then(|source| source.prose.clone());
     let source = match request.serves.as_deref().map(str::trim) {
         Some(serves) if !serves.is_empty() => RuleSource {
             kind: crate::domain::RuleSourceKind::Principle,
             reference: Some(serves.to_string()),
             provenance: Vec::new(),
+            prose: kept_prose,
         },
         _ => source.clone().unwrap_or_else(RuleSource::owner),
     };
@@ -2202,9 +2278,32 @@ fn rule_of(
                 kind: crate::domain::RuleSourceKind::Principle,
                 reference: Some(entry.id.as_str().to_string()),
                 provenance: source.provenance.clone(),
+                prose: source.prose.clone(),
             }
         }
         _ => source,
+    };
+    // `--source-prose`: the same prose source `--from-file` writes. A rule
+    // with no other source becomes a prose rule; one that serves a
+    // principle keeps serving it.
+    let source = match request.source_prose.as_deref() {
+        Some(spec) => {
+            let prose = Box::new(prose_source(root, spec)?);
+            if source.kind == crate::domain::RuleSourceKind::Owner {
+                RuleSource {
+                    kind: crate::domain::RuleSourceKind::Prose,
+                    reference: Some(prose.reference()),
+                    provenance: source.provenance,
+                    prose: Some(prose),
+                }
+            } else {
+                RuleSource {
+                    prose: Some(prose),
+                    ..source
+                }
+            }
+        }
+        None => source,
     };
     let rule = Rule {
         schema: RULE_SCHEMA_V2.into(),
@@ -2995,6 +3094,7 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
         .iter()
         .map(|(edit, detail)| format!("{edit}{detail}"))
         .collect::<Vec<_>>();
+    let (superseded, unproven) = superseded(root, head_book.as_ref(), &current);
     if request.preview {
         let mut response = ServiceResponse::new(
             request_id,
@@ -3008,6 +3108,8 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
             "path": RULEBOOK_PATH,
             "message": {"subject": subject, "body": body},
             "changes": listed,
+            "superseded": superseded,
+            "unproven_prose": unproven,
         });
         return response;
     }
@@ -3033,14 +3135,112 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
         ),
     );
     response.permitted_actions = vec!["wh check".into(), "git push".into()];
+    if !superseded.is_empty() {
+        response.permitted_actions.push(
+            "delete the prose in data.superseded in a change a person reviews (wh never edits it)"
+                .into(),
+        );
+    }
     response.data = json!({
         "path": RULEBOOK_PATH,
         "commit": commit,
         "revision": commit,
         "message": {"subject": subject, "body": body},
         "changes": listed,
+        "superseded": superseded,
+        "unproven_prose": unproven,
     });
     response
+}
+
+/// The prose the accepted rules make redundant: for each rule this accept
+/// adds or changes that came from a sentence, is mechanical and whose
+/// examples prove it, the sentence's file, lines and text. An entry whose
+/// lines no longer say the sentence is marked stale and never names a wrong
+/// line. The second list names the prose rules left out and why. Nothing
+/// here writes to the prose.
+fn superseded(
+    root: &Path,
+    head: Option<&Rulebook>,
+    current: &Rulebook,
+) -> (Vec<Value>, Vec<Value>) {
+    let Ok(layout) = ProjectLayout::resolve(root) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut superseded = Vec::new();
+    let mut unproven = Vec::new();
+    for entry in &current.rules {
+        let Some(prose) = &entry.rule.source.prose else {
+            continue;
+        };
+        let accepted = !head.is_some_and(|head| {
+            head.rules
+                .iter()
+                .any(|old| old.id == entry.id && old.digest == entry.digest)
+        });
+        if !accepted {
+            continue;
+        }
+        let state = if entry.rule.enforcer.is_rubric() {
+            None
+        } else {
+            Some(crate::proof::read(&layout, &entry.id, &entry.rule, entry.digest.as_str()).state)
+        };
+        if state != Some(crate::proof::ProofState::Proven) {
+            unproven.push(json!({
+                "rule": entry.id.as_str(),
+                "file": prose.path,
+                "line": prose.line,
+                "end_line": prose.last_line(),
+                "reason": match state {
+                    None => "a rubric is judged, not proven: its prose is not grounds for deletion".to_string(),
+                    Some(state) => format!(
+                        "its examples do not prove it ({}); run {} and accept again",
+                        state.label(),
+                        crate::proof::rerun_command(entry.id.as_str())
+                    ),
+                },
+            }));
+            continue;
+        }
+        let mut item = json!({
+            "rule": entry.id.as_str(),
+            "file": prose.path,
+            "line": prose.line,
+            "end_line": prose.last_line(),
+            "prose": prose.text,
+            "stale": false,
+        });
+        let text = crate::domain::safe_relative_path(&prose.path)
+            .then(|| std::fs::read_to_string(root.join(&prose.path)).ok())
+            .flatten();
+        match text {
+            None => {
+                item["stale"] = json!(true);
+                item["reason"] = json!(format!("{} can no longer be read", prose.path));
+            }
+            Some(text) => {
+                let there = crate::compile::prose_at(&text, prose.line, prose.last_line());
+                if there.contains(&prose.text) {
+                    // Other prose shares these lines: delete the sentence,
+                    // not the lines.
+                    item["shares_lines"] = json!(there != prose.text);
+                } else {
+                    item["stale"] = json!(true);
+                    item["reason"] =
+                        json!("the lines no longer say this; find the sentence by its text");
+                    if let Some(span) = crate::compile::split(&text)
+                        .into_iter()
+                        .find(|span| span.prose == prose.text)
+                    {
+                        item["now_at"] = json!({"line": span.line, "end_line": span.end_line});
+                    }
+                }
+            }
+        }
+        superseded.push(item);
+    }
+    (superseded, unproven)
 }
 
 /// The untracked files that only rules being withdrawn run or mention: what

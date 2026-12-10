@@ -38,6 +38,7 @@ fn source(principle: &str) -> RuleSource {
         kind: RuleSourceKind::Starter,
         reference: Some(format!("pstack:{principle}")),
         provenance: Vec::new(),
+        prose: None,
     }
 }
 
@@ -162,6 +163,7 @@ fn conflict_markers() -> Rule {
             kind: RuleSourceKind::Starter,
             reference: Some(crate::scripts::EXAMPLE.into()),
             provenance: Vec::new(),
+            prose: None,
         },
         paths: Vec::new(),
         sweep: None,

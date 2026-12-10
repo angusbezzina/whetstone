@@ -8,8 +8,10 @@
 //! Placeholders name a template parameter (or `from_dir`, `paths_dir`):
 //! `{name}` is the text as given, `{name:regex}` a literal regular
 //! expression inside a query string, `{name:string}` the text inside a query
-//! string, `{name:shell}` the text inside single quotes, `{name?}` the text
-//! or nothing, and `{name?:...}` the clause when the parameter is given.
+//! string, `{name:shell}` the text inside single quotes, `{name:over}` text
+//! one byte longer than the number the parameter gives (for an example that
+//! must exceed a size), `{name?}` the text or nothing, and `{name?:...}` the
+//! clause when the parameter is given.
 
 use std::collections::BTreeMap;
 
@@ -79,6 +81,10 @@ struct Template {
     /// it proves the scope.
     #[serde(default)]
     scope_example: Option<String>,
+    /// Name the examples' file after a path the scope glob matches (a
+    /// guidance glob such as `docs/**/*.md`), not `example.txt` beside it.
+    #[serde(default)]
+    example_in_scope: bool,
 }
 
 /// A template as `wh change --template list` shows it.
@@ -230,6 +236,7 @@ fn fill(text: &str, values: &BTreeMap<String, String>) -> String {
                 "regex" => query_string(&regex::escape(value)),
                 "string" => query_string(value),
                 "shell" => value.replace('\'', "'\\''"),
+                "over" => over(value),
                 _ => value.to_string(),
             };
             (shown, end + 2)
@@ -243,6 +250,44 @@ fn fill(text: &str, values: &BTreeMap<String, String>) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The most bytes `{name:over}` writes.
+const MAX_OVER: usize = 64 * 1024;
+
+/// Lines of text one byte longer than `value` bytes, or the value itself
+/// when it is not a number within [`MAX_OVER`].
+fn over(value: &str) -> String {
+    let Some(limit) = value
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|limit| *limit < MAX_OVER)
+    else {
+        return value.to_string();
+    };
+    let line = "Guidance that runs past its budget.\n";
+    line.repeat(limit / line.len() + 1)
+}
+
+/// A file path `glob` matches: its first brace alternative, with `**/`
+/// dropped and each `*` named `example`.
+fn example_in(glob: &str) -> String {
+    let first = crate::domain::first_alternative(glob);
+    let path = first
+        .split('/')
+        .filter(|segment| *segment != "**")
+        .map(|segment| match segment {
+            "*" => "example".to_string(),
+            _ => segment.replace('*', "example").replace('?', "x"),
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    if path.is_empty() {
+        "example.md".to_string()
+    } else {
+        path
+    }
 }
 
 fn slug(text: &str) -> String {
@@ -356,7 +401,11 @@ pub fn expand(
                 },
                 fill(template.flag.as_deref().unwrap_or_default(), &values),
                 fill(template.pass.as_deref().unwrap_or_default(), &values),
-                at("example.txt"),
+                if template.example_in_scope {
+                    example_in(&scope_glob)
+                } else {
+                    at("example.txt")
+                },
                 vec![(path, fill(&script.text, &values))],
             )
         }
@@ -415,18 +464,25 @@ pub fn expand(
             fixture: None,
         },
     ];
-    if !dir.is_empty() {
-        let outside = if dir.starts_with("outside") {
-            "elsewhere"
-        } else {
-            "outside"
-        };
-        let file = example_path.rsplit('/').next().unwrap_or("example");
+    let outside = if dir.starts_with("outside") || example_path.starts_with("outside") {
+        "elsewhere"
+    } else {
+        "outside"
+    };
+    let file = example_path.rsplit('/').next().unwrap_or("example");
+    let outside_path = format!("{outside}/{file}");
+    // The scope example proves the glob excludes something; a glob that
+    // matches its path proves nothing and is left out.
+    let scoped = !dir.is_empty()
+        || (template.example_in_scope
+            && !scope_glob.is_empty()
+            && !crate::domain::entry_point_matches(&scope_glob, &outside_path));
+    if scoped {
         examples.push(RuleExample {
             input: flag,
             expected: ExampleVerdict::Pass,
             reason: format!("Outside {scope_glob}, the rule does not apply."),
-            path: Some(format!("{outside}/{file}")),
+            path: Some(outside_path),
             fixture: None,
         });
     }
@@ -451,7 +507,10 @@ pub fn expand(
         template: name.to_string(),
         record_id: record_id
             .map(str::to_string)
-            .unwrap_or_else(|| format!("rule.{}-{}", name, slug(&id_hint))),
+            .unwrap_or_else(|| match slug(&id_hint) {
+                hint if hint.is_empty() => format!("rule.{name}"),
+                hint => format!("rule.{name}-{hint}"),
+            }),
         statement: fill(&template.statement, &values),
         rationale: fill(&template.rationale, &values),
         enforcer,
@@ -602,6 +661,35 @@ mod tests {
         )
         .expect_err("extra");
         assert!(extra.contains("no colour parameter"), "{extra}");
-        assert_eq!(list().len(), 4);
+        assert_eq!(list().len(), 5);
+    }
+
+    #[test]
+    fn the_prose_budget_example_lands_in_scope_and_runs_past_the_budget() {
+        let expanded = expand(
+            "prose-budget",
+            &params(&[("paths", "{AGENTS.md,docs/**/*.md}"), ("bytes", "100")]),
+            None,
+        )
+        .expect("expands");
+        assert_eq!(
+            expanded.enforcer,
+            Enforcer::Validator {
+                command: "sh whetstone/checks/prose-budget.sh 100".into()
+            }
+        );
+        assert_eq!(expanded.paths, ["{AGENTS.md,docs/**/*.md}"]);
+        let flag = &expanded.examples[0];
+        assert_eq!(flag.path.as_deref(), Some("AGENTS.md"));
+        assert!(flag.input.len() > 100);
+        assert_eq!(
+            expanded.examples[2].path.as_deref(),
+            Some("outside/AGENTS.md")
+        );
+        assert!(expanded.statement.contains("over 100 bytes"));
+        assert_eq!(example_in("docs/**/*.md"), "docs/example.md");
+        assert_eq!(example_in(".agents/*.md"), ".agents/example.md");
+        assert_eq!(over("12").len(), 36);
+        assert_eq!(over("lots"), "lots");
     }
 }

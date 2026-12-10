@@ -575,7 +575,13 @@ fn each_template_drafts_a_proven_should_rule_and_the_list_is_in_the_envelope() {
         .collect::<Vec<_>>();
     assert_eq!(
         names,
-        ["import-boundary", "forbidden-api", "naming", "script"]
+        [
+            "import-boundary",
+            "forbidden-api",
+            "naming",
+            "script",
+            "prose-budget"
+        ]
     );
 
     for language in ["rust", "typescript", "python"] {

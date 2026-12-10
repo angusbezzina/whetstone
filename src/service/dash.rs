@@ -338,6 +338,7 @@ fn build_view(
             history,
             proofs: proofs(layout, book),
             trajectories,
+            guidance: crate::guidance::inventory(root),
         },
     );
     (view, coverage)

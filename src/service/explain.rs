@@ -1222,6 +1222,9 @@ fn render_text(
     );
     let _ = writeln!(out, "  {}", rule.statement);
     let _ = writeln!(out, "Why: {}", rule.rationale);
+    if let Some(prose) = crate::projection::page::prose_origin(rule) {
+        let _ = writeln!(out, "From: {}: \"{}\"", prose.at, prose.text);
+    }
     let (mechanism, command) = crate::gates::mechanism_label(rule);
     let _ = writeln!(out, "Enforcer: {mechanism}: {command}");
     let _ = writeln!(

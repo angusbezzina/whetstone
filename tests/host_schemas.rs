@@ -179,3 +179,230 @@ fn rulebook_and_findings_schemas_define_additive_sweep_scope_enum() {
         "sweepScope must stay optional/additive"
     );
 }
+
+/// Validate `value` against the subset of JSON Schema the host schemas use:
+/// type, const, enum, required, properties, additionalProperties,
+/// items, minItems, minLength, minimum, pattern (anchored character
+/// classes only) and local $ref. Returns the first violation's path.
+fn validate(schema: &Value, root: &Value, value: &Value, at: &str) -> Result<(), String> {
+    if let Some(reference) = schema["$ref"].as_str() {
+        let name = reference.trim_start_matches("#/$defs/");
+        return validate(&root["$defs"][name], root, value, at);
+    }
+    if let Some(expected) = schema.get("const") {
+        if value != expected {
+            return Err(format!("{at}: expected {expected}"));
+        }
+    }
+    if let Some(options) = schema["enum"].as_array() {
+        if !options.contains(value) {
+            return Err(format!("{at}: {value} is not one of {options:?}"));
+        }
+    }
+    let kinds = match &schema["type"] {
+        Value::String(kind) => vec![kind.as_str()],
+        Value::Array(kinds) => kinds.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    if !kinds.is_empty() {
+        let fits = kinds.iter().any(|kind| match *kind {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "number" => value.is_number(),
+            "boolean" => value.is_boolean(),
+            "null" => value.is_null(),
+            _ => false,
+        });
+        if !fits {
+            return Err(format!("{at}: {value} is not {kinds:?}"));
+        }
+    }
+    if let Some(text) = value.as_str() {
+        if let Some(min) = schema["minLength"].as_u64() {
+            if (text.chars().count() as u64) < min {
+                return Err(format!("{at}: shorter than {min}"));
+            }
+        }
+        if let Some(pattern) = schema["pattern"].as_str() {
+            assert_eq!(
+                pattern, "^[0-9a-f]{7,40}$",
+                "the validator knows one pattern"
+            );
+            let hex = text
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+            if !hex || !(7..=40).contains(&text.len()) {
+                return Err(format!("{at}: {text} is not a commit"));
+            }
+        }
+    }
+    if let (Some(number), Some(min)) = (value.as_f64(), schema["minimum"].as_f64()) {
+        if number < min {
+            return Err(format!("{at}: below {min}"));
+        }
+    }
+    if let Some(items) = value.as_array() {
+        if let Some(min) = schema["minItems"].as_u64() {
+            if (items.len() as u64) < min {
+                return Err(format!("{at}: fewer than {min} items"));
+            }
+        }
+        if schema.get("items").is_some() {
+            for (index, item) in items.iter().enumerate() {
+                validate(&schema["items"], root, item, &format!("{at}[{index}]"))?;
+            }
+        }
+    }
+    if let Some(object) = value.as_object() {
+        for required in schema["required"].as_array().into_iter().flatten() {
+            let key = required.as_str().expect("required key");
+            if !object.contains_key(key) {
+                return Err(format!("{at}: missing {key}"));
+            }
+        }
+        for (key, item) in object {
+            match schema["properties"].get(key) {
+                Some(property) => validate(property, root, item, &format!("{at}.{key}"))?,
+                None => match schema.get("additionalProperties") {
+                    Some(Value::Bool(false)) => return Err(format!("{at}: {key} is not allowed")),
+                    Some(extra @ Value::Object(_)) => {
+                        validate(extra, root, item, &format!("{at}.{key}"))?;
+                    }
+                    _ => {}
+                },
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn guidance_ablation_schema_validates_its_worked_example_and_requires_what_makes_it_honest() {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../references/guidance-ablation-v1.schema.json"
+    ))
+    .expect("valid JSON");
+    let example: Value =
+        serde_json::from_str(include_str!("fixtures/guidance-ablation-v1.example.json"))
+            .expect("valid JSON");
+    assert_eq!(
+        schema["$schema"],
+        json!("https://json-schema.org/draft/2020-12/schema")
+    );
+    validate(&schema, &schema, &example, "$").expect("the worked example validates");
+
+    // The prune rule, the judge model and each replicate's opened files are
+    // required: without them the result proves nothing.
+    for (pointer, key) in [
+        ("", "prune_rule"),
+        ("", "judge_model"),
+        ("/replicates/0", "opened_files"),
+        ("/replicates/0/judge", "model"),
+        ("/prune_rule", "commit"),
+    ] {
+        let mut broken = example.clone();
+        broken
+            .pointer_mut(pointer)
+            .and_then(Value::as_object_mut)
+            .expect("object")
+            .remove(key);
+        assert!(
+            validate(&schema, &schema, &broken, "$").is_err(),
+            "{pointer}/{key} is not required"
+        );
+    }
+    // A judge that saw the branch names is not blinded.
+    let mut unblinded = example.clone();
+    unblinded["replicates"][0]["judge"]["blinded"] = json!(false);
+    assert!(validate(&schema, &schema, &unblinded, "$").is_err());
+    // Twelve replicates: four conditions by three.
+    assert_eq!(example["replicates"].as_array().map(Vec::len), Some(12));
+}
+
+#[test]
+fn no_wh_source_reads_or_writes_the_guidance_ablation_result() {
+    for entry in walk("src") {
+        let text = std::fs::read_to_string(&entry).expect("source");
+        assert!(
+            !text.contains("guidance-ablation.v1") && !text.contains("guidance-ablation-v1"),
+            "{} names the host-owned ablation result",
+            entry.display()
+        );
+    }
+}
+
+fn walk(dir: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dir)];
+    while let Some(path) = stack.pop() {
+        for entry in std::fs::read_dir(&path).expect("dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn command_response_and_rulebook_schemas_describe_the_guidance_onboarding_fields() {
+    let response: Value = serde_json::from_str(include_str!(
+        "../references/command-response-v1.schema.json"
+    ))
+    .expect("valid JSON");
+    let defs = &response["$defs"];
+    for field in [
+        "path",
+        "bytes",
+        "candidates",
+        "drafted",
+        "not_validatable",
+        "needs_enforcer",
+        "already_covered",
+    ] {
+        assert!(
+            defs["prose_compile"]["properties"]["files"]["items"]["required"]
+                .as_array()
+                .expect("required")
+                .contains(&json!(field)),
+            "prose_compile.files[] does not require {field}"
+        );
+    }
+    for field in ["found", "start_at", "remaining", "continue", "unmatched"] {
+        assert!(
+            defs["prose_compile"]["properties"].get(field).is_some(),
+            "prose_compile lacks {field}"
+        );
+    }
+    for field in ["rule", "file", "line", "end_line", "prose", "stale"] {
+        assert!(defs["superseded_prose"]["required"]
+            .as_array()
+            .expect("required")
+            .contains(&json!(field)));
+    }
+    for field in [
+        "files",
+        "total_files",
+        "total_bytes",
+        "total_candidates",
+        "left_out",
+    ] {
+        assert!(defs["guidance_inventory"]["required"]
+            .as_array()
+            .expect("required")
+            .contains(&json!(field)));
+    }
+    let rulebook: Value =
+        serde_json::from_str(include_str!("../references/rulebook.schema.json")).expect("JSON");
+    let source = &rulebook["$defs"]["rule_source"]["properties"]["prose"];
+    assert_eq!(source["$ref"], "#/$defs/prose_source");
+    assert_eq!(
+        rulebook["$defs"]["prose_source"]["required"],
+        json!(["path", "line", "text"])
+    );
+}

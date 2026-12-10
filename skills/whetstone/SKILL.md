@@ -49,6 +49,14 @@ When a repository has no committed rulebook:
 4. Show the drafted hierarchy verbatim with `wh dash --format markdown`, then hand off acceptance (`wh change --accept --rationale "Adopt initial rulebook."`) and gate wiring (`wh init --action wire --hooks --ci`).
 5. Wiring CI (`wh init --action setup`, or `--action wire --ci`) also puts the decision brief in a pull request's job summary whenever a rubric covers it or a trade-off is in play; there is nothing to toggle.
 
+### 2b. Onboarding a Repository That Already Has Guidance
+When `wh init --json` lists files in `data.onboarding.guidance`, start from that prose, not a blank page. wh lists, compiles, probes and proves; you sort and draft; a person accepts and reviews every deletion. Follow [references/onboarding-existing-guidance.md](references/onboarding-existing-guidance.md):
+1. Show the guidance table; agree with the person which files go first (root agent guidance before long runbooks).
+2. Compile them: `wh change --from-file <file> --from-file '<glob>' --preview --json`; follow `data.continue` until `data.remaining` is 0. A command the prose names is never run: it comes back in `needs_enforcer` with `suggested_enforcer`.
+3. Sort every candidate: **restates code** (propose deleting it, citing the code that says it), **enforceable** (draft a narrow rule with examples and `--source-prose <file>:<line>`), **judgment** (a short rubric criterion or principle rationale), or keep.
+4. The person accepts (`wh change --accept --json`); then `wh check --fixtures`. Delete exactly the lines in `data.superseded` (skip `stale` entries until re-found by their text) and the restated lines the person confirmed, in one change they review. **Never delete prose whose rule is unproven** (`data.unproven_prose`) or a rubric's.
+5. Hold what is left with the `prose-budget` template, report what happened to every claim, and recommend the guidance ablation ([references/guidance-ablation.md](references/guidance-ablation.md)): optional, about twelve agent runs per task plus judging.
+
 ### 3. Authoring & Proving Rules (Hard Checks & Soft Rubrics)
 Always start new rules as `should` (or `tolerate <count>` when adopting on existing debt) and prove them with examples before promoting to `must`.
 

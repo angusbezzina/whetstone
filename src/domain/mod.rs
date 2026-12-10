@@ -436,6 +436,14 @@ pub fn entry_point_matches(pattern: &str, path: &str) -> bool {
     false
 }
 
+/// A glob's first brace alternative: `{a,b}/c` gives `a/c`.
+pub fn first_alternative(pattern: &str) -> String {
+    expand_braces(pattern)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| pattern.to_string())
+}
+
 /// Expand `{a,b}` brace groups (including nested/multiple groups) up to
 /// [`MAX_BRACE_EXPANSIONS`] patterns. Unmatched braces are kept literally.
 fn expand_braces(pattern: &str) -> Vec<String> {

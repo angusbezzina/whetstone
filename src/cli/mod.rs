@@ -176,8 +176,23 @@ enum Command {
         #[arg(long, conflicts_with_all = ["from_file", "from_finding", "accept", "withdraw", "retire"])]
         from_text: Option<String>,
         /// Compile rules from a file (CONTRIBUTING.md, a style guide, notes).
-        #[arg(long, conflicts_with_all = ["from_text", "from_finding", "accept", "withdraw", "retire"])]
-        from_file: Option<PathBuf>,
+        /// Repeatable, and a quoted glob ('docs/**/*.md') matches tracked
+        /// files: one request compiles them in the order named, each
+        /// candidate with its file and lines, and data.files sums each one.
+        /// A file over 256 KiB is reported by name, never read in part.
+        #[arg(long, value_name = "PATH|GLOB", conflicts_with_all = ["from_text", "from_finding", "accept", "withdraw", "retire"])]
+        from_file: Vec<String>,
+        /// With --from-text or --from-file: begin at this candidate
+        /// (1-based). A compile takes 64 candidates per request; when more
+        /// remain, data.continue gives the command that goes on from the next.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        start_at: Option<u32>,
+        /// The guidance this rule replaces, as path:line or path:line-end:
+        /// its sentence is read from the file and written as the rule's
+        /// prose source, the same source --from-file writes, so wh change
+        /// --accept can name the lines a proven rule makes redundant.
+        #[arg(long, value_name = "PATH:LINE", conflicts_with_all = ["from_text", "from_file", "from_finding", "accept", "withdraw", "retire"])]
+        source_prose: Option<String>,
         /// Draft a must rule from a finding that keeps coming back: its
         /// fingerprint, or <rule id>@<path[:line]>.
         #[arg(long, conflicts_with_all = ["from_text", "from_file", "accept", "withdraw", "retire"])]
@@ -617,6 +632,8 @@ pub fn run() -> i32 {
             serves,
             from_text,
             from_file,
+            start_at,
+            source_prose,
             from_finding,
             findings,
             export_pack,
@@ -672,6 +689,8 @@ pub fn run() -> i32 {
                 serves,
                 from_text,
                 from_file,
+                start_at: start_at.map(|start| start as usize),
+                source_prose,
                 from_finding,
                 findings,
                 export_pack,
@@ -962,6 +981,34 @@ fn format_init_walkthrough(response: &ServiceResponse) -> Option<String> {
             "\nStarter rules for this repository:\n{}",
             starters.join("\n")
         );
+    }
+    if let Some(guidance) = response
+        .data
+        .pointer("/onboarding/guidance")
+        .filter(|guidance| guidance["total_files"].as_u64().unwrap_or(0) > 0)
+    {
+        let _ = writeln!(
+            out,
+            "\nGuidance this repository already has ({} files, {} bytes, {} candidate rules):",
+            guidance["total_files"].as_u64().unwrap_or(0),
+            guidance["total_bytes"].as_u64().unwrap_or(0),
+            guidance["total_candidates"].as_u64().unwrap_or(0)
+        );
+        for file in guidance["files"].as_array().into_iter().flatten().take(12) {
+            let _ = writeln!(
+                out,
+                "    {} — {} bytes, {}",
+                file["path"].as_str().unwrap_or_default(),
+                file["bytes"].as_u64().unwrap_or(0),
+                file["candidates"].as_u64().map_or_else(
+                    || "too large to compile whole".to_string(),
+                    |count| format!("{count} candidate rules")
+                )
+            );
+        }
+        if let Some(command) = guidance["command"].as_str() {
+            let _ = writeln!(out, "  Compile it: {command}");
+        }
     }
     let _ = writeln!(
         out,

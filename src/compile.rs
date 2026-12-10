@@ -16,16 +16,21 @@ use serde::Serialize;
 
 use crate::domain::{Enforcer, Strength};
 
-/// The most candidates one input yields.
+/// The most candidates one request turns into drafts; the rest are paged.
 pub const MAX_CANDIDATES: usize = 64;
 /// The largest prose input read.
 pub const MAX_INPUT_BYTES: usize = 256 * 1024;
+/// The inference row for a backticked command: wh suggests it and never
+/// runs it, because prose names commands that are not checks.
+pub const NAMED_COMMAND: &str = "names a command the repository runs";
 
 /// One rule found in prose.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Candidate {
     /// The 1-based line the rule starts on.
     pub line: usize,
+    /// The 1-based line the rule ends on.
+    pub end_line: usize,
     /// The text exactly as written (bullets and emphasis removed).
     pub prose: String,
     /// The strength its wording suggests; the person decides.
@@ -36,6 +41,25 @@ pub struct Candidate {
     pub inferred: Option<String>,
     /// Directories the text names, as path globs.
     pub paths: Vec<String>,
+}
+
+impl Candidate {
+    /// Whether the enforcer is a command the prose names: a suggestion a
+    /// person drafts on purpose, never one wh runs to probe.
+    pub fn names_a_command(&self) -> bool {
+        self.inferred.as_deref() == Some(NAMED_COMMAND)
+    }
+}
+
+/// A piece of prose and the lines it spans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    /// The 1-based first line.
+    pub line: usize,
+    /// The 1-based last line.
+    pub end_line: usize,
+    /// The text, cleaned as [`split`] cleans it.
+    pub prose: String,
 }
 
 /// Rule words: a sentence outside a list counts only when it uses one.
@@ -75,16 +99,17 @@ const MUST_WORDS: [&str; 10] = [
 pub fn candidates(project_root: &Path, text: &str) -> Vec<Candidate> {
     split(text)
         .into_iter()
-        .map(|(line, prose)| {
-            let (enforcer, inferred) = match infer(project_root, &prose) {
+        .map(|span| {
+            let (enforcer, inferred) = match infer(project_root, &span.prose) {
                 Some((enforcer, row)) => (Some(enforcer), Some(row)),
                 None => (None, None),
             };
             Candidate {
-                line,
-                strength: strength_of(&prose),
-                paths: named_paths(project_root, &prose),
-                prose,
+                line: span.line,
+                end_line: span.end_line,
+                strength: strength_of(&span.prose),
+                paths: named_paths(project_root, &span.prose),
+                prose: span.prose,
                 enforcer,
                 inferred,
             }
@@ -92,45 +117,42 @@ pub fn candidates(project_root: &Path, text: &str) -> Vec<Candidate> {
         .collect()
 }
 
-/// List items, and sentences with a rule word, with their line numbers.
-/// Headings, code blocks, tables, HTML comments and Whetstone's own contract
-/// block are skipped.
-pub fn split(text: &str) -> Vec<(usize, String)> {
-    let mut found: Vec<(usize, String)> = Vec::new();
+/// List items, and sentences with a rule word, with the lines each spans.
+/// Headings, code blocks, tables, HTML comments, generated blocks and
+/// Whetstone's own contract block are skipped.
+pub fn split(text: &str) -> Vec<Span> {
+    let lines = text.lines().collect::<Vec<_>>();
+    let ends_generated = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| generated_marker(line) == Some(false))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let mut found: Vec<Span> = Vec::new();
     let mut in_code = false;
     let mut in_contract = false;
+    let mut generated_until: Option<usize> = None;
     let mut paragraph: Vec<(usize, String)> = Vec::new();
-    let mut item: Option<(usize, String)> = None;
-    let flush_paragraph = |paragraph: &mut Vec<(usize, String)>,
-                           found: &mut Vec<(usize, String)>| {
-        if paragraph.is_empty() {
-            return;
-        }
-        let start = paragraph[0].0;
-        let joined = paragraph
-            .iter()
-            .map(|(_, text)| text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        for sentence in sentences(&joined) {
-            if has_rule_word(&sentence) && word_count(&sentence) >= 3 {
-                found.push((start, sentence));
-            }
-        }
-        paragraph.clear();
-    };
-    let flush_item = |item: &mut Option<(usize, String)>, found: &mut Vec<(usize, String)>| {
-        if let Some((line, text)) = item.take() {
-            let text = clean(&text);
-            if word_count(&text) >= 3 {
-                found.push((line, text));
-            }
-        }
-    };
-    for (index, raw) in text.lines().enumerate() {
+    let mut item: Option<Span> = None;
+    for (index, raw) in lines.iter().enumerate() {
         let number = index + 1;
         let line = raw.trim_end();
         let trimmed = line.trim_start();
+        if let Some(end) = generated_until {
+            if index >= end {
+                generated_until = None;
+            }
+            continue;
+        }
+        if !in_code && generated_marker(trimmed) == Some(true) {
+            // A generated block is skipped only up to its own end marker.
+            if let Some(end) = ends_generated.iter().find(|end| **end > index) {
+                flush_item(&mut item, &mut found);
+                flush_paragraph(&mut paragraph, &mut found);
+                generated_until = Some(*end);
+                continue;
+            }
+        }
         if trimmed.starts_with(crate::contract::START) {
             in_contract = true;
         }
@@ -163,28 +185,98 @@ pub fn split(text: &str) -> Vec<(usize, String)> {
         if let Some(rest) = list_item(trimmed) {
             flush_item(&mut item, &mut found);
             flush_paragraph(&mut paragraph, &mut found);
-            item = Some((number, rest.to_string()));
+            item = Some(Span {
+                line: number,
+                end_line: number,
+                prose: rest.to_string(),
+            });
             continue;
         }
         match item.as_mut() {
             // An indented line continues the list item above it.
-            Some((_, text)) if line.starts_with(char::is_whitespace) => {
-                text.push(' ');
-                text.push_str(trimmed);
+            Some(open) if line.starts_with(char::is_whitespace) => {
+                open.prose.push(' ');
+                open.prose.push_str(trimmed);
+                open.end_line = number;
             }
             _ => {
                 flush_item(&mut item, &mut found);
                 paragraph.push((number, trimmed.to_string()));
             }
         }
-        if found.len() >= MAX_CANDIDATES {
-            break;
-        }
     }
     flush_item(&mut item, &mut found);
     flush_paragraph(&mut paragraph, &mut found);
-    found.truncate(MAX_CANDIDATES);
     found
+}
+
+/// `Some(true)` for a line that opens a generated block
+/// (`<!-- generated ... -->`), `Some(false)` for one that closes it
+/// (`<!-- end generated -->`), `None` otherwise.
+fn generated_marker(line: &str) -> Option<bool> {
+    let line = line.trim();
+    if !line.starts_with("<!--") {
+        return None;
+    }
+    let lower = line.to_ascii_lowercase();
+    let words = lower
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
+        .collect::<Vec<_>>();
+    let generated = words
+        .iter()
+        .any(|word| matches!(*word, "generated" | "auto-generated" | "autogenerated"));
+    generated.then(|| !words.contains(&"end"))
+}
+
+fn flush_item(item: &mut Option<Span>, found: &mut Vec<Span>) {
+    if let Some(mut span) = item.take() {
+        span.prose = clean(&span.prose);
+        if word_count(&span.prose) >= 3 {
+            found.push(span);
+        }
+    }
+}
+
+/// A paragraph's sentences that use a rule word, each with the lines it
+/// spans in the paragraph.
+fn flush_paragraph(paragraph: &mut Vec<(usize, String)>, found: &mut Vec<Span>) {
+    if paragraph.is_empty() {
+        return;
+    }
+    // Where each line starts in the joined text.
+    let mut starts = Vec::with_capacity(paragraph.len());
+    let mut joined = String::new();
+    for (number, text) in paragraph.iter() {
+        if !joined.is_empty() {
+            joined.push(' ');
+        }
+        starts.push((joined.len(), *number));
+        joined.push_str(text);
+    }
+    let line_at = |offset: usize| {
+        starts
+            .iter()
+            .take_while(|(start, _)| *start <= offset)
+            .last()
+            .map_or(paragraph[0].0, |(_, number)| *number)
+    };
+    for (start, end) in sentences(&joined) {
+        let sentence = clean(&joined[start..end]);
+        if sentence.is_empty() || !has_rule_word(&sentence) || word_count(&sentence) < 3 {
+            continue;
+        }
+        let first = start
+            + joined[start..end]
+                .find(|character: char| !character.is_whitespace())
+                .unwrap_or(0);
+        let last = start + joined[start..end].trim_end().len().saturating_sub(1);
+        found.push(Span {
+            line: line_at(first),
+            end_line: line_at(last),
+            prose: sentence,
+        });
+    }
+    paragraph.clear();
 }
 
 fn list_item(line: &str) -> Option<&str> {
@@ -203,32 +295,32 @@ fn list_item(line: &str) -> Option<&str> {
     None
 }
 
-fn sentences(text: &str) -> Vec<String> {
+/// The byte ranges of `text`'s sentences: a sentence ends at `.`, `!` or
+/// `?` before whitespace, outside a code span.
+fn sentences(text: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
-    let mut current = String::new();
+    let mut start = 0;
     let mut quoted = false;
-    let characters = text.chars().collect::<Vec<_>>();
-    for (index, character) in characters.iter().enumerate() {
-        current.push(*character);
-        if *character == '`' {
+    let mut characters = text.char_indices().peekable();
+    while let Some((at, character)) = characters.next() {
+        if character == '`' {
             quoted = !quoted;
         }
         let ends = matches!(character, '.' | '!' | '?')
             && !quoted
             && characters
-                .get(index + 1)
-                .map_or(true, |next| next.is_whitespace());
+                .peek()
+                .map_or(true, |(_, next)| next.is_whitespace());
         if ends {
-            out.push(clean(&current));
-            current.clear();
+            let end = at + character.len_utf8();
+            out.push((start, end));
+            start = end;
         }
     }
-    if !current.trim().is_empty() {
-        out.push(clean(&current));
+    if !text[start..].trim().is_empty() {
+        out.push((start, text.len()));
     }
-    out.into_iter()
-        .filter(|sentence| !sentence.is_empty())
-        .collect()
+    out
 }
 
 fn clean(text: &str) -> String {
@@ -239,6 +331,23 @@ fn clean(text: &str) -> String {
         .replace("__", "")
         .trim()
         .to_string()
+}
+
+/// The prose on lines `line` to `end_line` of `text` (1-based), cleaned the
+/// way [`split`] cleans a candidate, list markers dropped: what a recorded
+/// candidate is compared with to tell whether its lines still say it.
+pub fn prose_at(text: &str, line: usize, end_line: usize) -> String {
+    let taken = text
+        .lines()
+        .skip(line.saturating_sub(1))
+        .take(end_line.saturating_sub(line) + 1)
+        .map(|raw| {
+            let trimmed = raw.trim();
+            list_item(trimmed).unwrap_or(trimmed)
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    clean(&taken)
 }
 
 fn word_count(text: &str) -> usize {
@@ -430,7 +539,7 @@ pub fn infer(project_root: &Path, prose: &str) -> Option<(Enforcer, String)> {
                         command: span.clone(),
                     }
                 },
-                "names a command the repository runs".into(),
+                NAMED_COMMAND.into(),
             ));
         }
     }
@@ -563,7 +672,7 @@ mod tests {
         let found = split(CONTRIBUTING);
         let texts = found
             .iter()
-            .map(|(_, text)| text.as_str())
+            .map(|span| span.prose.as_str())
             .collect::<Vec<_>>();
         assert_eq!(
             texts,
@@ -577,8 +686,50 @@ mod tests {
                 "You should document every public function.",
             ]
         );
-        assert_eq!(found[0].0, 7);
-        assert_eq!(found[6].0, 18);
+        assert_eq!((found[0].line, found[0].end_line), (7, 7));
+        assert_eq!((found[6].line, found[6].end_line), (18, 18));
+    }
+
+    #[test]
+    fn each_sentence_and_item_carries_the_lines_it_spans() {
+        let text = "# Rules\n\nOpen as a draft. Submit it\nwith care and never squash.\nAlways run the gate before you push it.\n\n- Never leave a debug print\n  in library code.\n";
+        let found = split(text);
+        let spans = found
+            .iter()
+            .map(|span| (span.line, span.end_line, span.prose.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            spans,
+            [
+                (3, 4, "Submit it with care and never squash."),
+                (5, 5, "Always run the gate before you push it."),
+                (7, 8, "Never leave a debug print in library code."),
+            ]
+        );
+        assert_eq!(
+            prose_at(text, 7, 8),
+            "Never leave a debug print in library code."
+        );
+        assert!(prose_at(text, 3, 4).contains("Submit it with care and never squash."));
+    }
+
+    #[test]
+    fn a_generated_block_is_skipped_only_up_to_its_end_marker() {
+        let text = "<!-- generated: scripts/primer --write -->\n- Never read this list item.\n<!-- end generated -->\n\n- Always read this one.\n";
+        let found = split(text);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].line, 5);
+        // An opening marker with no end marker skips nothing.
+        let open = "<!-- generated by a tool -->\n- Always read this one too.\n";
+        assert_eq!(split(open).len(), 1);
+    }
+
+    #[test]
+    fn no_cap_cuts_a_long_file_short() {
+        let text = (0..100)
+            .map(|index| format!("- Never break rule number {index}.\n"))
+            .collect::<String>();
+        assert_eq!(split(&text).len(), 100);
     }
 
     #[test]

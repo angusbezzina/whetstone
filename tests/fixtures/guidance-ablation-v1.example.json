@@ -1,0 +1,404 @@
+{
+  "schema": "whetstone.guidance-ablation.v1",
+  "schema_version": 1,
+  "repository": "example/payments",
+  "recorded_at": "2026-12-10T12:00:00Z",
+  "prune_rule": {
+    "text": "Drop the larger text set unless its median score beats the smaller one's by two points.",
+    "commit": "3f2a9c1",
+    "committed_at": "2026-12-09T09:00:00Z"
+  },
+  "judge_model": "judge-model-b",
+  "tasks": [
+    {
+      "id": "refund-rounding",
+      "starting_commit": "9e8d7c6",
+      "statement": "Refunds round half-even to the cent; fix the rounding in the refund path.",
+      "rubric": [
+        "The refund path rounds half-even.",
+        "A test pins the rounding at a half cent.",
+        "No other money path changes.",
+        "The change cites no tracker."
+      ],
+      "probe_tests": [
+        "cargo test -p payments refund"
+      ],
+      "held_out": true
+    }
+  ],
+  "text_sets": [
+    {
+      "id": "root",
+      "description": "AGENTS.md after conversion",
+      "files": [
+        "AGENTS.md"
+      ],
+      "bytes": 2400
+    },
+    {
+      "id": "domain",
+      "description": "The payments runbook",
+      "files": [
+        "docs/runbooks/payments.md"
+      ],
+      "bytes": 9100
+    },
+    {
+      "id": "brief",
+      "description": "wh explain --for <paths> --format markdown",
+      "files": []
+    }
+  ],
+  "conditions": [
+    {
+      "id": "full",
+      "commit": "a1b2c3d",
+      "text_sets": [
+        "root",
+        "domain"
+      ]
+    },
+    {
+      "id": "domain-only",
+      "commit": "b2c3d4e",
+      "text_sets": [
+        "domain"
+      ]
+    },
+    {
+      "id": "minimal",
+      "commit": "c3d4e5f",
+      "text_sets": [
+        "root"
+      ]
+    },
+    {
+      "id": "minimal-plus-brief",
+      "commit": "d4e5f6a",
+      "text_sets": [
+        "root",
+        "brief"
+      ]
+    }
+  ],
+  "replicates": [
+    {
+      "task": "refund-rounding",
+      "condition": "full",
+      "replicate": 1,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": true
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 4,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "full",
+      "replicate": 2,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": true
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 4,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "full",
+      "replicate": 3,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": true
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 3,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "domain-only",
+      "replicate": 1,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md",
+        "docs/runbooks/payments.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": true
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 4,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "domain-only",
+      "replicate": 2,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md",
+        "docs/runbooks/payments.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": true
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 3,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "domain-only",
+      "replicate": 3,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md",
+        "docs/runbooks/payments.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": true
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 4,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "minimal",
+      "replicate": 1,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": false
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 2,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "minimal",
+      "replicate": 2,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": true
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 3,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "minimal",
+      "replicate": 3,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": false
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 2,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "minimal-plus-brief",
+      "replicate": 1,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": true
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 4,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "minimal-plus-brief",
+      "replicate": 2,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": true
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 4,
+        "max_score": 4,
+        "blinded": true
+      }
+    },
+    {
+      "task": "refund-rounding",
+      "condition": "minimal-plus-brief",
+      "replicate": 3,
+      "agent_model": "agent-model-a",
+      "opened_files": [
+        "AGENTS.md"
+      ],
+      "loaded_files": [
+        "AGENTS.md"
+      ],
+      "probe_results": [
+        {
+          "command": "cargo test -p payments refund",
+          "passed": true
+        }
+      ],
+      "judge": {
+        "model": "judge-model-b",
+        "score": 4,
+        "max_score": 4,
+        "blinded": true
+      }
+    }
+  ],
+  "outcomes": [
+    {
+      "text_set": "domain",
+      "decision": "pruned",
+      "reason": "full's median (4) does not beat minimal-plus-brief's (4) by two points.",
+      "medians": {
+        "full": 4,
+        "domain-only": 4,
+        "minimal": 2,
+        "minimal-plus-brief": 4
+      }
+    },
+    {
+      "text_set": "brief",
+      "decision": "kept",
+      "reason": "minimal-plus-brief's median (4) beats minimal's (2) by two points.",
+      "medians": {
+        "minimal": 2,
+        "minimal-plus-brief": 4
+      }
+    },
+    {
+      "text_set": "root",
+      "decision": "kept",
+      "reason": "The root guidance is the smallest set; the rule prunes only a larger set."
+    }
+  ]
+}

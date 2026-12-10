@@ -537,6 +537,38 @@
           "items": {
             "$ref": "#/$defs/evidence_ref"
           }
+        },
+        "prose": {
+          "$ref": "#/$defs/prose_source"
+        }
+      }
+    },
+    "prose_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The guidance sentence a rule was drafted from (wh change --from-file, or --source-prose path:line[-end]), independent of kind: a rule may serve a principle and still come from a sentence. wh change --accept names it in data.superseded once the rule is proven.",
+      "required": [
+        "path",
+        "line",
+        "text"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/nonempty",
+          "description": "The repository-relative file."
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The last line, when the sentence runs past its first."
+        },
+        "text": {
+          "$ref": "#/$defs/nonempty",
+          "description": "The sentence as written, list markers and emphasis removed."
         }
       }
     },

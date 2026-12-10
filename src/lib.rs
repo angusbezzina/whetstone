@@ -9,6 +9,7 @@ pub mod coverage;
 pub mod domain;
 pub mod execution;
 pub mod gates;
+pub mod guidance;
 pub mod layout;
 mod output;
 pub mod probe;

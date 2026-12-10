@@ -326,6 +326,25 @@ pub struct SourceView {
     pub kind: &'static str,
     pub label: String,
     pub reference: Option<String>,
+    /// The guidance sentence the rule came from, when it came from one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prose: Option<ProseView>,
+}
+
+/// Where a rule's guidance sentence was, and what it said.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProseView {
+    /// `path:line` or `path:line-end`.
+    pub at: String,
+    pub text: String,
+}
+
+/// The guidance a rule came from, as one line: `AGENTS.md:12: "..."`.
+pub fn prose_origin(rule: &Rule) -> Option<ProseView> {
+    rule.source.prose.as_ref().map(|prose| ProseView {
+        at: prose.reference(),
+        text: prose.text.clone(),
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -482,6 +501,9 @@ pub struct SetupStep {
 pub struct Setup {
     pub steps: Vec<SetupStep>,
     pub starters: Vec<StarterView>,
+    /// The guidance the repository already wrote, which onboarding can
+    /// start from; empty when there is none.
+    pub guidance: crate::guidance::Inventory,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -539,6 +561,8 @@ pub struct PageInput<'a> {
     pub proofs: std::collections::BTreeMap<String, crate::proof::FixtureReport>,
     /// Each rule's Git-derived trajectory and live scope/suppression counts, by rule id.
     pub trajectories: std::collections::BTreeMap<String, super::trajectory::RuleTrajectory>,
+    /// The guidance the repository already wrote (`crate::guidance`).
+    pub guidance: crate::guidance::Inventory,
 }
 
 /// How a rule is checked, in plain words.
@@ -647,6 +671,7 @@ fn source(rule: &Rule) -> SourceView {
         kind,
         label: label.into(),
         reference: rule.source.reference.clone(),
+        prose: prose_origin(rule),
     }
 }
 
@@ -1403,6 +1428,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 )
             })
             .collect(),
+        guidance: input.guidance.clone(),
     });
     let summary = format!(
         "{}: {} hard, {} soft",

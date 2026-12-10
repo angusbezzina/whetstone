@@ -492,11 +492,13 @@ pub(super) fn import(
                 kind: RuleSourceKind::Principle,
                 reference: Some(id.clone()),
                 provenance: rule.source.provenance.clone(),
+                prose: None,
             },
             _ => RuleSource {
                 kind: RuleSourceKind::Pack,
                 reference: Some(provenance.clone()),
                 provenance: Vec::new(),
+                prose: None,
             },
         };
         let id = RecordId::new(packed.id.as_str()).ok();

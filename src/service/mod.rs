@@ -19,7 +19,7 @@ use crate::layout::{LayoutError, ProjectLayout};
 
 mod change;
 pub(crate) mod check;
-mod command_line;
+pub(crate) mod command_line;
 mod compile;
 mod dash;
 mod explain;
@@ -426,8 +426,15 @@ pub struct ChangeRequest {
     /// Compile rules from this prose: probed drafts for what names an
     /// enforcer, and the rest returned as needing one.
     pub from_text: Option<String>,
-    /// Compile rules from this file (CONTRIBUTING, a style guide, notes).
-    pub from_file: Option<PathBuf>,
+    /// Compile rules from these files, in order: paths, or globs matched
+    /// against the repository's tracked files.
+    pub from_file: Vec<String>,
+    /// With `from_text` or `from_file`: begin at this candidate (1-based),
+    /// to continue a compile that had more candidates than one request takes.
+    pub start_at: Option<usize>,
+    /// The guidance a hand-drafted rule replaces, as `path:line` or
+    /// `path:line-end`: written as the rule's prose source.
+    pub source_prose: Option<String>,
     /// Draft a rule from a finding: its fingerprint, or `<rule id>@<path[:line]>`.
     pub from_finding: Option<String>,
     /// With `from_finding`: the sweep's findings file.

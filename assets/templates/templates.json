@@ -125,6 +125,37 @@
       "flag": "{flag}\n",
       "pass": "{pass}\n",
       "scope_example": "paths"
+    },
+    {
+      "name": "prose-budget",
+      "summary": "A script under whetstone/checks/prose-budget.sh flags each guidance file under <paths> over <bytes> bytes; draft it with --strength tolerate --tolerate <the files over today> so the count only falls and the rule turns must at zero.",
+      "params": [
+        {
+          "name": "paths",
+          "help": "a glob of the guidance the budget holds, such as '{AGENTS.md,.agents/*.md,docs/**/*.md}'",
+          "required": true
+        },
+        {
+          "name": "bytes",
+          "help": "the most bytes one guidance file may hold",
+          "required": false,
+          "default": "8192"
+        }
+      ],
+      "statement": "No guidance file under {paths} is over {bytes} bytes (unit: files over the per-file budget; the count only falls).",
+      "rationale": "Guidance grows back after it is converted into rules unless something holds it; a per-file budget names the file a person trims. Drafted from the prose-budget template; say why with --rationale.",
+      "paths": [
+        "{paths}"
+      ],
+      "script": {
+        "path": "whetstone/checks/prose-budget.sh",
+        "command": "sh whetstone/checks/prose-budget.sh {bytes}",
+        "text": "#!/bin/sh\n# Whetstone script enforcer, written by `wh change --template prose-budget`.\n# It reads the files in scope from $WH_PATHS and prints `path:1 message` for\n# each one over the byte budget its first argument gives, exits 1 when it\n# found one, 0 when it found none, and 69 when it cannot reach a verdict.\n# Held at tolerate strength, the count of files over the budget only falls.\n# Contract: whetstone/checks/README.md.\nset -u\nlimit=${1:-}\ncase \"$limit\" in\n  ''|*[!0-9]*) echo \"give the byte budget as the first argument\" >&2; exit 69 ;;\nesac\n[ -n \"${WH_PATHS:-}\" ] && [ -r \"$WH_PATHS\" ] || { echo \"WH_PATHS is not readable\" >&2; exit 69; }\nstatus=0\nwhile IFS= read -r path; do\n  [ -f \"$path\" ] || continue\n  bytes=$(wc -c < \"$path\" | tr -d ' ')\n  if [ \"$bytes\" -gt \"$limit\" ]; then\n    echo \"$path:1 is $bytes bytes, over the $limit-byte budget for one guidance file\"\n    status=1\n  fi\ndone < \"$WH_PATHS\"\nexit $status\n"
+      },
+      "flag": "{bytes:over}",
+      "pass": "A short note.\n",
+      "scope_example": "paths",
+      "example_in_scope": true
     }
   ]
 }

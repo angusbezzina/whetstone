@@ -155,6 +155,12 @@ To see which rules do the work, `wh explain <rule>` says when an AST rule last f
 
 You can also seed rules from built-in templates (`wh change --template list`), prose (`--from-file CONTRIBUTING.md`), diffs (`--from-diff HEAD`), findings (`--from-finding <fingerprint>`), or shareable rule packs (`--import-pack rust|typescript|python|<path-or-url>` and `--export-pack`; [schema](references/rule-pack-v2.schema.json)). See [CLI patterns](skills/whetstone/references/cli-patterns.md) for the full recipe reference.
 
+### Onboarding from the guidance you already have
+
+A repository that already wrote its judgment down in AGENTS.md, skills, editor rules or runbooks onboards from that prose. `wh init` lists the tracked guidance (`data.onboarding.guidance`: each file, its bytes and how many candidate rules it holds, agent files first, with the exact compile command), reading only tracked files, skipping vendored trees and counting a symlinked CLAUDE.md once. `wh change --from-file` takes several files and quoted globs (`--from-file AGENTS.md --from-file 'docs/**/*.md'`): every candidate carries its `file`, `line` and `end_line`, `data.files` sums each file (`bytes`, `candidates`, `drafted`, `not_validatable`, `needs_enforcer`, `already_covered`), a file over 256 KiB is named and skipped rather than read in part, and past 64 candidates `data.continue` gives the command that goes on from the next (`--start-at <N>`). A command the prose names is never run: it comes back as `suggested_enforcer` for a person to draft on purpose.
+
+A rule drafted from prose records the sentence in its `source.prose` (path, lines and text), and `--source-prose <file>:<line>` records the same on a rule drafted by hand; `wh explain <rule>` and the rule's view in `wh dash` show it. When the rule is accepted, mechanical and proven by its examples, `wh change --accept` names the prose it makes redundant in `data.superseded` (marked `stale` when the lines no longer say it) and the prose rules it leaves out in `data.unproven_prose`. wh never edits the prose: the host deletes it in a change a person reviews. The `prose-budget` template then holds what remains, per file, at a count that only falls. The [Skill](skills/whetstone/references/onboarding-existing-guidance.md) carries the whole path and ends by recommending an optional blinded ablation of the remaining guidance ([recipe](skills/whetstone/references/guidance-ablation.md), [result schema](references/guidance-ablation-v1.schema.json)), which a host runs and wh never reads.
+
 ---
 
 ## Dashboard and exports

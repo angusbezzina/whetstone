@@ -9,6 +9,57 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Added
+
+- **Onboarding from the guidance a repository already has:**
+  - `wh init --json` lists tracked guidance in `data.onboarding.guidance`
+    (AGENTS.md, CLAUDE.md and GEMINI.md at any depth, `.agents/*.md`,
+    CONTRIBUTING.md, SKILL.md, `.cursor/rules`, `*.mdc`,
+    `.github/copilot-instructions.md`, `.github/instructions`, Markdown under
+    `docs/`): each file's `bytes` and `candidates`, totals, `left_out` and the
+    exact `wh change --from-file ... --preview` command. Vendored trees,
+    fixtures, untracked files and skills `skills-lock.json` installed from
+    elsewhere are skipped, a symlinked CLAUDE.md is counted once, and the
+    guided setup screen shows the totals. Once a rulebook is committed and
+    guidance remains, `wh init` names the optional ablation recipe.
+  - `wh change --from-file` repeats and takes quoted globs over tracked
+    files. Every candidate carries `file`, `line` and `end_line`;
+    `data.files[]` sums each file (`bytes`, `candidates`, `drafted`,
+    `not_validatable`, `needs_enforcer`, `already_covered`, `skipped`), and a
+    file over 256 KiB is named and skipped, never read in part. Past 64
+    candidates, `data.found`, `data.remaining` and `data.continue` page the
+    rest (`--start-at <N>`); no candidate comes back twice. The terminal
+    shows the same table.
+  - A rule drafted from prose records the sentence in `source.prose`
+    (`path`, `line`, `end_line`, `text`); `--source-prose <file>:<line>`
+    records the same on a hand-drafted rule, alongside `--serves`.
+    `wh explain <rule>` prints `From:` and the dashboard's rule view shows it.
+  - `wh change --accept` (and its `--preview`) returns `data.superseded`: for
+    each accepted rule with a prose source, a mechanical enforcer and
+    examples that prove it, the file, lines, prose and rule id, marked
+    `stale` (with `now_at` when found elsewhere) when the lines no longer say
+    it. `data.unproven_prose` names the prose rules left out and why. wh
+    never edits prose.
+  - The `prose-budget` template drafts a `whetstone/checks/` validator that
+    flags each guidance file over a per-file byte budget, held at tolerate
+    so the count only falls.
+  - `references/guidance-ablation-v1.schema.json`: a host-owned record of a
+    blinded guidance ablation, with a worked example; no `wh` command reads
+    or writes it. The Skill gains an existing-repository onboarding path and
+    the ablation recipe.
+
+### Changed
+
+- Prose compilation no longer runs a command the prose names to probe it
+  (a repository's guidance names dev servers, release steps and commands it
+  forbids): such a candidate comes back in `needs_enforcer` with
+  `suggested_enforcer` and a preview a person runs on purpose.
+- Each sentence compiled from a paragraph carries its own line, not the
+  paragraph's first line, and generated blocks (`<!-- generated -->` to
+  `<!-- end generated -->`) are skipped.
+- A drafted rule that runs a held rule's script under another invocation
+  (`sh x.sh`, `bash x.sh`, `./x.sh`) counts as the same check.
+
 ## [0.26.1] - 2026-12-10
 
 ### Added

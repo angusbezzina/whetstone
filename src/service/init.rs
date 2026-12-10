@@ -35,6 +35,9 @@ struct Progress {
     hooks: crate::wire::GitHooks,
     #[serde(skip)]
     onboarding: Start,
+    /// A rulebook is committed.
+    #[serde(skip)]
+    committed: bool,
 }
 
 fn progress(layout: &ProjectLayout, book: Option<&Rulebook>) -> Progress {
@@ -46,6 +49,7 @@ fn progress(layout: &ProjectLayout, book: Option<&Rulebook>) -> Progress {
             hooks: hooks.clone(),
             starters: crate::starter::starters(root),
             catalogue: crate::catalogue::catalogue(root),
+            guidance: crate::guidance::inventory(root),
         },
     );
     let committed = book.is_some_and(|book| book.revision != Revision::Uncommitted);
@@ -56,8 +60,12 @@ fn progress(layout: &ProjectLayout, book: Option<&Rulebook>) -> Progress {
         missing_decisions: onboarding.missing.clone(),
         hooks,
         onboarding,
+        committed,
     }
 }
+
+/// Where the guidance ablation recipe lives, for a host to follow.
+pub const ABLATION_RECIPE: &str = "skills/whetstone/references/guidance-ablation.md";
 
 /// The rulebook in the working tree, `None` when there is none yet.
 fn load(root: &std::path::Path) -> Result<Option<Rulebook>, RulebookError> {
@@ -159,12 +167,36 @@ fn inspection_response(request_id: String, progress: Progress) -> ServiceRespons
             "wh init --action cancel".into(),
         ]
     };
+    let guidance = &progress.onboarding.guidance;
+    // Onboarding can start from the prose the repository already has.
+    if let Some(command) = guidance.command.as_ref().filter(|_| !progress.committed) {
+        response.permitted_actions.push(format!(
+            "compile the existing guidance ({} files, {} candidate rules): {command}",
+            guidance.total_files, guidance.total_candidates
+        ));
+    }
+    // Once a rulebook is committed, guidance that remains can be measured.
+    let ablation = (progress.committed && !guidance.is_empty()).then(|| {
+        format!(
+            "optional: measure whether the {} remaining guidance file(s) earn their context with the guidance ablation recipe ({ABLATION_RECIPE}): about twelve agent runs per task plus judging, run by the host, never by wh",
+            guidance.total_files
+        )
+    });
+    if let Some(next) = &ablation {
+        response.permitted_actions.push(next.clone());
+    }
     response.data = json!({
         "progress": progress,
         "onboarding": progress.onboarding,
         "inspection_writes": [],
         "read_only": true,
     });
+    if let Some(next) = ablation {
+        response.data["onboarding"]["guidance"]["ablation"] = json!({
+            "recipe": ABLATION_RECIPE,
+            "next": next,
+        });
+    }
     response
 }
 

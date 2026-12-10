@@ -64,12 +64,37 @@ fn sorted(mut items: Vec<&str>) -> Vec<&str> {
 /// enforcer is a script that reads `$WH_RULE` and so checks each rule apart.
 /// `reads_rule_id` says whether the script at a repository path reads it.
 pub fn same_check(a: &Rule, b: &Rule, reads_rule_id: &dyn Fn(&str) -> bool) -> bool {
-    a.enforcer == b.enforcer
+    same_enforcer(&a.enforcer, &b.enforcer)
         && a.mode == b.mode
         && sorted(a.paths.iter().map(String::as_str).collect())
             == sorted(b.paths.iter().map(String::as_str).collect())
         && sorted(a.exclusions()) == sorted(b.exclusions())
         && !a.enforcer.script().is_some_and(reads_rule_id)
+}
+
+/// Whether two enforcers run the same check: equal, or commands that differ
+/// only in how a script is invoked (`sh x.sh`, `bash x.sh`, `./x.sh`).
+pub fn same_enforcer(a: &crate::domain::Enforcer, b: &crate::domain::Enforcer) -> bool {
+    use crate::domain::Enforcer;
+    match (a, b) {
+        (
+            Enforcer::Test { command: a } | Enforcer::Validator { command: a },
+            Enforcer::Test { command: b } | Enforcer::Validator { command: b },
+        ) => a == b || invocation(a) == invocation(b),
+        _ => a == b,
+    }
+}
+
+/// A command with a shell prefix and a leading `./` dropped from a script.
+fn invocation(command: &str) -> String {
+    let mut words = command.split_whitespace().collect::<Vec<_>>();
+    if words.len() > 1 && matches!(words[0], "sh" | "bash" | "zsh") && !words[1].starts_with('-') {
+        words.remove(0);
+    }
+    if let Some(first) = words.first_mut() {
+        *first = first.trim_start_matches("./");
+    }
+    words.join(" ")
 }
 
 /// Whether the script at `script` (a repository path under `project_root`)
@@ -257,6 +282,25 @@ pub fn sentence(candidates: &[Candidate]) -> Option<String> {
         "Worth retiring: {listed}. A person decides: {} (wh explain {} for the reason).",
         first.retire, first.rule
     ))
+}
+
+#[cfg(test)]
+mod same_check_tests {
+    use super::invocation;
+
+    #[test]
+    fn a_script_is_one_check_however_it_is_invoked() {
+        for command in [
+            "sh whetstone/checks/a.sh",
+            "bash whetstone/checks/a.sh",
+            "./whetstone/checks/a.sh",
+            "whetstone/checks/a.sh",
+        ] {
+            assert_eq!(invocation(command), "whetstone/checks/a.sh", "{command}");
+        }
+        assert_eq!(invocation("sh -c 'x'"), "sh -c 'x'");
+        assert_eq!(invocation("cargo test"), "cargo test");
+    }
 }
 
 #[cfg(test)]

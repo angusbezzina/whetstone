@@ -69,6 +69,8 @@ pub struct Start {
     /// Packs in `whetstone/principles/` that could not be loaded, and why.
     pub refused_packs: Vec<crate::catalogue::RefusedPack>,
     pub starters: Vec<StarterView>,
+    /// The guidance the repository already wrote (`crate::guidance`).
+    pub guidance: crate::guidance::Inventory,
 }
 
 /// Inputs the service computes before projecting.
@@ -77,6 +79,8 @@ pub struct ProjectionInput {
     pub starters: Vec<crate::starter::Starter>,
     /// The principle packs the onboarding picker offers.
     pub catalogue: crate::catalogue::Catalogue,
+    /// The guidance the repository already wrote.
+    pub guidance: crate::guidance::Inventory,
 }
 
 /// Where in the gate ladder a rule runs.
@@ -221,6 +225,7 @@ pub fn onboarding(book: Option<&Rulebook>, input: ProjectionInput) -> (bool, Sta
             .iter()
             .map(|starter| starter_view(starter, rule_ids.contains(&starter.id)))
             .collect(),
+        guidance: input.guidance,
     };
     (established, onboarding)
 }

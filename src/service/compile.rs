@@ -12,14 +12,15 @@ use serde_json::json;
 
 use crate::compile::{self, Candidate};
 use crate::domain::{
-    Batch, Enforcer, ExampleVerdict, RecordId, Rule, RuleExample, RuleSource, RuleSourceKind,
-    Strength, RULE_SCHEMA_V2,
+    Batch, Enforcer, ExampleVerdict, ProseSource, RecordId, Rule, RuleExample, RuleSource,
+    RuleSourceKind, Strength, RULE_SCHEMA_V2,
 };
 use crate::layout::ProjectLayout;
 use crate::rulebook::{self, RuleEntry, Rulebook, RulebookError, RULEBOOK_PATH};
 
 use super::change::{draft, probes_json, rulebook_unreadable, Probed, Probing};
 use super::check::findings;
+use super::command_line::quote;
 use super::{ChangeKind, ChangeRequest, ServiceResponse, ServiceState};
 
 /// Where the candidates came from, for rationales and provenance.
@@ -29,6 +30,27 @@ struct Origin {
     kind: RuleSourceKind,
     /// For a finding: the flagged line as `(path, text)`, kept as an example.
     flagged: Option<(String, String)>,
+}
+
+/// One prose input: a file named to `--from-file`, or the given text.
+struct Input {
+    /// The repository-relative path, or `the given text`.
+    label: String,
+    bytes: u64,
+    /// The text, unless the input was skipped.
+    text: Option<String>,
+    /// Why the input was not read.
+    skipped: Option<String>,
+}
+
+/// What one input yielded in this request.
+#[derive(Default)]
+struct Tally {
+    candidates: usize,
+    drafted: usize,
+    not_validatable: usize,
+    needs_enforcer: usize,
+    already_covered: usize,
 }
 
 fn needs(request_id: String, question: String) -> ServiceResponse {
@@ -64,85 +86,117 @@ pub(super) fn compile(
         }
         Err(error) => return rulebook_unreadable(request_id, &error),
     };
-    let (origin, candidates) = if let Some(finding) = request.from_finding.as_deref() {
+    let (origins, inputs, unmatched, found) = if let Some(finding) = request.from_finding.as_deref()
+    {
         match from_finding(layout, &book, finding, request.findings.as_deref()) {
-            Ok(found) => found,
+            Ok((origin, candidates)) => {
+                let input = Input {
+                    label: origin.label.clone(),
+                    bytes: 0,
+                    text: None,
+                    skipped: None,
+                };
+                let found = candidates
+                    .into_iter()
+                    .map(|candidate| (0, candidate))
+                    .collect::<Vec<_>>();
+                (vec![origin], vec![input], Vec::new(), found)
+            }
             Err(question) => return needs(request_id, question),
         }
     } else {
-        let (label, text) = match read_prose(root, request) {
+        let (inputs, unmatched) = match read_inputs(root, request) {
             Ok(read) => read,
             Err(question) => return needs(request_id, question),
         };
-        (
-            Origin {
-                label,
+        let origins = inputs
+            .iter()
+            .map(|input| Origin {
+                label: input.label.clone(),
                 kind: RuleSourceKind::Prose,
                 flagged: None,
-            },
-            compile::candidates(root, &text),
-        )
+            })
+            .collect::<Vec<_>>();
+        let found = inputs
+            .iter()
+            .enumerate()
+            .flat_map(|(index, input)| {
+                input
+                    .text
+                    .as_deref()
+                    .map(|text| compile::candidates(root, text))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |candidate| (index, candidate))
+            })
+            .collect::<Vec<_>>();
+        (origins, inputs, unmatched, found)
     };
-    if candidates.is_empty() {
+    let label = source_label(&inputs);
+    if found.is_empty() {
+        let skipped = inputs
+            .iter()
+            .filter_map(|input| {
+                input
+                    .skipped
+                    .as_ref()
+                    .map(|why| format!(" {} {why}.", input.label))
+            })
+            .collect::<String>();
         return needs(
             request_id,
             format!(
-                "{} holds no rule: no list item and no sentence that says must, never, should, avoid or prefer.",
-                origin.label
+                "{label} holds no rule: no list item and no sentence that says must, never, should, avoid or prefer.{skipped}"
             ),
         );
     }
+    // A bounded page of candidates per request, in a stable order (the
+    // files as given, then line), so a continue offset is a plain index.
+    let start = request.start_at.unwrap_or(1).max(1);
+    if start > found.len() {
+        return needs(
+            request_id,
+            format!(
+                "{label} holds {} candidate(s); --start-at {start} is past the last one.",
+                found.len()
+            ),
+        );
+    }
+    let end = (start - 1 + compile::MAX_CANDIDATES).min(found.len());
+    let page = &found[start - 1..end];
+    let remaining = found.len() - end;
 
     let mut after = book.clone();
     let mut taken = BTreeSet::new();
+    let mut tallies = inputs.iter().map(|_| Tally::default()).collect::<Vec<_>>();
     let mut drafts = Vec::new();
     let mut probes = Vec::new();
     let mut unvalidated = Vec::new();
     let mut needs_enforcer = Vec::new();
     let mut already = Vec::new();
-    for candidate in &candidates {
+    for (index, candidate) in page {
+        let origin = &origins[*index];
+        let tally = &mut tallies[*index];
+        tally.candidates += 1;
         let Some(enforcer) = candidate.enforcer.clone() else {
             let id = fresh_id(&after, &mut taken, &candidate.prose);
-            let paths = candidate
-                .paths
-                .iter()
-                .map(|path| format!(" --path '{path}'"))
-                .collect::<String>();
-            let preview = format!(
-                "wh change --kind rule --record-id {} --content {:?} --rationale <why> --strength {}{paths} --ast '<query with @match>' --language <rust|typescript|python> --flag-example '<code it must flag>' --flag-path <file> --pass-example '<code it must pass>' --pass-path <file> --preview",
-                id.as_str(),
-                candidate.prose,
-                candidate.strength.label()
-            );
-            needs_enforcer.push(json!({
-                "line": candidate.line,
-                "prose": candidate.prose,
-                "strength": candidate.strength.label(),
-                "paths": candidate.paths,
-                "suggested_record_id": id.as_str(),
-                "examples": {"flag": [], "pass": []},
-                "templates": crate::templates::list()
-                    .into_iter()
-                    .map(|template| json!({
-                        "name": template.name,
-                        "summary": template.summary,
-                        "params": template.params,
-                        "preview": format!("{} --record-id {}", template.command, id.as_str()),
-                    }))
-                    .collect::<Vec<_>>(),
-                "preview": preview,
-                "next": format!(
-                    "Give it an enforcer and a flag and a pass example, then preview until both hold and the repository's matches are the ones intended: {preview}. A template may fit (templates[].preview). A sentence that holds several checks becomes several narrow should rules, each with --serves <principle id>. When no lint code or AST query fits, write a script under whetstone/checks (see whetstone/checks/README.md); only for judgement left after splitting out mechanical checks, draft a should rubric (--rubric-scope and 3-7 --criterion questions with pass/flag examples)."
-                ),
-            }));
+            needs_enforcer.push(needs_entry(candidate, origin, &id, None));
+            tally.needs_enforcer += 1;
             continue;
         };
-        let rule = rule_of(candidate, enforcer, &origin);
+        let rule = rule_of(candidate, enforcer, origin);
         // Compiling the same prose again finds the rules it already wrote.
         if let Some(existing) = after.rules.iter().find(|entry| {
             entry.rule.statement == rule.statement && entry.rule.enforcer == rule.enforcer
         }) {
-            already.push(json!({"line": candidate.line, "prose": candidate.prose, "record_id": existing.id.as_str()}));
+            already.push(json!({
+                "file": origin.label,
+                "line": candidate.line,
+                "end_line": candidate.end_line,
+                "prose": candidate.prose,
+                "record_id": existing.id.as_str(),
+            }));
+            tally.already_covered += 1;
             continue;
         }
         // A sentence whose check a held rule already runs is not drafted
@@ -153,17 +207,49 @@ pub(super) fn compile(
             })
         }) {
             already.push(json!({
+                "file": origin.label,
                 "line": candidate.line,
+                "end_line": candidate.end_line,
                 "prose": candidate.prose,
                 "record_id": existing.id.as_str(),
                 "reason": format!("{} already runs this check", existing.id.as_str()),
             }));
+            tally.already_covered += 1;
+            continue;
+        }
+        // Prose that names a held rule's command or script is that rule's,
+        // whatever paths each covers.
+        if let Some(existing) = after
+            .rules
+            .iter()
+            .find(|entry| crate::retire::same_enforcer(&entry.rule.enforcer, &rule.enforcer))
+            .filter(|_| !matches!(rule.enforcer, Enforcer::Ast { .. }))
+        {
+            already.push(json!({
+                "file": origin.label,
+                "line": candidate.line,
+                "end_line": candidate.end_line,
+                "prose": candidate.prose,
+                "record_id": existing.id.as_str(),
+                "reason": format!("{} already runs this enforcer, on its own paths", existing.id.as_str()),
+            }));
+            tally.already_covered += 1;
             continue;
         }
         let id = fresh_id(&after, &mut taken, &candidate.prose);
+        // A command the prose names is a suggestion: prose names commands
+        // that are not checks (a dev server, a release step), so wh never
+        // runs one it read without a person drafting it on purpose.
+        if candidate.names_a_command() {
+            needs_enforcer.push(needs_entry(candidate, origin, &id, Some(&rule.enforcer)));
+            tally.needs_enforcer += 1;
+            continue;
+        }
         let report = crate::probe::probe(layout, &id, &rule);
         let summary = json!({
+            "file": origin.label,
             "line": candidate.line,
+            "end_line": candidate.end_line,
             "prose": candidate.prose,
             "record_id": id.as_str(),
             "strength": candidate.strength.label(),
@@ -174,6 +260,7 @@ pub(super) fn compile(
         });
         if !report.validatable && !request.allow_unvalidated {
             unvalidated.push(summary);
+            tally.not_validatable += 1;
             continue;
         }
         match RuleEntry::new(id.clone(), rule.clone()) {
@@ -182,22 +269,61 @@ pub(super) fn compile(
         }
         probes.push(Probed { id, rule, report });
         drafts.push(summary);
+        tally.drafted += 1;
     }
-    let summary = format!(
-        "{} rule(s) found in {}: {} probed draft(s) {}, {} not validatable here, {} need an enforcer, {} already in the rulebook. Nothing takes force until a person accepts it.",
-        candidates.len(),
-        origin.label,
+    let continue_command = (remaining > 0).then(|| continue_command(request, end + 1));
+    let files = inputs
+        .iter()
+        .zip(&tallies)
+        .map(|(input, tally)| {
+            let mut entry = json!({
+                "path": input.label,
+                "bytes": input.bytes,
+                "candidates": tally.candidates,
+                "drafted": tally.drafted,
+                "not_validatable": tally.not_validatable,
+                "needs_enforcer": tally.needs_enforcer,
+                "already_covered": tally.already_covered,
+            });
+            if let Some(why) = &input.skipped {
+                entry["skipped"] = json!(why);
+            }
+            entry
+        })
+        .collect::<Vec<_>>();
+    let mut summary = format!(
+        "{} rule(s) found in {label}: {} probed draft(s) {}, {} not validatable here, {} need an enforcer, {} already in the rulebook. Nothing takes force until a person accepts it.",
+        page.len(),
         drafts.len(),
         if request.preview { "would be written" } else { "written" },
         unvalidated.len(),
         needs_enforcer.len(),
         already.len()
     );
+    if continue_command.is_some() {
+        summary.push_str(&format!(
+            " {remaining} more candidate(s) follow, from candidate {}: data.continue is the command that goes on.",
+            end + 1
+        ));
+    }
+    let skipped = inputs
+        .iter()
+        .filter(|input| input.skipped.is_some())
+        .count();
+    if skipped > 0 {
+        summary.push_str(&format!(" {skipped} file(s) skipped (data.files)."));
+    }
     let data = |written: bool| {
         json!({
-            "source": origin.label,
+            "source": label,
             "path": RULEBOOK_PATH,
-            "candidates": candidates.len(),
+            "candidates": page.len(),
+            "found": found.len(),
+            "start_at": start,
+            "remaining": remaining,
+            "continue": continue_command,
+            "files": files,
+            "unmatched": unmatched,
             "drafts": drafts,
             "not_validatable": unvalidated,
             "needs_enforcer": needs_enforcer,
@@ -211,6 +337,9 @@ pub(super) fn compile(
             ServiceResponse::new(request_id, "change", ServiceState::NeedsInput, summary);
         response.blocking_questions =
             vec!["Name an enforcer for each rule that needs one, then draft it with wh change --kind rule.".into()];
+        if let Some(command) = &continue_command {
+            response.permitted_actions = vec![command.clone()];
+        }
         response.data = data(false);
         return response;
     }
@@ -235,13 +364,126 @@ pub(super) fn compile(
         "for each needs_enforcer entry: name an enforcer and draft it with wh change --kind rule"
             .into(),
     ];
+    if let Some(command) = &continue_command {
+        response.permitted_actions.push(command.clone());
+    }
     super::change::set_data(&mut response, data(!request.preview));
     response.data["probes"] = probes_json(&probed);
     response
 }
 
-/// The prose to compile and what to call it.
-fn read_prose(root: &Path, request: &ChangeRequest) -> Result<(String, String), String> {
+/// A candidate that needs an enforcer, or (with `suggested`) whose
+/// enforcer is a command the prose names, which a person drafts on purpose.
+fn needs_entry(
+    candidate: &Candidate,
+    origin: &Origin,
+    id: &RecordId,
+    suggested: Option<&Enforcer>,
+) -> serde_json::Value {
+    let paths = candidate
+        .paths
+        .iter()
+        .map(|path| format!(" --path {}", quote(path)))
+        .collect::<String>();
+    let source = format!(
+        " --source-prose {}",
+        quote(&prose_reference(&origin.label, candidate))
+    );
+    let source = if origin.kind == RuleSourceKind::Prose && origin.label != GIVEN_TEXT {
+        source
+    } else {
+        String::new()
+    };
+    let enforcer = match suggested {
+        Some(Enforcer::Test { command }) => format!(
+            " --test {} --flag-fixture <dir> --pass-fixture <dir>",
+            quote(command)
+        ),
+        Some(Enforcer::Validator { command }) => format!(
+            " --validator {} --flag-fixture <dir> --pass-fixture <dir>",
+            quote(command)
+        ),
+        _ => " --ast '<query with @match>' --language <rust|typescript|python> --flag-example '<code it must flag>' --flag-path <file> --pass-example '<code it must pass>' --pass-path <file>".to_string(),
+    };
+    let preview = format!(
+        "wh change --kind rule --record-id {} --content {} --rationale <why> --strength {}{paths}{source}{enforcer} --preview",
+        id.as_str(),
+        quote(&candidate.prose),
+        candidate.strength.label()
+    );
+    let mut entry = json!({
+        "file": origin.label,
+        "line": candidate.line,
+        "end_line": candidate.end_line,
+        "prose": candidate.prose,
+        "strength": candidate.strength.label(),
+        "paths": candidate.paths,
+        "suggested_record_id": id.as_str(),
+        "examples": {"flag": [], "pass": []},
+        "templates": crate::templates::list()
+            .into_iter()
+            .map(|template| json!({
+                "name": template.name,
+                "summary": template.summary,
+                "params": template.params,
+                "preview": format!("{} --record-id {}", template.command, id.as_str()),
+            }))
+            .collect::<Vec<_>>(),
+        "preview": preview,
+        "next": format!(
+            "Give it an enforcer and a flag and a pass example, then preview until both hold and the repository's matches are the ones intended: {preview}. A template may fit (templates[].preview). A sentence that holds several checks becomes several narrow should rules, each with --serves <principle id>. When no lint code or AST query fits, write a script under whetstone/checks (see whetstone/checks/README.md); only for judgement left after splitting out mechanical checks, draft a should rubric (--rubric-scope and 3-7 --criterion questions with pass/flag examples)."
+        ),
+    });
+    if let Some(enforcer) = suggested {
+        entry["suggested_enforcer"] = json!(enforcer);
+        entry["inferred"] = json!(candidate.inferred);
+        entry["reason"] = json!(
+            "The prose names this command; wh never runs a command it read in prose. If it is the check, draft it with preview and a flag and a pass fixture."
+        );
+    }
+    entry
+}
+
+/// The label for what was compiled: one file's path, or the paths joined.
+fn source_label(inputs: &[Input]) -> String {
+    match inputs {
+        [one] => one.label.clone(),
+        _ => inputs
+            .iter()
+            .map(|input| input.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// The same request from candidate `start` (1-based) on.
+fn continue_command(request: &ChangeRequest, start: usize) -> String {
+    let mut command = vec!["wh".to_string(), "change".to_string()];
+    if request.kind == Some(ChangeKind::Rule) {
+        command.extend(["--kind".into(), "rule".into()]);
+    }
+    if let Some(text) = &request.from_text {
+        command.extend(["--from-text".into(), quote(text)]);
+    }
+    for file in &request.from_file {
+        command.extend(["--from-file".into(), quote(file)]);
+    }
+    if request.allow_unvalidated {
+        command.push("--allow-unvalidated".into());
+    }
+    if request.preview {
+        command.push("--preview".into());
+    }
+    command.extend(["--start-at".into(), start.to_string()]);
+    command.join(" ")
+}
+
+const GIVEN_TEXT: &str = "the given text";
+
+/// The prose to compile: the given text, or each file named, in order.
+/// A glob is matched against the repository's tracked files. A file that
+/// cannot be read whole is reported, never read in part.
+fn read_inputs(root: &Path, request: &ChangeRequest) -> Result<(Vec<Input>, Vec<String>), String> {
     if let Some(text) = request.from_text.as_deref() {
         if text.trim().is_empty() {
             return Err("--from-text is empty.".into());
@@ -249,30 +491,115 @@ fn read_prose(root: &Path, request: &ChangeRequest) -> Result<(String, String), 
         if text.len() > compile::MAX_INPUT_BYTES {
             return Err("--from-text is larger than 256 KiB; pass a file instead.".into());
         }
-        return Ok(("the given text".into(), text.to_string()));
+        return Ok((
+            vec![Input {
+                label: GIVEN_TEXT.into(),
+                bytes: text.len() as u64,
+                text: Some(text.to_string()),
+                skipped: None,
+            }],
+            Vec::new(),
+        ));
     }
-    let path = request
-        .from_file
-        .as_deref()
-        .ok_or_else(|| "Name the prose with --from-text or --from-file.".to_string())?;
-    let full = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
+    if request.from_file.is_empty() {
+        return Err("Name the prose with --from-text or --from-file.".into());
+    }
+    let tracked = std::cell::OnceCell::new();
+    let mut seen = BTreeSet::new();
+    let mut inputs = Vec::new();
+    let mut unmatched = Vec::new();
+    for pattern in &request.from_file {
+        let paths = if pattern.contains(['*', '?', '[', '{']) {
+            let tracked = tracked.get_or_init(|| crate::guidance::tracked_files(root));
+            let matched = tracked
+                .iter()
+                .filter(|path| crate::domain::entry_point_matches(pattern, path))
+                .map(|path| root.join(path))
+                .collect::<Vec<_>>();
+            if matched.is_empty() {
+                unmatched.push(pattern.clone());
+            }
+            matched
+        } else {
+            let path = Path::new(pattern);
+            vec![if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.join(path)
+            }]
+        };
+        for full in paths {
+            // A link and the file it points at are one input.
+            let canonical = std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
+            if !seen.insert(canonical.clone()) {
+                continue;
+            }
+            let shown = canonical
+                .strip_prefix(std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+                .or_else(|_| full.strip_prefix(root))
+                .unwrap_or(&full)
+                .display()
+                .to_string();
+            inputs.push(read_input(&canonical, shown));
+        }
+    }
+    if inputs.iter().all(|input| input.text.is_none()) {
+        let mut reasons = inputs
+            .iter()
+            .filter_map(|input| {
+                input
+                    .skipped
+                    .as_ref()
+                    .map(|why| format!("{} {why}", input.label))
+            })
+            .collect::<Vec<_>>();
+        reasons.extend(
+            unmatched
+                .iter()
+                .map(|pattern| format!("{pattern} matches no tracked file")),
+        );
+        return Err(format!("No prose to compile: {}.", reasons.join("; ")));
+    }
+    Ok((inputs, unmatched))
+}
+
+fn read_input(full: &Path, label: String) -> Input {
+    let skipped = |bytes: u64, why: String| Input {
+        label: label.clone(),
+        bytes,
+        text: None,
+        skipped: Some(why),
     };
-    let metadata = std::fs::metadata(&full)
-        .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
-    if metadata.len() > compile::MAX_INPUT_BYTES as u64 {
-        return Err(format!("{} is larger than 256 KiB.", path.display()));
+    let metadata = match std::fs::metadata(full) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return skipped(0, "is not a file".into()),
+        Err(error) => return skipped(0, format!("could not be read: {error}")),
+    };
+    let bytes = metadata.len();
+    if bytes > compile::MAX_INPUT_BYTES as u64 {
+        return skipped(
+            bytes,
+            format!("is {bytes} bytes, larger than the 256 KiB a file may be; split it or name its parts"),
+        );
     }
-    let text = std::fs::read_to_string(&full)
-        .map_err(|error| format!("{} is not text: {error}", path.display()))?;
-    let label = full
-        .strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string();
-    Ok((label, text))
+    match std::fs::read_to_string(full) {
+        Ok(text) => Input {
+            label,
+            bytes,
+            text: Some(text),
+            skipped: None,
+        },
+        Err(error) => skipped(bytes, format!("is not text: {error}")),
+    }
+}
+
+/// `path:line`, or `path:line-end` for prose over several lines.
+fn prose_reference(label: &str, candidate: &Candidate) -> String {
+    if candidate.end_line > candidate.line {
+        format!("{label}:{}-{}", candidate.line, candidate.end_line)
+    } else {
+        format!("{label}:{}", candidate.line)
+    }
 }
 
 /// A rule id the rulebook does not hold yet (nor its retired list), from the
@@ -313,9 +640,19 @@ fn fresh_id(book: &Rulebook, taken: &mut BTreeSet<String>, prose: &str) -> Recor
 fn rule_of(candidate: &Candidate, enforcer: Enforcer, origin: &Origin) -> Rule {
     let statement = candidate.prose.chars().take(500).collect::<String>();
     let reference = match origin.kind {
-        RuleSourceKind::Prose => format!("{}:{}", origin.label, candidate.line),
+        RuleSourceKind::Prose => prose_reference(&origin.label, candidate),
         _ => origin.label.clone(),
     };
+    // The sentence and where it was, so the line it replaces can be found
+    // again; given text has no file to point at.
+    let prose = (origin.kind == RuleSourceKind::Prose && origin.label != GIVEN_TEXT).then(|| {
+        Box::new(ProseSource {
+            path: origin.label.clone(),
+            line: candidate.line,
+            end_line: (candidate.end_line > candidate.line).then_some(candidate.end_line),
+            text: candidate.prose.chars().take(2_000).collect(),
+        })
+    });
     Rule {
         schema: RULE_SCHEMA_V2.into(),
         tolerated: None,
@@ -345,6 +682,7 @@ fn rule_of(candidate: &Candidate, enforcer: Enforcer, origin: &Origin) -> Rule {
             kind: origin.kind,
             reference: Some(reference.chars().take(300).collect()),
             provenance: Vec::new(),
+            prose,
         },
         paths: candidate.paths.clone(),
         sweep: None,
@@ -439,6 +777,7 @@ fn from_finding(
     };
     let candidate = Candidate {
         line: line.unwrap_or(0),
+        end_line: line.unwrap_or(0),
         prose: format!(
             "{}{}",
             rule.statement,

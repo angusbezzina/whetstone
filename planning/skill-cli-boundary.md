@@ -207,7 +207,14 @@ the rulebook and the workflow. Whetstone keeps no second trust root.
 - `--preview` shows the exact effect and writes nothing;
 - `--from-text <text>` and `--from-file <file>` compile prose into probed
   drafts where the text names its enforcer, and return the rest as needing
-  one;
+  one. `--from-file` repeats and takes quoted globs over tracked files; each
+  candidate carries its file and lines, `data.files` sums each file, and past
+  64 candidates `data.continue` (`--start-at <N>`) goes on from the next. A
+  command the prose names is returned as `suggested_enforcer` and never run.
+  A drafted rule records its sentence in `source.prose`;
+  `--source-prose <file>:<line>` records the same by hand, and `--accept`
+  names the prose a proven, mechanical rule replaces in `data.superseded`.
+  wh never edits prose;
 - `--from-finding <fingerprint>` drafts a must rule from a finding that
   keeps coming back;
 - `--import-pack <file, URL, or rust, typescript or python>` imports a rule
@@ -301,9 +308,10 @@ Three hosts ship with Whetstone, and all three use only the contracts above:
 
 Whetstone remains 100% stateless (no database, no daemon, no model calls, and
 no blended health score; `wh act` stays frozen). To let external hosts (Messo,
-CI workflows, agent sessions) measure longitudinal **rule value** and
-**validation quality** without storing state in `wh`, two additive host-owned
-schemas live under `references/`:
+CI workflows, agent sessions) measure longitudinal **rule value**,
+**validation quality** and whether **guidance earns its context** without
+storing state in `wh`, three additive host-owned schemas live under
+`references/`. No `wh` command reads or writes any of them:
 
 - **[finding-outcome-v1.schema.json](../references/finding-outcome-v1.schema.json):**
   Keyed by `(rule, rule_digest, fingerprint, subjectDigest)`, using a 5-state
@@ -320,6 +328,16 @@ schemas live under `references/`:
   so hosts can run held-out calibration (Cohen's kappa, flag precision,
   `unsure` rate, discriminability) whenever a rubric's digest or judge model
   changes.
+- **[guidance-ablation-v1.schema.json](../references/guidance-ablation-v1.schema.json):**
+  One blinded ablation of a repository's remaining guidance (the Skill's
+  `references/guidance-ablation.md`): the held-out tasks with their rubric and
+  probe tests, the prune rule and the commit that recorded it before the
+  first run, the conditions (each a commit differing only in guidance text),
+  per replicate the files the agent actually opened, the probe results and
+  the blinded judge's score with the judge model named, and the outcome per
+  text set (`kept` or `pruned`, and why under the rule). The host runs every
+  agent and judge; `wh init` only names the recipe once a rulebook is
+  committed and guidance remains.
 
 ### Native GitHub Forge metrics & feedback boundary
 
