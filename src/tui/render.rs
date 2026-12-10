@@ -1323,10 +1323,18 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
         lines.push(indented_divider(app, width));
         lines.push(Line::from(""));
 
+        let scope_part = r
+            .sweep
+            .scope
+            .map(|scope| format!(" · {scope}"))
+            .unwrap_or_default();
         let priority_text = if r.mode == "active" {
-            format!("{} · P{}", r.sweep.label, r.sweep.priority)
+            format!("{} · P{}{scope_part}", r.sweep.label, r.sweep.priority)
         } else {
-            format!("{} · P{} · {}", r.sweep.label, r.sweep.priority, r.mode)
+            format!(
+                "{} · P{}{} · {}",
+                r.sweep.label, r.sweep.priority, scope_part, r.mode
+            )
         };
         lines.push(Line::from(vec![
             Span::raw("  "),

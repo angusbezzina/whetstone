@@ -22,13 +22,13 @@ Whenever the user asks to **view, inspect, summarize, or audit** the rulebook:
 - **High confidence or silence:** Prefer five trusted rules to fifty noisy ones. Choose native linters and formatters before AST queries; use `ast` only for type-independent structure native tools miss; never use raw regex as an enforcement strategy.
 - **Honest states:** `unknown`, `stale`, `not_run`, `no_evidence`, and `judged_by_host` are never passes. Never claim a green check proves more than the rules that ran.
 - **Machine-readable calls:** Pass `--json` on operational calls (`init`, `change`, `check`, `explain`) to read the `whetstone.command-response.v1` envelope (`state`, `summary`, `blocking_questions`, `permitted_actions`, `data`).
-- **Human governance:** A rule takes force only when a person commits `whetstone/rulebook.json`. Agents draft changes and stop for human acceptance; never attempt to widen `--sweep-class` or pass `--allow-commands` as an agent.
+- **Human governance:** A rule takes force only when a person commits `whetstone/rulebook.json`. Agents draft changes and stop for human acceptance; never attempt to widen `--sweep-class` or `--sweep-scope`, or pass `--allow-commands` as an agent.
 
 ## Core Workflows
 
 ### 1. Pre-Edit & Pre-PR Decision Brief, Then Checking
 Before editing files, and again before pushing:
-1. Get the decision brief: `wh explain --for <path>... --format markdown` for files in hand, or `wh explain --base <default-branch> --format markdown` for a branch or PR (`--json` for the envelope: `data.rules`, `data.principles`, `data.campaigns`, `data.fallback`). When the user asks what applies, show it **verbatim**.
+1. Get the decision brief: `wh explain --for <path>... --format markdown` for files in hand, or `wh explain --base <default-branch> --format markdown` for a branch or PR (`--json` for the envelope: `data.rules`, `data.rubrics`, `data.principles`, `data.campaigns`, `data.fallback`). When the user asks what applies, show it **verbatim**.
 2. Read it before designing: the **Purpose**, the **Trade-offs in play** (where `X` yields to `Y`, decide for `Y`), each **Principle**'s reason, the **Campaigns** served, the **Judgement** rubrics to grade against, and the **Hard checks** that will run. For a file no rule reads, hold to the purpose and the principle statements in **Uncovered paths**; run bare `wh` for the map when that is not enough.
 3. Check staged changes before commit (`wh check --staged --json`) and branch changes before push (`wh check --base <default-branch> --json`).
 4. On a failed `must` rule: repair the code (never weaken the rule) and recheck with the exact `recheck_command` returned in the finding. On a `tolerate` rule: never raise its tolerated count; lower it when breaks fall (`wh change --kind rule --record-id <id> --tolerate <lower>`).
@@ -76,11 +76,11 @@ Only create a soft rubric for what remains *after* splitting out every mechanica
 
 For copy-pasteable flag recipes (templates, campaigns, categories, `yields-to`, packs, scripts), see [references/cli-patterns.md](references/cli-patterns.md).
 
-### 4. Judging Soft Rubrics
-When `wh explain --for <paths> --json` or `wh check --json` (`data.judgement[]`) surfaces a soft rubric:
-1. Evaluate each numbered criterion independently against the diff within the rubric's `scope`.
+### 4. Judging Soft Rubrics (and Pre-Land Sweep Checks)
+When `wh explain --base <ref> --json` (`data.rubrics[]`, `data.principles[].yields_to`), `wh explain --for <paths> --json`, or `wh check --json` (including `--ci --base <ref> --json` and `--sweep --json`, `data.judgement[]` and `data.tradeoffs[]`) surfaces a soft rubric:
+1. Evaluate each numbered criterion independently against the diff within the rubric's `scope`, recording `rule` and `rule_digest` alongside any active `yields_to` trade-offs.
 2. **Reasoning before verdict:** For every criterion, write brief concrete evidence citing file/line first, then emit `yes` (holds), `no` (flags), or `unsure` (abstain when context is insufficient or matches the criterion's `unsure` clause).
-3. Never treat a rubric as a mechanical pass and never claim it satisfies or blocks a `must` gate.
+3. Never treat a rubric as a mechanical pass and never claim it satisfies or blocks a `must` gate. Mechanical sweep rules declare their permitted edit budget via `--sweep-scope` (`flagged_lines_only`, `same_file_mechanical`, `delete_symbol`, `cross_file`; emitted as `sweepScope` in `findings.json`); only a person widens `--sweep-scope`, and rubrics never carry one.
 
 ### 4b. PR Review Mode ("Review as the Owner")
 When asked to review a branch or PR against the rulebook:

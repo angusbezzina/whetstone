@@ -490,6 +490,7 @@ mod tests {
             batch: None,
             sweep: None,
             sweep_priority: None,
+            sweep_scope: None,
             sweep_unsure: Vec::new(),
         }
     }

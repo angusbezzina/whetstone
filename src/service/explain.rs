@@ -208,6 +208,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "sweep": {
             "class": rule.sweep_class().label(),
             "priority": rule.sweep_priority(),
+            "scope": rule.sweep_scope.map(crate::domain::SweepScope::label),
             "unsure": rule.sweep_unsure,
             "batch": rule.batch.map(crate::domain::Batch::label),
         },
@@ -1258,9 +1259,12 @@ fn render_text(
     );
     let _ = writeln!(
         out,
-        "Sweep: {}, priority {}{}",
+        "Sweep: {}, priority {}{}{}",
         rule.sweep_class().label(),
         rule.sweep_priority(),
+        rule.sweep_scope
+            .map(|scope| format!(", scope {}", scope.label()))
+            .unwrap_or_default(),
         rule.batch
             .map(|batch| format!(", one finding per batch {}", batch.label()))
             .unwrap_or_default()

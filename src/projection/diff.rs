@@ -47,6 +47,7 @@ const FIELD_ORDER: &[&str] = &[
     "source",
     "sweep",
     "sweep_priority",
+    "sweep_scope",
     "sweep_unsure",
 ];
 
@@ -310,6 +311,7 @@ pub fn field_label(field: &str) -> &str {
         "source" => "source",
         "sweep" => "sweep class",
         "sweep_priority" => "sweep priority",
+        "sweep_scope" => "sweep scope",
         "sweep_unsure" => "unsure areas",
         other => other,
     }

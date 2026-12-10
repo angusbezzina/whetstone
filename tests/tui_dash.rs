@@ -1670,3 +1670,46 @@ fn category_inline_editor_sets_and_clears_multiple_owners_and_search_matches_any
         .expect("clarity");
     assert!(cleared_cat.owners.is_empty(), "{cleared_cat:?}");
 }
+
+#[test]
+fn tui_rule_details_display_sweep_scope_from_page_view() {
+    let repo = rich_repo();
+    let root = repo.path();
+
+    let updated = whetstone::service::CommandService.execute(
+        whetstone::service::ServiceRequest::Change(whetstone::service::ChangeRequest {
+            project_dir: root.to_path_buf(),
+            actor: ActorKind::Person,
+            kind: Some(whetstone::service::ChangeKind::Rule),
+            record_id: Some("rule.no-dbg".into()),
+            rule: Some(Box::new(
+                serde_json::from_value(serde_json::json!({"sweep_scope": "same_file_mechanical"}))
+                    .expect("fields"),
+            )),
+            ..whetstone::service::ChangeRequest::default()
+        }),
+    );
+    assert_eq!(
+        updated.state,
+        whetstone::service::ServiceState::Success,
+        "{}",
+        updated.summary
+    );
+
+    let mut app = App::open(root, false, ActorKind::Person).expect("open TUI");
+    app.turn_to(
+        Page::Rule {
+            id: "rule.no-dbg".into(),
+            principle_id: Some("principle.clean-code".into()),
+            category_id: "clarity".into(),
+        },
+        whetstone::tui::anim::TurnDir::Forward,
+    );
+    // Toggle details (D) to inspect the Priority / sweep metadata line.
+    app.handle_key(key(KeyCode::Char('D')));
+    let screen = render_text(&app, 120, 36);
+    assert!(
+        screen.contains("same_file_mechanical"),
+        "TUI rule details must display sweep_scope from PageView:\n{screen}"
+    );
+}

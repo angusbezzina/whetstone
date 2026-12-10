@@ -196,9 +196,13 @@ fn render_rule(out: &mut String, entry: &RuleEntry) {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let sweep_scope = rule
+        .sweep_scope
+        .map(|scope| format!(", scope <code>{}</code>", escape(scope.label())))
+        .unwrap_or_default();
     let _ = write!(
         out,
-        "<dt>Covers</dt><dd>{covers}</dd><dt>Sweep</dt><dd>{}, priority {}</dd><dt>Rule</dt><dd><code>{}</code></dd></dl>",
+        "<dt>Covers</dt><dd>{covers}</dd><dt>Sweep</dt><dd>{}, priority {}{sweep_scope}</dd><dt>Rule</dt><dd><code>{}</code></dd></dl>",
         escape(&rule.sweep_class().label().replace('_', " ")),
         rule.sweep_priority(),
         escape(entry.id.as_str()),

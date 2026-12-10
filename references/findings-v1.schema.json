@@ -41,6 +41,15 @@
         "maximum": 4,
         "description": "0 is most urgent."
       },
+      "sweepScope": {
+        "enum": [
+          "flagged_lines_only",
+          "same_file_mechanical",
+          "delete_symbol",
+          "cross_file"
+        ],
+        "description": "Present when the rule declares `sweep_scope`: the permitted edit budget for an automated fix, narrowest first (absent means `flagged_lines_only`). Enforcing the edit budget stays in the host."
+      },
       "title": {
         "type": "string",
         "description": "The rule's statement and where it flagged."

@@ -297,6 +297,15 @@
           "maximum": 4,
           "description": "How urgent the rule's sweep findings are, 0 (most) to 4; absent means 2."
         },
+        "sweep_scope": {
+          "enum": [
+            "flagged_lines_only",
+            "same_file_mechanical",
+            "delete_symbol",
+            "cross_file"
+          ],
+          "description": "The permitted edit budget for an automated sweep fix, narrowest first; absent means flagged_lines_only. Only a person widens it; invalid on a rubric rule. Whetstone only carries the declaration; enforcing the budget stays in the host."
+        },
         "sweep_unsure": {
           "type": "array",
           "maxItems": 16,
@@ -306,7 +315,7 @@
           "description": "Where the rule's own flags are doubtful; a flag covered here is reported unsure."
         }
       },
-      "description": "A rule. A rubric rule (enforcer kind `rubric`) is should, holds no examples, batch or sweep_unsure, and is judged by a host."
+      "description": "A rule. A rubric rule (enforcer kind `rubric`) is should, holds no examples, batch, sweep_scope or sweep_unsure, and is judged by a host."
     },
     "sweep_unsure": {
       "type": "object",

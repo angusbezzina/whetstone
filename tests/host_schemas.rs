@@ -144,3 +144,38 @@ fn findings_schema_defines_owners_array_beside_owner() {
     assert_eq!(props["owners"]["minItems"], json!(1));
     assert_eq!(props["owners"]["items"]["type"], json!("string"));
 }
+
+#[test]
+fn rulebook_and_findings_schemas_define_additive_sweep_scope_enum() {
+    let expected = json!([
+        "flagged_lines_only",
+        "same_file_mechanical",
+        "delete_symbol",
+        "cross_file"
+    ]);
+    let rulebook_schema: Value =
+        serde_json::from_str(include_str!("../references/rulebook.schema.json"))
+            .expect("valid JSON");
+    assert_eq!(
+        rulebook_schema["$defs"]["rule"]["properties"]["sweep_scope"]["enum"],
+        expected
+    );
+
+    let findings_schema: Value =
+        serde_json::from_str(include_str!("../references/findings-v1.schema.json"))
+            .expect("valid JSON");
+    assert_eq!(
+        findings_schema["items"]["properties"]["sweepScope"]["enum"],
+        expected
+    );
+    let required: Vec<&str> = findings_schema["items"]["required"]
+        .as_array()
+        .expect("required")
+        .iter()
+        .map(|v| v.as_str().expect("string"))
+        .collect();
+    assert!(
+        !required.contains(&"sweepScope"),
+        "sweepScope must stay optional/additive"
+    );
+}

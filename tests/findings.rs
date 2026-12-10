@@ -738,3 +738,52 @@ fn the_ci_scaffold_uses_annotations_and_passes_actionlint() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn sweep_emits_sweep_scope_when_set_and_omits_when_absent() {
+    let temp = repository();
+    let root = temp.path();
+    git(
+        root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/app.git",
+        ],
+    );
+    std::fs::write(root.join("src/a.py"), "print('a')\n").expect("write");
+    std::fs::write(root.join("src/b.py"), "print('b')\n").expect("write");
+
+    let mut scoped = print_rule("should");
+    scoped["paths"] = json!(["src/a.py"]);
+    scoped["sweep_scope"] = json!("same_file_mechanical");
+
+    let mut plain = print_rule("should");
+    plain["paths"] = json!(["src/b.py"]);
+
+    rulebook::add_rule(root, "rule.scoped", "Scoped print.", &scoped);
+    rulebook::add_rule(root, "rule.plain", "Plain print.", &plain);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "rules"]);
+
+    let output = run_with_system_tools(root, &["check", "--sweep"]);
+    assert_eq!(output.status.code(), Some(0));
+    let findings: Vec<Value> = serde_json::from_slice(&output.stdout).expect("findings JSON");
+    assert_eq!(findings.len(), 2, "{findings:?}");
+
+    let scoped_finding = findings
+        .iter()
+        .find(|f| f["responsibility"] == "rule.scoped")
+        .expect("scoped finding");
+    assert_eq!(scoped_finding["sweepScope"], "same_file_mechanical");
+
+    let plain_finding = findings
+        .iter()
+        .find(|f| f["responsibility"] == "rule.plain")
+        .expect("plain finding");
+    assert!(
+        plain_finding.get("sweepScope").is_none(),
+        "findings without sweep_scope must omit sweepScope: {plain_finding}"
+    );
+}

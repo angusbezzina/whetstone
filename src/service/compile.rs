@@ -349,6 +349,7 @@ fn rule_of(candidate: &Candidate, enforcer: Enforcer, origin: &Origin) -> Rule {
         paths: candidate.paths.clone(),
         sweep: None,
         sweep_priority: None,
+        sweep_scope: None,
         sweep_unsure: Vec::new(),
         exclude: None,
         mode: crate::domain::RuleMode::Tree,

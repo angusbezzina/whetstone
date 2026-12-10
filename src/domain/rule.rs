@@ -347,6 +347,43 @@ impl SweepClass {
     }
 }
 
+/// The permitted edit budget for an automated sweep fix, narrowest first.
+/// Absent on a rule means `flagged_lines_only`. Only a person widens it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SweepScope {
+    /// Only the flagged lines themselves may be edited.
+    #[default]
+    FlaggedLinesOnly,
+    /// Mechanical edits confined to the same file.
+    SameFileMechanical,
+    /// Deleting an unused or prohibited symbol and its local bindings.
+    DeleteSymbol,
+    /// Edits that may span multiple files.
+    CrossFile,
+}
+
+impl SweepScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FlaggedLinesOnly => "flagged_lines_only",
+            Self::SameFileMechanical => "same_file_mechanical",
+            Self::DeleteSymbol => "delete_symbol",
+            Self::CrossFile => "cross_file",
+        }
+    }
+
+    /// The edit budget's reach, narrowest first.
+    pub fn reach(self) -> u8 {
+        match self {
+            Self::FlaggedLinesOnly => 0,
+            Self::SameFileMechanical => 1,
+            Self::DeleteSymbol => 2,
+            Self::CrossFile => 3,
+        }
+    }
+}
+
 /// How urgent a rule's sweep findings are when it names none: the middle of
 /// 0 (most urgent) to 4.
 pub const DEFAULT_SWEEP_PRIORITY: u8 = 2;
@@ -511,6 +548,10 @@ pub struct Rule {
     /// means 2. A person's priority on the task downstream still wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sweep_priority: Option<u8>,
+    /// Permitted edit budget for an automated sweep fix; absent means
+    /// `flagged_lines_only`. Only a person widens it; invalid on a rubric.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_scope: Option<SweepScope>,
     /// Where this rule's own flags are doubtful (see [`SweepUnsure`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sweep_unsure: Vec<SweepUnsure>,
@@ -558,6 +599,11 @@ impl Rule {
             if self.sweep_class() == SweepClass::Merge {
                 return Err(DomainError::InvalidField(
                     "a rubric rule cannot take the merge sweep class: no tool proves its fix",
+                ));
+            }
+            if self.sweep_scope.is_some() {
+                return Err(DomainError::InvalidField(
+                    "a rubric rule files no sweep findings, so it cannot take sweep_scope",
                 ));
             }
         }
@@ -648,6 +694,11 @@ impl Rule {
     /// How urgent this rule's sweep findings are (2 when unset).
     pub fn sweep_priority(&self) -> u8 {
         self.sweep_priority.unwrap_or(DEFAULT_SWEEP_PRIORITY)
+    }
+
+    /// Permitted edit budget for an automated sweep fix (`flagged_lines_only` when unset).
+    pub fn sweep_scope(&self) -> SweepScope {
+        self.sweep_scope.unwrap_or_default()
     }
 
     /// Why a flag on `path` with `text` is doubtful, when the rule says so.

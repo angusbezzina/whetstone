@@ -1103,3 +1103,162 @@ fn brief_markdown_and_explain_text_list_every_category_owner() {
         "{explain_text}"
     );
 }
+
+#[test]
+fn explain_base_and_check_ci_and_sweep_surface_structured_rubrics_tradeoffs_and_globbed_paths() {
+    let mut multi = book();
+    // Give the rubric a brace-globbed path pattern (common in TS/JS/monorepos)
+    // and ensure a principle trade-off is active.
+    multi["rules"][2]["paths"] = json!(["apps/{web,api}/src/**/*.{ts,tsx}", "src/**/"]);
+    multi["rules"][0]["strength"] = json!("should");
+    multi["rules"][0]["paths"] = json!(["src/**"]);
+    let repo = Repo::new(&multi);
+    repo.write("apps/api/src/routes/health.ts", "export const ok = true;\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "Add api route"]);
+
+    // Branch change touching a brace-globbed TS file and a Rust file with dbg!
+    repo.git(&["checkout", "--quiet", "-b", "upkeep/sweep-fix"]);
+    repo.write(
+        "apps/web/src/components/Button.tsx",
+        "export function Button() { return null; }\n",
+    );
+    repo.write(
+        "src/main.rs",
+        "fn main() {\n    dbg!(1);\n    let _ = 2;\n}\n",
+    );
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "Touch web component and main"]);
+
+    // 1. wh explain --base main --json: deterministic structured rubrics + tradeoffs.
+    let explain = repo.wh(&["explain", "--base", "main"]);
+    assert_eq!(explain["state"], "success", "{explain}");
+    let rubrics = explain["data"]["rubrics"]
+        .as_array()
+        .expect("data.rubrics array");
+    assert_eq!(rubrics.len(), 1, "{rubrics:?}");
+    let rubric = &rubrics[0];
+    assert_eq!(rubric["id"], "rule.small-functions");
+    assert_eq!(rubric["rule"], "rule.small-functions");
+    let digest = rubric["rule_digest"].as_str().expect("rule_digest");
+    assert!(
+        digest.starts_with("sha256:") && digest.len() == "sha256:".len() + 64,
+        "invalid rule_digest: {digest}"
+    );
+    assert_eq!(rubric["scope"], "the diff's functions");
+    assert_eq!(rubric["criteria"].as_array().expect("criteria").len(), 3);
+    assert_eq!(
+        rubric["matched_paths"],
+        json!(["apps/web/src/components/Button.tsx", "src/main.rs"])
+    );
+    assert_eq!(
+        rubric["yields_to"],
+        json!([{
+            "principle": "principle.finish",
+            "principle_statement": "The statement of principle.finish.",
+            "yields_to": "principle.clear",
+            "yields_to_statement": "The statement of principle.clear.",
+            "reason": "Clarity first."
+        }])
+    );
+    // BriefRule also carries digest.
+    let brief_rubric_rule = explain["data"]["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .find(|r| r["id"] == "rule.small-functions")
+        .expect("rule.small-functions");
+    assert_eq!(brief_rubric_rule["digest"], digest);
+
+    let finish_principle = explain["data"]["principles"]
+        .as_array()
+        .expect("principles")
+        .iter()
+        .find(|p| p["id"] == "principle.finish")
+        .expect("principle.finish");
+    assert_eq!(
+        finish_principle["yields_to"][0]["target"],
+        "principle.clear"
+    );
+    assert_eq!(finish_principle["yields_to"][0]["reason"], "Clarity first.");
+
+    // 2. wh check --ci --base main --json: matches brace-globbed rubric paths,
+    //    surfaces rule_digest + matched_paths + files_in_scope + tradeoffs,
+    //    and never alters exit code.
+    let ci_check = repo.run(&["--json", "check", "--ci", "--base", "main"]);
+    assert_eq!(ci_check.status.code(), Some(0));
+    let ci_env: Value = serde_json::from_slice(&ci_check.stdout).expect("JSON");
+    assert_eq!(ci_env["state"], "success", "{ci_env}");
+    let ci_judgement = ci_env["data"]["judgement"]
+        .as_array()
+        .expect("ci judgement");
+    assert_eq!(ci_judgement.len(), 1, "{ci_judgement:?}");
+    assert_eq!(ci_judgement[0]["id"], "rule.small-functions");
+    assert_eq!(ci_judgement[0]["rule"], "rule.small-functions");
+    assert_eq!(ci_judgement[0]["rule_digest"], digest);
+    assert_eq!(
+        ci_judgement[0]["matched_paths"],
+        json!(["apps/web/src/components/Button.tsx", "src/main.rs"])
+    );
+    assert_eq!(ci_judgement[0]["files_in_scope"], 2);
+    assert_eq!(ci_judgement[0]["yields_to"], rubric["yields_to"]);
+    assert!(
+        ci_env["data"]["tradeoffs"].as_array().is_some_and(|t| t
+            .iter()
+            .any(|item| item["principle"] == "principle.finish"
+                && item["yields_to"] == "principle.clear")),
+        "{ci_env}"
+    );
+
+    // 3. wh check --sweep --json: surfaces applicable rubrics in data.judgement
+    //    and active tradeoffs in data.tradeoffs, while keeping mechanical
+    //    findings.json pure and exit codes unchanged.
+    let sweep_json = repo.run(&["--json", "check", "--sweep"]);
+    assert_eq!(sweep_json.status.code(), Some(0));
+    let sweep_env: Value = serde_json::from_slice(&sweep_json.stdout).expect("JSON");
+    assert_eq!(sweep_env["state"], "success", "{sweep_env}");
+    let sweep_findings = sweep_env["data"]["findings"]
+        .as_array()
+        .expect("sweep findings");
+    assert!(
+        sweep_findings
+            .iter()
+            .all(|f| f["responsibility"] != "rule.small-functions"),
+        "rubrics must never enter mechanical findings.json: {sweep_findings:?}"
+    );
+    assert!(
+        sweep_findings
+            .iter()
+            .any(|f| f["responsibility"] == "rule.no-dbg"),
+        "mechanical should rule still emits findings: {sweep_findings:?}"
+    );
+    let sweep_judgement = sweep_env["data"]["judgement"]
+        .as_array()
+        .expect("sweep judgement");
+    assert_eq!(sweep_judgement.len(), 1, "{sweep_judgement:?}");
+    assert_eq!(sweep_judgement[0]["rule"], "rule.small-functions");
+    assert_eq!(sweep_judgement[0]["rule_digest"], digest);
+    let matched = sweep_judgement[0]["matched_paths"]
+        .as_array()
+        .expect("matched_paths");
+    assert!(matched.contains(&json!("apps/api/src/routes/health.ts")));
+    assert!(matched.contains(&json!("apps/web/src/components/Button.tsx")));
+    assert!(matched.contains(&json!("src/main.rs")));
+    assert_eq!(sweep_judgement[0]["files_in_scope"], matched.len());
+    assert!(
+        sweep_env["data"]["tradeoffs"].as_array().is_some_and(|t| t
+            .iter()
+            .any(|item| item["principle"] == "principle.finish"
+                && item["yields_to"] == "principle.clear")),
+        "{sweep_env}"
+    );
+
+    // Plain `wh check --sweep` prints ONLY the pure mechanical findings.json array.
+    let sweep_plain = repo.run(&["check", "--sweep"]);
+    assert_eq!(sweep_plain.status.code(), Some(0));
+    let plain_findings: Vec<Value> =
+        serde_json::from_slice(&sweep_plain.stdout).expect("findings.json array");
+    assert!(plain_findings
+        .iter()
+        .all(|f| f["responsibility"] != "rule.small-functions"));
+}

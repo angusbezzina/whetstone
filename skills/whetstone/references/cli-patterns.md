@@ -36,7 +36,7 @@ Exact flag patterns for `wh` (all operational calls accept `--json`).
 ```bash
 wh explain --for src/api/handler.rs src/api/routes.rs --format markdown   # files in hand
 wh explain --base main --format markdown                                  # a branch or PR
-wh explain --base main --json                                             # data.rules, data.principles, data.campaigns, data.fallback
+wh explain --base main --json                                             # data.rules, data.rubrics, data.principles, data.campaigns, data.fallback
 ```
 
 ## Review Corrections
@@ -64,6 +64,7 @@ wh change --kind campaign --record-id campaign.<name> --content "<target>" --rat
 wh change --kind category --record-id <name> --owner '@alice' --owner '@bob'   # repeatable, replaces list; any one may answer; --owner none clears
 wh change --kind principle --record-id principle.<name> --content "<principle>" --category <name> --campaign campaign.<name> --yields-to principle.<other> --yields-reason "<why>"
 wh change --kind rule --record-id rule.<id> --tolerate 12
+wh change --kind rule --record-id rule.<id> --sweep-scope same_file_mechanical   # person-only widening; invalid on rubrics
 wh change --retire rule.<id> --rationale "<why retired>"
 wh change --require-served true
 ```

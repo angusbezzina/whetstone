@@ -12,7 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::domain::{ActorKind, Enforcer, RuleExample, RuleSource, Strength, SweepClass};
+use crate::domain::{
+    ActorKind, Enforcer, RuleExample, RuleSource, Strength, SweepClass, SweepScope,
+};
 use crate::layout::{LayoutError, ProjectLayout};
 
 mod change;
@@ -282,6 +284,7 @@ pub struct RuleFields {
     pub batch: Option<BatchField>,
     pub sweep: Option<SweepClass>,
     pub sweep_priority: Option<u8>,
+    pub sweep_scope: Option<SweepScope>,
     pub sweep_unsure: Option<Vec<crate::domain::SweepUnsure>>,
     /// The rule's examples, replacing the ones it has.
     pub examples: Option<Vec<RuleExample>>,
@@ -349,6 +352,9 @@ pub enum ChangeDefinition {
         /// How urgent its sweep findings are, 0 (most) to 4 (2 when absent).
         #[serde(default)]
         sweep_priority: Option<u8>,
+        /// Permitted edit budget for an automated sweep fix (flagged_lines_only when absent).
+        #[serde(default)]
+        sweep_scope: Option<SweepScope>,
         /// Where its own flags are doubtful: findings there say `unsure`.
         #[serde(default)]
         sweep_unsure: Vec<crate::domain::SweepUnsure>,

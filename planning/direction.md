@@ -148,18 +148,24 @@ principles (in categories), rules, validation (hard or soft).
 - `batch` (`by-file`, `by-crate`) groups a sweep's flags into one finding
   per file or crate.
 - Sweep fields: `sweep` (`discuss`, `confirm_first`, `draft_pr`, `merge`;
-  absent is discuss), `sweep_priority` (0 most urgent to 4; default 2) and
-  `sweep_unsure` (paths or a pattern, with a reason). Four classes, narrowest
-  first: discuss (the host posts and asks), confirm_first (a person approves
-  the plan), draft_pr (the host opens the fix as a draft pull request) and
-  merge (decided by the owner on 2026-12-04: the host may open the fix and
-  hand it to its own merge gate with no person, when the host's own guards
-  pass). Whetstone only carries the class on the rule and on each finding;
-  the guards are the host's. A rubric rule cannot take merge, nor can a rule
-  its examples do not prove, and a sweep files a merge rule as draft_pr while
-  its proof has lapsed. Only a person widens a sweep class, to any of the
-  four; an agent may keep or narrow it. A host reads a class it does not
-  know as discuss.
+  absent is discuss), `sweep_priority` (0 most urgent to 4; default 2),
+  `sweep_scope` (`flagged_lines_only`, `same_file_mechanical`, `delete_symbol`,
+  `cross_file`; absent is `flagged_lines_only`), and `sweep_unsure` (paths or a
+  pattern, with a reason). Four classes, narrowest first: discuss (the host
+  posts and asks), confirm_first (a person approves the plan), draft_pr (the
+  host opens the fix as a draft pull request) and merge (decided by the owner on
+  2026-12-04: the host may open the fix and hand it to its own merge gate with
+  no person, when the host's own guards pass). Decided by the owner on
+  2026-12-10: `sweep_scope` declares the permitted edit budget for an automated
+  fix, narrowest first, so automated upkeep hosts can enforce rule-scoped diff
+  budgets without hardcoding rule ids. Whetstone only carries `sweep` and
+  `sweep_scope` on the rule and on each finding (`class`, `sweepScope`); guard
+  enforcement, custom fixer commands, and consequence/risk-tier policy stay in
+  the host. A rubric rule cannot take `merge` or `sweep_scope`, nor can a rule
+  its examples do not prove take `merge`, and a sweep files a merge rule as
+  draft_pr while its proof has lapsed. Only a person widens a sweep class or
+  `sweep_scope`; an agent may keep or narrow either. A host reads a class it
+  does not know as discuss.
 - Unknown, stale, skipped or unavailable evidence is never a pass, and a
   check where no must rule ran is not green.
 
@@ -200,8 +206,15 @@ in a field. A rule may carry a rubric in place of an enforcer: a scope
 answered yes, no or unsure, with pass and flag examples in the example
 shape and when to answer unsure. The guards:
 - a rubric rule never passes and never blocks in Whetstone: `wh check`
-  lists it, in scope, as needing judgement and hands the rubric out in its
-  JSON, and the check's verdict is the same with or without it;
+  (including `--ci --base` and `--sweep --json`) lists it, in scope, as
+  needing judgement and hands the rubric out in its JSON (`data.judgement`,
+  with `rule_digest`, criteria, matched paths, and active `yields_to`
+  trade-offs) while `wh explain --base <ref> --json` emits structured rubric
+  definitions (`data.rubrics`, carrying `rule_digest`, criteria, matched paths,
+  and `yields_to`) alongside briefed `data.principles` (`yields_to` /
+  `yielded_by`) for host pre-land diff checks. Mechanical `findings.json` stays
+  pure and the check's verdict and exit code are the same with or without
+  rubrics;
 - a rubric rule is `should`, never `must`, and never `tolerate`, because
   Whetstone keeps no verdict to count;
 - its proof is never proven: its state is `judged_by_host`;
@@ -220,8 +233,10 @@ when the rulebook names one) and, where `sweep_unsure` covers the flag,
 `unsure` with its reason. Added 2026-12-04: `campaign` (the campaign the
 rule or its principle serves), `category`, `owners` (its principle's
 category and that category's owners, any one of whom may answer; `owner` is
-the first and kept for compatibility) where the rulebook names them, and
-`count` and `tolerated` on a tolerate rule's one finding.
+the first and kept for compatibility) where the rulebook names them,
+`count` and `tolerated` on a tolerate rule's one finding, and (added
+2026-12-10) `sweepScope` when the rule declares `sweep_scope` (omitted when
+absent, where `flagged_lines_only` is the default).
 
 ### Hosts
 A host is anything that acts on the rulebook: Virgil's Messo, a GitHub

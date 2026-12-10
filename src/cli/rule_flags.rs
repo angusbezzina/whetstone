@@ -8,7 +8,7 @@ use clap::{Args, ValueEnum};
 
 use crate::domain::{
     CampaignStatus, Criterion, Enforcer, ExampleVerdict, Measure, RecordId, RuleExample, RuleMode,
-    Strength, SweepClass, SweepUnsure, YieldsTo,
+    Strength, SweepClass, SweepScope, SweepUnsure, YieldsTo,
 };
 use crate::service::{BatchField, CriterionExampleAppend, HierarchyFields, RuleFields};
 
@@ -188,6 +188,18 @@ pub(super) enum SweepArg {
     Merge,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum SweepScopeArg {
+    #[value(name = "flagged_lines_only")]
+    FlaggedLinesOnly,
+    #[value(name = "same_file_mechanical")]
+    SameFileMechanical,
+    #[value(name = "delete_symbol")]
+    DeleteSymbol,
+    #[value(name = "cross_file")]
+    CrossFile,
+}
+
 #[derive(Debug, Default, Args)]
 pub(super) struct RuleFlags {
     /// must blocks the gate; should reports and never blocks; tolerate
@@ -312,6 +324,11 @@ pub(super) struct RuleFlags {
     /// How urgent the rule's sweep findings are, 0 (most) to 4.
     #[arg(long, value_name = "0-4", help_heading = "Rule shape")]
     sweep_priority: Option<u8>,
+    /// Permitted edit budget for an automated sweep fix, narrowest first
+    /// (`flagged_lines_only` when absent). Only a person widens it; invalid
+    /// on a rubric rule.
+    #[arg(long = "sweep-scope", value_enum, help_heading = "Rule shape")]
+    sweep_scope: Option<SweepScopeArg>,
     /// Where the rule's flags are doubtful: a path or glob (repeatable);
     /// needs --unsure-reason.
     #[arg(
@@ -731,6 +748,12 @@ impl RuleFlags {
                 SweepArg::Merge => SweepClass::Merge,
             }),
             sweep_priority: self.sweep_priority,
+            sweep_scope: self.sweep_scope.map(|scope| match scope {
+                SweepScopeArg::FlaggedLinesOnly => SweepScope::FlaggedLinesOnly,
+                SweepScopeArg::SameFileMechanical => SweepScope::SameFileMechanical,
+                SweepScopeArg::DeleteSymbol => SweepScope::DeleteSymbol,
+                SweepScopeArg::CrossFile => SweepScope::CrossFile,
+            }),
             sweep_unsure: unsure,
             examples: replace_examples,
             add_examples,

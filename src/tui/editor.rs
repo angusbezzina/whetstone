@@ -1228,6 +1228,7 @@ pub fn build_inline_change(
                 batch: None,
                 sweep: Some(SweepClass::Discuss),
                 sweep_priority: None,
+                sweep_scope: None,
                 sweep_unsure: Vec::new(),
             };
             Ok(InlineSavePlan {
@@ -1321,6 +1322,7 @@ pub fn build_inline_change(
                 batch: None,
                 sweep: None,
                 sweep_priority: None,
+                sweep_scope: None,
                 sweep_unsure: Vec::new(),
             };
             Ok(InlineSavePlan {

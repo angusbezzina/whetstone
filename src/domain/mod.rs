@@ -396,56 +396,194 @@ impl Principle {
     }
 }
 
-/// Matches a path against a prefix (`src/`, `src/dashboard.rs`) or a simple
-/// glob with `*` (one segment) and `**` (any depth).
+const MAX_BRACE_EXPANSIONS: usize = 64;
+
+/// Matches a path against a prefix (`src/`, `src/dashboard.rs`) or a glob
+/// with `*` (one segment), `?` (one character), `**` (any depth), and
+/// `{a,b}` brace alternatives.
 pub fn entry_point_matches(pattern: &str, path: &str) -> bool {
-    if !pattern.contains('*') {
-        let pattern = pattern.trim_end_matches('/');
-        return path == pattern
-            || path
-                .strip_prefix(pattern)
-                .is_some_and(|rest| rest.starts_with('/'));
+    let pattern = pattern.trim().trim_start_matches("./");
+    let path = path.trim().trim_start_matches("./");
+    if pattern.is_empty() || path.is_empty() {
+        return false;
     }
-    glob_match(
-        &pattern.split('/').collect::<Vec<_>>(),
-        &path.split('/').collect::<Vec<_>>(),
-    )
+    let path_segments = path.split('/').collect::<Vec<_>>();
+    for candidate_pattern in expand_braces(pattern) {
+        let pat = candidate_pattern.trim().trim_start_matches("./");
+        let pat = if pat.len() > 1 {
+            pat.trim_end_matches('/')
+        } else {
+            pat
+        };
+        if pat.is_empty() {
+            continue;
+        }
+        if !pat.contains('*') && !pat.contains('?') {
+            if path == pat
+                || path
+                    .strip_prefix(pat)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            {
+                return true;
+            }
+            continue;
+        }
+        let pattern_segments = normalize_glob_segments(pat);
+        if glob_match(&pattern_segments, &path_segments) {
+            return true;
+        }
+    }
+    false
 }
 
-fn glob_match(pattern: &[&str], path: &[&str]) -> bool {
-    match (pattern.first(), path.first()) {
-        (None, None) => true,
-        (Some(&"**"), _) => {
-            glob_match(&pattern[1..], path) || (!path.is_empty() && glob_match(pattern, &path[1..]))
+/// Expand `{a,b}` brace groups (including nested/multiple groups) up to
+/// [`MAX_BRACE_EXPANSIONS`] patterns. Unmatched braces are kept literally.
+fn expand_braces(pattern: &str) -> Vec<String> {
+    let mut results = vec![pattern.to_string()];
+    let mut index = 0;
+    while index < results.len() {
+        let current = results[index].clone();
+        let Some((open, close)) = first_brace_pair(&current) else {
+            index += 1;
+            continue;
+        };
+        let prefix = &current[..open];
+        let inner = &current[open + 1..close];
+        let suffix = &current[close + 1..];
+        let alternatives = split_top_level_commas(inner);
+        let mut expanded = Vec::with_capacity(alternatives.len());
+        for alt in alternatives {
+            expanded.push(format!("{prefix}{alt}{suffix}"));
         }
-        (Some(segment), Some(candidate)) => {
-            segment_match(segment, candidate) && glob_match(&pattern[1..], &path[1..])
+        results.remove(index);
+        for item in expanded.into_iter().rev() {
+            if results.len() < MAX_BRACE_EXPANSIONS {
+                results.insert(index, item);
+            }
         }
-        _ => false,
+        if results.len() >= MAX_BRACE_EXPANSIONS {
+            break;
+        }
     }
+    results
+}
+
+fn first_brace_pair(text: &str) -> Option<(usize, usize)> {
+    let open = text.find('{')?;
+    let mut depth = 0usize;
+    for (offset, ch) in text[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((open, open + offset));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_commas(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (offset, ch) in text.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&text[start..offset]);
+                start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// Split a glob pattern on `/` and normalize segments with embedded `**`
+/// (e.g. `**.rs` -> `["**", "*.rs"]`, `foo**` -> `["foo*", "**"]`) while
+/// collapsing adjacent `**` segments.
+fn normalize_glob_segments(pattern: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    for raw in pattern.split('/') {
+        if raw.is_empty() {
+            continue;
+        }
+        if raw == "**" {
+            if segments.last().map(String::as_str) != Some("**") {
+                segments.push("**".into());
+            }
+        } else if let Some(suffix) = raw.strip_prefix("**") {
+            if segments.last().map(String::as_str) != Some("**") {
+                segments.push("**".into());
+            }
+            segments.push(format!("*{suffix}"));
+        } else if let Some(prefix) = raw.strip_suffix("**") {
+            segments.push(format!("{prefix}*"));
+            if segments.last().map(String::as_str) != Some("**") {
+                segments.push("**".into());
+            }
+        } else {
+            segments.push(raw.to_string());
+        }
+    }
+    segments
+}
+
+/// Iterative DP segment glob matcher: `**` matches 0+ segments, other
+/// segments match via [`segment_match`].
+fn glob_match(pattern: &[String], path: &[&str]) -> bool {
+    let p_len = pattern.len();
+    let s_len = path.len();
+    let mut dp = vec![vec![false; s_len + 1]; p_len + 1];
+    dp[0][0] = true;
+    for i in 1..=p_len {
+        if pattern[i - 1] == "**" {
+            dp[i][0] = dp[i - 1][0];
+            for j in 1..=s_len {
+                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+            }
+        } else {
+            for j in 1..=s_len {
+                if dp[i - 1][j - 1] && segment_match(&pattern[i - 1], path[j - 1]) {
+                    dp[i][j] = true;
+                }
+            }
+        }
+    }
+    dp[p_len][s_len]
 }
 
 fn segment_match(pattern: &str, candidate: &str) -> bool {
-    let parts = pattern.split('*').collect::<Vec<_>>();
-    if parts.len() == 1 {
-        return pattern == candidate;
-    }
-    let mut rest = candidate;
-    for (index, part) in parts.iter().enumerate() {
-        if index == 0 {
-            let Some(stripped) = rest.strip_prefix(part) else {
-                return false;
-            };
-            rest = stripped;
-        } else if index == parts.len() - 1 {
-            return rest.ends_with(part);
-        } else if let Some(position) = rest.find(part) {
-            rest = &rest[position + part.len()..];
+    let p: Vec<char> = pattern.chars().collect();
+    let c: Vec<char> = candidate.chars().collect();
+    let (mut pi, mut ci) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+    while ci < c.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == c[ci]) {
+            pi += 1;
+            ci += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, ci));
+            pi += 1;
+        } else if let Some((star_pi, star_ci)) = star {
+            let next_ci = star_ci + 1;
+            star = Some((star_pi, next_ci));
+            pi = star_pi + 1;
+            ci = next_ci;
         } else {
             return false;
         }
     }
-    true
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 pub(crate) fn require_text(value: &str) -> Result<(), DomainError> {

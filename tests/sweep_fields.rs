@@ -296,3 +296,255 @@ fn the_sweep_flags_set_and_edit_a_rules_sweep_fields_one_by_one() {
     expected["sweep"] = json!("draft_pr");
     assert_eq!(read(), expected);
 }
+
+#[test]
+fn sweep_scope_enforces_person_only_widening_projects_everywhere_and_rejects_rubrics() {
+    let temp = repository();
+    let root = temp.path();
+    let mission = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "mission",
+            "--content",
+            "Ship.",
+        ],
+    );
+    assert_eq!(mission["state"], "success", "{mission}");
+
+    // An agent cannot widen sweep_scope above flagged_lines_only on a new rule.
+    let widened_by_agent = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--content",
+            "Prefer logging to print.",
+            "--rationale",
+            "Routable output.",
+            "--strength",
+            "should",
+            "--ast",
+            PRINT,
+            "--language",
+            "python",
+            "--sweep-scope",
+            "same_file_mechanical",
+        ],
+    );
+    assert_ne!(widened_by_agent["state"], "success", "{widened_by_agent}");
+    assert!(
+        widened_by_agent["blocking_questions"]
+            .to_string()
+            .contains("cannot widen"),
+        "{widened_by_agent}"
+    );
+
+    // An agent CAN set flagged_lines_only (the default narrowest budget).
+    let narrow = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--content",
+            "Prefer logging to print.",
+            "--rationale",
+            "Routable output.",
+            "--strength",
+            "should",
+            "--ast",
+            PRINT,
+            "--language",
+            "python",
+            "--sweep-scope",
+            "flagged_lines_only",
+        ],
+    );
+    assert_eq!(narrow["state"], "success", "{narrow}");
+
+    // A person widens sweep_scope to delete_symbol; rulebook stores it canonically.
+    let person_widen = CommandService.execute(ServiceRequest::Change(ChangeRequest {
+        project_dir: root.to_path_buf(),
+        actor: ActorKind::Person,
+        kind: Some(ChangeKind::Rule),
+        record_id: Some("rule.print".into()),
+        rule: Some(Box::new(
+            serde_json::from_value(json!({"sweep_scope": "delete_symbol"})).expect("fields"),
+        )),
+        ..ChangeRequest::default()
+    }));
+    assert_eq!(
+        person_widen.state,
+        ServiceState::Success,
+        "{}",
+        person_widen.summary
+    );
+
+    // An agent can keep or narrow sweep_scope (delete_symbol -> same_file_mechanical),
+    // and is refused if trying to widen (same_file_mechanical -> cross_file).
+    let narrowed_by_agent = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--sweep-scope",
+            "same_file_mechanical",
+        ],
+    );
+    assert_eq!(narrowed_by_agent["state"], "success", "{narrowed_by_agent}");
+
+    let widened_again = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--sweep-scope",
+            "cross_file",
+        ],
+    );
+    assert_ne!(widened_again["state"], "success", "{widened_again}");
+    assert!(
+        widened_again["blocking_questions"]
+            .to_string()
+            .contains("cannot widen"),
+        "{widened_again}"
+    );
+
+    // PageView (wh dash --json), wh dash --format markdown, wh explain <rule>,
+    // and wh dash --export all reflect sweep_scope.
+    let dash = wh(root, &["dash", "--json"]);
+    let groups = dash["data"]["current"]["groups"]
+        .as_array()
+        .expect("groups");
+    let rule_view = groups
+        .iter()
+        .flat_map(|g| g["rules"].as_array().expect("rules"))
+        .find(|r| r["id"] == "rule.print")
+        .expect("rule.print in PageView");
+    assert_eq!(rule_view["sweep"]["scope"], "same_file_mechanical");
+
+    let md = run(root, &["dash", "--format", "markdown"]);
+    assert!(md.status.success());
+    let md_text = String::from_utf8_lossy(&md.stdout);
+    assert!(
+        md_text.contains("scope: `same_file_mechanical`"),
+        "wh dash --format markdown must show sweep_scope:\n{md_text}"
+    );
+
+    let explained = wh(root, &["explain", "rule.print", "--json"]);
+    assert_eq!(
+        explained["data"]["rule"]["sweep"]["scope"],
+        "same_file_mechanical"
+    );
+    assert!(
+        explained["data"]["text"]
+            .as_str()
+            .expect("text")
+            .contains("scope same_file_mechanical"),
+        "{explained}"
+    );
+
+    // Accept the draft so wh dash --export (which renders the last committed
+    // rulebook) includes rule.print and its sweep_scope.
+    let accepted = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--accept",
+            "--rationale",
+            "Accept rule.print with sweep_scope.",
+        ],
+    );
+    assert_eq!(accepted["state"], "success", "{accepted}");
+
+    let export_dir = TempDir::new().expect("export dir");
+    let exported = wh(
+        root,
+        &[
+            "dash",
+            "--json",
+            "--export",
+            export_dir.path().to_str().expect("utf8"),
+        ],
+    );
+    assert_eq!(exported["state"], "success", "{exported}");
+    let html = std::fs::read_to_string(export_dir.path().join("index.html")).expect("html");
+    assert!(
+        html.contains("same_file_mechanical"),
+        "wh dash --export HTML must show sweep_scope:\n{html}"
+    );
+
+    // A rubric rule refuses sweep_scope even when authored by a person.
+    let rubric_def = json!({
+        "type": "rule",
+        "strength": "should",
+        "sweep_scope": "flagged_lines_only",
+        "enforcer": {
+            "kind": "rubric",
+            "scope": "the diff",
+            "criteria": [
+                {
+                    "question": "Q1?",
+                    "examples": [
+                        {"input": "ok", "expected": "pass", "reason": "good"},
+                        {"input": "bad", "expected": "flag", "reason": "bad"}
+                    ]
+                },
+                {
+                    "question": "Q2?",
+                    "examples": [
+                        {"input": "ok", "expected": "pass", "reason": "good"},
+                        {"input": "bad", "expected": "flag", "reason": "bad"}
+                    ]
+                },
+                {
+                    "question": "Q3?",
+                    "examples": [
+                        {"input": "ok", "expected": "pass", "reason": "good"},
+                        {"input": "bad", "expected": "flag", "reason": "bad"}
+                    ]
+                }
+            ]
+        }
+    });
+    let rubric_refused = CommandService.execute(ServiceRequest::Change(ChangeRequest {
+        project_dir: root.to_path_buf(),
+        actor: ActorKind::Person,
+        kind: Some(ChangeKind::Rule),
+        record_id: Some("rule.rubric-bad".into()),
+        content: Some("Rubric.".into()),
+        rationale: Some("Judgment.".into()),
+        definition: Some(Box::new(
+            serde_json::from_value(rubric_def).expect("rubric def"),
+        )),
+        ..ChangeRequest::default()
+    }));
+    assert_ne!(rubric_refused.state, ServiceState::Success);
+    assert!(
+        rubric_refused
+            .blocking_questions
+            .join(" ")
+            .contains("sweep_scope")
+            || rubric_refused.summary.contains("sweep_scope"),
+        "{rubric_refused:?}"
+    );
+}

@@ -48,14 +48,88 @@ pub struct BriefRubric {
     pub criteria: Vec<Criterion>,
 }
 
+/// One soft rubric applicable to the briefed paths, shaped so a host can
+/// grade a diff and emit a `whetstone.rubric-judgement.v1` receipt without a
+/// second call.
+#[derive(Debug, Clone, Serialize)]
+pub struct BriefJudgement {
+    pub id: String,
+    pub rule: String,
+    pub rule_digest: String,
+    pub statement: String,
+    pub rationale: String,
+    pub strength: &'static str,
+    pub state: &'static str,
+    pub scope: String,
+    pub criteria: Vec<Criterion>,
+    pub answers: [&'static str; 3],
+    pub paths: Vec<String>,
+    pub exclude: Vec<String>,
+    pub matched_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub campaign: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub yields_to: Vec<BriefTradeoff>,
+}
+
+/// One active principle trade-off in play: `principle` yields to
+/// `yields_to` for `reason`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BriefTradeoff {
+    pub principle: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principle_statement: Option<String>,
+    pub yields_to: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yields_to_statement: Option<String>,
+    pub reason: String,
+}
+
+/// Every active `yields_to` trade-off with at least one end in `linked`,
+/// sorted deterministically and deduplicated.
+pub fn tradeoffs_for_principles(book: &Rulebook, linked: &BTreeSet<&str>) -> Vec<BriefTradeoff> {
+    let mut out = Vec::new();
+    for entry in &book.principles {
+        for yielded in &entry.principle.yields_to {
+            if linked.contains(entry.id.as_str()) || linked.contains(yielded.principle.as_str()) {
+                out.push(BriefTradeoff {
+                    principle: entry.id.as_str().to_string(),
+                    principle_statement: Some(entry.principle.statement.clone()),
+                    yields_to: yielded.principle.as_str().to_string(),
+                    yields_to_statement: book
+                        .principle_named(yielded.principle.as_str())
+                        .map(|target| target.principle.statement.clone()),
+                    reason: yielded.reason.clone(),
+                });
+            }
+        }
+    }
+    out.sort_by(|left, right| {
+        (&left.principle, &left.yields_to).cmp(&(&right.principle, &right.yields_to))
+    });
+    out.dedup();
+    out
+}
+
 /// One rule that covers a path: what `wh check` runs on it.
 #[derive(Debug, Clone, Serialize)]
 pub struct BriefRule {
     pub id: String,
+    pub digest: String,
     pub statement: String,
     pub rationale: String,
     pub strength: &'static str,
     pub tolerated: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sweep_scope: Option<&'static str>,
     pub validation: &'static str,
     pub proof: ProofState,
     pub mechanism: String,
@@ -143,6 +217,7 @@ pub struct BriefView {
     pub scope: BriefScope,
     pub purpose: BriefPurpose,
     pub rules: Vec<BriefRule>,
+    pub rubrics: Vec<BriefJudgement>,
     pub principles: Vec<BriefPrinciple>,
     pub campaigns: Vec<BriefCampaign>,
     pub unread: Vec<String>,
@@ -156,6 +231,10 @@ impl BriefView {
         let rules = covering
             .iter()
             .map(|(entry, covered)| brief_rule(book, layout, entry, covered))
+            .collect::<Vec<_>>();
+        let rubrics = covering
+            .iter()
+            .filter_map(|(entry, covered)| brief_judgement(book, entry, covered))
             .collect::<Vec<_>>();
         let linked = covering
             .iter()
@@ -237,6 +316,7 @@ impl BriefView {
                 rationale: book.purpose.rationale.clone(),
             },
             rules,
+            rubrics,
             principles,
             campaigns,
             unread,
@@ -525,6 +605,7 @@ impl BriefView {
             "resolved": resolved,
             "purpose": self.purpose,
             "rules": self.rules,
+            "rubrics": self.rubrics,
             "principles": self.principles,
             "campaigns": self.campaigns,
             "unread": self.unread,
@@ -548,10 +629,12 @@ fn brief_rule(
     let (mechanism, command) = crate::gates::mechanism_label(rule);
     BriefRule {
         id: entry.id.as_str().to_string(),
+        digest: entry.digest.as_str().to_string(),
         statement: rule.statement.clone(),
         rationale: rule.rationale.clone(),
         strength: rule.strength.label(),
         tolerated: rule.tolerated,
+        sweep_scope: rule.sweep_scope.map(crate::domain::SweepScope::label),
         validation: if rule.enforcer.is_rubric() {
             "soft"
         } else {
@@ -574,6 +657,50 @@ fn brief_rule(
             _ => None,
         },
     }
+}
+
+fn brief_judgement(
+    book: &Rulebook,
+    entry: &RuleEntry,
+    covered: &[String],
+) -> Option<BriefJudgement> {
+    let rule = &entry.rule;
+    let Enforcer::Rubric { scope, criteria } = &rule.enforcer else {
+        return None;
+    };
+    let category = book.category_for(rule);
+    let principle = book.principle_for(rule);
+    let yields_to = principle
+        .map(|entry| {
+            let set = BTreeSet::from([entry.id.as_str()]);
+            tradeoffs_for_principles(book, &set)
+        })
+        .unwrap_or_default();
+    Some(BriefJudgement {
+        id: entry.id.as_str().to_string(),
+        rule: entry.id.as_str().to_string(),
+        rule_digest: entry.digest.as_str().to_string(),
+        statement: rule.statement.clone(),
+        rationale: rule.rationale.clone(),
+        strength: rule.strength.label(),
+        state: "needs_judgement",
+        scope: scope.clone(),
+        criteria: criteria.clone(),
+        answers: ["yes", "no", "unsure"],
+        paths: rule.paths.clone(),
+        exclude: rule.exclusions().into_iter().map(str::to_owned).collect(),
+        matched_paths: covered.to_vec(),
+        principle: principle.map(|principle| principle.id.as_str().to_string()),
+        campaign: book
+            .campaign_for(rule)
+            .map(|campaign| campaign.id.as_str().to_string()),
+        category: category.map(|category| category.id.clone()),
+        owner: category.and_then(|category| category.first_owner().map(str::to_string)),
+        owners: category
+            .map(|category| category.owners.clone())
+            .unwrap_or_default(),
+        yields_to,
+    })
 }
 
 fn brief_principle(

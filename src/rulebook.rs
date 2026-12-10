@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::domain::{
     Batch, Campaign, CampaignStatus, Category, ContentDigest, DomainError, Enforcer, Measure,
     Principle, PrincipleSource, Purpose, RecordId, Rule, RuleExample, RuleMode, RuleSource,
-    RuleSourceKind, Strength, SweepClass, SweepUnsure, YieldsTo, RULE_SCHEMA_V2,
+    RuleSourceKind, Strength, SweepClass, SweepScope, SweepUnsure, YieldsTo, RULE_SCHEMA_V2,
 };
 
 pub const RULEBOOK_SCHEMA: &str = "whetstone.rulebook.v1";
@@ -420,6 +420,8 @@ struct RuleFile {
     sweep: Option<SweepClass>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sweep_priority: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sweep_scope: Option<SweepScope>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sweep_unsure: Vec<SweepUnsure>,
 }
@@ -442,6 +444,7 @@ impl RuleFile {
             batch: self.batch,
             sweep: self.sweep,
             sweep_priority: self.sweep_priority,
+            sweep_scope: self.sweep_scope,
             sweep_unsure: self.sweep_unsure,
         }
     }
@@ -463,6 +466,7 @@ impl RuleFile {
             batch: rule.batch,
             sweep: rule.sweep,
             sweep_priority: rule.sweep_priority,
+            sweep_scope: rule.sweep_scope,
             sweep_unsure: rule.sweep_unsure.clone(),
         }
     }

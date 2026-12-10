@@ -38,6 +38,9 @@ pub(crate) struct SweepFinding {
     pub(crate) subject_digest: String,
     pub(crate) class: &'static str,
     pub(crate) priority: u8,
+    /// Permitted edit budget for an automated fix, when declared on the rule.
+    #[serde(rename = "sweepScope", skip_serializing_if = "Option::is_none")]
+    pub(crate) sweep_scope: Option<&'static str>,
     pub(crate) title: String,
     pub(crate) responsibility: String,
     /// The principle the rule serves, when its source names one held in the
@@ -281,6 +284,7 @@ pub(crate) fn findings(
             subject_digest: flag.subject_digest,
             class,
             priority: rule.sweep_priority(),
+            sweep_scope: rule.sweep_scope.map(crate::domain::SweepScope::label),
             title: format!("{} ({})", rule.statement, flag.place)
                 .chars()
                 .take(300)
@@ -592,6 +596,7 @@ mod tests {
             subject_digest: "sha256:d".into(),
             class: "discuss",
             priority: 2,
+            sweep_scope: None,
             title: "Print is a smell. (src/app.py)".into(),
             responsibility: "rule.print-doubtful".into(),
             principle: None,

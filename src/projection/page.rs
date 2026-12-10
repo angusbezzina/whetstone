@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::diff::{self, EntryChange, FieldChange};
 use super::{examples, rule_edit, starter_view, EditBase, StarterView};
 use crate::domain::{
-    Batch, Enforcer, PrincipleSource, Rule, RuleMode, Strength, SweepClass, SweepUnsure,
+    Batch, Enforcer, PrincipleSource, Rule, RuleMode, Strength, SweepClass, SweepScope, SweepUnsure,
 };
 use crate::rulebook::{self, Rulebook};
 
@@ -333,6 +333,8 @@ pub struct SweepView {
     pub class: &'static str,
     pub label: &'static str,
     pub priority: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<&'static str>,
     pub unsure: Vec<SweepUnsure>,
 }
 
@@ -1254,6 +1256,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                     class: rule.sweep_class().label(),
                     label: sweep_label(rule.sweep_class()),
                     priority: rule.sweep_priority(),
+                    scope: rule.sweep_scope.map(SweepScope::label),
                     unsure: rule.sweep_unsure.clone(),
                 },
                 lifecycle: lifecycle(id),

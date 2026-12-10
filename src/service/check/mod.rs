@@ -40,6 +40,13 @@ pub(crate) struct SelectedRule {
     pub(crate) rule: Rule,
 }
 
+/// A rubric rule in scope for this check, with the exact repository-relative
+/// paths that matched it.
+pub(crate) struct SelectedJudgement {
+    pub(crate) selected: SelectedRule,
+    pub(crate) matched_paths: Vec<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct Selection {
     pub(crate) rules: Vec<SelectedRule>,
@@ -48,7 +55,7 @@ pub(crate) struct Selection {
     /// Change-mode rules this check leaves to a check against a base.
     pub(crate) change_only: Vec<String>,
     /// Rubric rules in scope: a host judges them; they never run here.
-    pub(crate) judgement: Vec<SelectedRule>,
+    pub(crate) judgement: Vec<SelectedJudgement>,
     /// Tolerate rules pre-commit leaves to pre-push and CI, which count
     /// the whole tree.
     pub(crate) tree_only: Vec<String>,
@@ -208,7 +215,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
     }
     if let Some(limit) = request.history {
         let mut replaying = selection.rules;
-        replaying.extend(selection.judgement);
+        replaying.extend(selection.judgement.into_iter().map(|item| item.selected));
         replaying.sort_by(|left, right| left.id.cmp(&right.id));
         if replaying.is_empty() {
             return unknown_response(
@@ -229,7 +236,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         };
         // A rubric rule is listed too, so its proof says it is the host's.
         let mut proving = selection.rules;
-        proving.extend(selection.judgement);
+        proving.extend(selection.judgement.into_iter().map(|item| item.selected));
         proving.sort_by(|left, right| left.id.cmp(&right.id));
         if proving.is_empty() {
             return unknown_response(
@@ -559,13 +566,32 @@ fn attach_judgement(
             selection.tree_only.join(", ")
         ));
     }
+    let linked_principles = selection
+        .rules
+        .iter()
+        .filter(|selected| {
+            !matches!(request.gate_mode, GateMode::Staged | GateMode::Changed)
+                || selection
+                    .in_scope
+                    .iter()
+                    .any(|id| id == selected.id.as_str())
+        })
+        .chain(selection.judgement.iter().map(|item| &item.selected))
+        .filter_map(|selected| rulebook.principle_for(&selected.rule))
+        .map(|entry| entry.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let tradeoffs =
+        crate::projection::brief::tradeoffs_for_principles(rulebook, &linked_principles);
+    if !tradeoffs.is_empty() {
+        response.data["tradeoffs"] = json!(tradeoffs);
+    }
     if selection.judgement.is_empty() {
         return;
     }
     let ids = selection
         .judgement
         .iter()
-        .map(|selected| selected.id.as_str())
+        .map(|item| item.selected.id.as_str())
         .collect::<Vec<_>>();
     response.summary.push_str(&format!(
         "\n{} rule(s) need judgement by the host, which never passes or blocks here: {} (data.judgement holds each rubric).",
@@ -575,7 +601,7 @@ fn attach_judgement(
     response.data["judgement"] = json!(selection
         .judgement
         .iter()
-        .map(|selected| judgement_json(rulebook, selected))
+        .map(|item| judgement_json(rulebook, item))
         .collect::<Vec<_>>());
     // A passed check has not judged these: the next step is the brief.
     if !request.fixtures && request.history.is_none() {
@@ -602,7 +628,7 @@ fn judgement_command(request: &CheckRequest, selection: &Selection) -> String {
             selection
                 .judgement
                 .iter()
-                .any(|selected| covers(&selected.rule, path))
+                .any(|item| covers(&item.selected.rule, path))
         })
         .map(|path| crate::service::command_line::quote(path))
         .collect::<Vec<_>>();
@@ -613,16 +639,27 @@ fn judgement_command(request: &CheckRequest, selection: &Selection) -> String {
     }
 }
 
-/// A rubric rule as the host judges it: the rule, its rubric and its chain.
-pub(crate) fn judgement_json(rulebook: &Rulebook, selected: &SelectedRule) -> Value {
+/// A rubric rule as the host judges it: the rule, its digest, its rubric,
+/// its matched paths and its chain.
+pub(crate) fn judgement_json(rulebook: &Rulebook, item: &SelectedJudgement) -> Value {
+    let selected = &item.selected;
     let rule = &selected.rule;
     let (scope, criteria) = match &rule.enforcer {
         Enforcer::Rubric { scope, criteria } => (scope.as_str(), criteria.as_slice()),
         _ => ("", &[][..]),
     };
     let category = rulebook.category_for(rule);
+    let principle = rulebook.principle_for(rule);
+    let yields_to = principle
+        .map(|entry| {
+            let set = BTreeSet::from([entry.id.as_str()]);
+            crate::projection::brief::tradeoffs_for_principles(rulebook, &set)
+        })
+        .unwrap_or_default();
     json!({
         "id": selected.id.as_str(),
+        "rule": selected.id.as_str(),
+        "rule_digest": selected.digest.as_str(),
         "statement": rule.statement,
         "rationale": rule.rationale,
         "strength": rule.strength.label(),
@@ -632,11 +669,14 @@ pub(crate) fn judgement_json(rulebook: &Rulebook, selected: &SelectedRule) -> Va
         "answers": ["yes", "no", "unsure"],
         "paths": rule.paths,
         "exclude": rule.exclusions(),
-        "principle": rulebook.principle_for(rule).map(|entry| entry.id.as_str()),
+        "matched_paths": item.matched_paths,
+        "files_in_scope": item.matched_paths.len(),
+        "principle": principle.map(|entry| entry.id.as_str()),
         "campaign": rulebook.campaign_for(rule).map(|entry| entry.id.as_str()),
         "category": category.map(|category| category.id.as_str()),
         "owner": category.and_then(|category| category.first_owner()),
         "owners": category.map(|category| category.owners.as_slice()).unwrap_or(&[]),
+        "yields_to": yields_to,
     })
 }
 
@@ -940,30 +980,43 @@ pub(crate) fn select_rules(
             continue;
         }
         // A rubric rule runs nothing: it is handed to the host when the
-        // check covers a file in its scope.
+        // check covers a file in its scope (including `--sweep --json`, while
+        // keeping mechanical `findings.json` pure and exit codes unchanged).
         if entry.rule.enforcer.is_rubric() {
-            if request.gate_mode == GateMode::Sweep && !request.fixtures {
-                continue;
-            }
-            let in_scope = match request.gate_mode {
+            let mut matched_paths = match request.gate_mode {
                 GateMode::Staged | GateMode::Changed => selection
                     .changed_paths
                     .iter()
-                    .any(|path| covers(&entry.rule, path)),
+                    .filter(|path| covers(&entry.rule, path))
+                    .cloned()
+                    .collect::<Vec<_>>(),
                 GateMode::All | GateMode::Sweep => repository
                     .get_or_insert_with(|| {
                         FileSet::repository(project)
-                            .map(|files| files.paths().map(str::to_owned).collect())
+                            .map(|files| {
+                                files
+                                    .paths()
+                                    .filter(|path| !crate::wire::is_generated(path))
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
                             .unwrap_or_default()
                     })
                     .iter()
-                    .any(|path| entry.rule.applies_to(path)),
+                    .filter(|path| entry.rule.applies_to(path))
+                    .cloned()
+                    .collect::<Vec<_>>(),
             };
-            if in_scope || request.fixtures {
-                selection.judgement.push(SelectedRule {
-                    id: entry.id.clone(),
-                    digest: entry.digest.clone(),
-                    rule: entry.rule.clone(),
+            matched_paths.sort();
+            matched_paths.dedup();
+            if !matched_paths.is_empty() || request.fixtures {
+                selection.judgement.push(SelectedJudgement {
+                    selected: SelectedRule {
+                        id: entry.id.clone(),
+                        digest: entry.digest.clone(),
+                        rule: entry.rule.clone(),
+                    },
+                    matched_paths,
                 });
             }
             continue;

@@ -109,6 +109,7 @@ fn rule_definition(rule: &Rule) -> Value {
         "batch": rule.batch,
         "sweep": rule.sweep,
         "sweep_priority": rule.sweep_priority,
+        "sweep_scope": rule.sweep_scope,
         "sweep_unsure": rule.sweep_unsure,
     })
 }

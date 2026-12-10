@@ -2,7 +2,7 @@
 //! shell, so every action on the page names the command that does the same
 //! from a terminal. Built here, never in the page.
 
-use crate::domain::{Enforcer, ExampleVerdict, RuleExample, RuleMode, SweepClass};
+use crate::domain::{Enforcer, ExampleVerdict, RuleExample, RuleMode, SweepClass, SweepScope};
 
 use super::{BatchField, ChangeDefinition, ChangeKind, ChangeRequest, RuleFields};
 
@@ -255,6 +255,17 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
     }
     if let Some(priority) = fields.sweep_priority {
         flag("sweep-priority", &priority.to_string());
+    }
+    if let Some(scope) = fields.sweep_scope {
+        flag(
+            "sweep-scope",
+            match scope {
+                SweepScope::FlaggedLinesOnly => "flagged_lines_only",
+                SweepScope::SameFileMechanical => "same_file_mechanical",
+                SweepScope::DeleteSymbol => "delete_symbol",
+                SweepScope::CrossFile => "cross_file",
+            },
+        );
     }
     match fields.sweep_unsure.as_deref() {
         None | Some([]) => {}

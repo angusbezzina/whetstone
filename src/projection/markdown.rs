@@ -366,10 +366,17 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
         scope_parts.push(format!("Campaign: `{campaign}`"));
     }
     if rule.strength != "must" {
+        let scope = rule
+            .sweep
+            .scope
+            .map(|scope| format!(" · scope: `{scope}`"))
+            .unwrap_or_default();
         scope_parts.push(format!(
-            "Sweep: `{}` (P{})",
+            "Sweep: `{}` (P{}){scope}",
             rule.sweep.class, rule.sweep.priority
         ));
+    } else if let Some(scope) = rule.sweep.scope {
+        scope_parts.push(format!("Sweep scope: `{scope}`"));
     }
     let _ = writeln!(out, "  - Gates: {stages}");
     let _ = writeln!(out, "  - Scope: {}", scope_parts.join(" · "));

@@ -20,6 +20,7 @@ fn rule(enforcer: Enforcer) -> Rule {
         paths: vec!["src/**".into()],
         sweep: None,
         sweep_priority: None,
+        sweep_scope: None,
         sweep_unsure: Vec::new(),
         exclude: None,
         mode: RuleMode::Tree,
@@ -278,4 +279,105 @@ fn category_owners_read_write_and_validate() {
     };
     let max_err = seventeen.validate().expect_err("17 refused").to_string();
     assert!(max_err.contains("at most 16"), "{max_err}");
+}
+
+#[test]
+fn sweep_scope_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
+    let ordered = [
+        SweepScope::FlaggedLinesOnly,
+        SweepScope::SameFileMechanical,
+        SweepScope::DeleteSymbol,
+        SweepScope::CrossFile,
+    ];
+    for pair in ordered.windows(2) {
+        assert!(pair[0] < pair[1], "{:?} < {:?}", pair[0], pair[1]);
+        assert!(pair[0].reach() < pair[1].reach());
+    }
+    assert_eq!(SweepScope::default(), SweepScope::FlaggedLinesOnly);
+
+    let mut mechanical = rule(Enforcer::Ast {
+        query: "(unsafe_block) @match".into(),
+        language: Some("rust".into()),
+    });
+    assert_eq!(mechanical.sweep_scope(), SweepScope::FlaggedLinesOnly);
+    mechanical.sweep_scope = Some(SweepScope::SameFileMechanical);
+    mechanical
+        .validate()
+        .expect("mechanical rule allows sweep_scope");
+    let serialized = serde_json::to_value(&mechanical).expect("serialize");
+    assert_eq!(serialized["sweep_scope"], "same_file_mechanical");
+
+    mechanical.sweep_scope = None;
+    let omitted = serde_json::to_value(&mechanical).expect("serialize");
+    assert!(omitted.get("sweep_scope").is_none());
+
+    let criterion = Criterion {
+        question: "Does it hold?".into(),
+        unsure: None,
+        examples: vec![
+            RuleExample {
+                input: "fn ok() {}".into(),
+                expected: ExampleVerdict::Pass,
+                reason: "ok".into(),
+                path: None,
+                fixture: None,
+            },
+            RuleExample {
+                input: "fn bad() {}".into(),
+                expected: ExampleVerdict::Flag,
+                reason: "bad".into(),
+                path: None,
+                fixture: None,
+            },
+        ],
+    };
+    let mut rubric = rule(Enforcer::Rubric {
+        scope: "diff".into(),
+        criteria: vec![criterion.clone(), criterion.clone(), criterion],
+    });
+    rubric.strength = Strength::Should;
+    rubric.examples.clear();
+    rubric.validate().expect("valid rubric without sweep_scope");
+    rubric.sweep_scope = Some(SweepScope::FlaggedLinesOnly);
+    let err = rubric.validate().expect_err("rubric refuses sweep_scope");
+    assert!(err.to_string().contains("sweep_scope"), "{err}");
+}
+
+#[test]
+fn glob_matching_handles_braces_trailing_slashes_leading_dot_slash_and_wildcards() {
+    // Brace alternatives (single, multiple, nested).
+    assert!(entry_point_matches(
+        "src/**/*.{ts,tsx}",
+        "src/components/Button.tsx"
+    ));
+    assert!(entry_point_matches("src/**/*.{ts,tsx}", "src/index.ts"));
+    assert!(!entry_point_matches("src/**/*.{ts,tsx}", "src/index.js"));
+    assert!(entry_point_matches(
+        "apps/{web,api}/src/**/*.{ts,tsx}",
+        "apps/api/src/routes/health.ts"
+    ));
+    assert!(entry_point_matches(
+        "apps/{web,api}/src/**/*.{ts,tsx}",
+        "apps/web/src/App.tsx"
+    ));
+    assert!(!entry_point_matches(
+        "apps/{web,api}/src/**/*.{ts,tsx}",
+        "apps/worker/src/job.ts"
+    ));
+    assert!(entry_point_matches("src/{a,{b,c}}.rs", "src/c.rs"));
+
+    // Trailing slash on globbed directory patterns and leading `./` on pattern or path.
+    assert!(entry_point_matches("src/**/", "src/nested/mod.rs"));
+    assert!(entry_point_matches("./src/**/*.rs", "./src/nested/mod.rs"));
+    assert!(entry_point_matches("src/**/*.rs", "./src/lib.rs"));
+
+    // Single-character `?` wildcard and embedded `**` in segment.
+    assert!(entry_point_matches("src/v?/api.ts", "src/v2/api.ts"));
+    assert!(!entry_point_matches("src/v?/api.ts", "src/v10/api.ts"));
+    assert!(entry_point_matches("src/**.rs", "src/deep/nested/lib.rs"));
+    assert!(entry_point_matches("**.rs", "src/lib.rs"));
+
+    // Unmatched brace is treated safely without panicking.
+    assert!(!entry_point_matches("src/{unclosed", "src/a.rs"));
+    assert!(entry_point_matches("src/{unclosed", "src/{unclosed"));
 }

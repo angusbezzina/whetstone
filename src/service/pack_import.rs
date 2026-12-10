@@ -467,6 +467,15 @@ pub(super) fn import(
     let mut candidates = Vec::new();
     for packed in &pack.rules {
         let mut rule = packed.rule.clone();
+        // Only a person may widen a rule's sweep_scope above flagged_lines_only;
+        // an agent importing a pack strips wider edit budgets to the default.
+        if request.actor != ActorKind::Person
+            && rule
+                .sweep_scope
+                .is_some_and(|scope| scope.reach() > crate::domain::SweepScope::default().reach())
+        {
+            rule.sweep_scope = None;
+        }
         map_rule(&mut rule, &maps);
         rule.rationale = with_provenance(&rule.rationale, &provenance, &pack.source);
         let link = link(&rule, &pack, &book);

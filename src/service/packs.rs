@@ -507,6 +507,7 @@ fn starter_rule(
         paths: Vec::new(),
         sweep: None,
         sweep_priority: None,
+        sweep_scope: None,
         sweep_unsure: Vec::new(),
         exclude: None,
         mode: crate::domain::RuleMode::Tree,

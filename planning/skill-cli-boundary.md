@@ -32,11 +32,13 @@ host-specific code. A check's evidence (command output) is written under
   skills, both compiled into `wh`, or a repository's own, each pinned to a
   version) or the owner's own;
 - `rules`: each with an id, a statement, a rationale, one `strength`
-  (`must`, `should`), one `enforcer`, optional labelled `examples`, a
-  `source`, optional `paths` and `exclude` (absent: `**/generated/**`),
-  `mode` (`tree`, or `change`: checked only against a base), and the sweep
-  fields `sweep`, `sweep_priority`, `sweep_unsure` and `batch` (`by-file`,
-  `by-crate`);
+  (`must`, `should`, `tolerate`), one `enforcer` (mechanical or soft `rubric`),
+  optional labelled `examples`, a `source`, optional `paths` and `exclude`
+  (absent: `**/generated/**`), `mode` (`tree`, or `change`: checked only
+  against a base), and the sweep fields `sweep`, `sweep_priority`,
+  `sweep_scope` (`flagged_lines_only`, `same_file_mechanical`, `delete_symbol`,
+  `cross_file`; absent means `flagged_lines_only`, person-only widening,
+  invalid on rubric rules), `sweep_unsure` and `batch` (`by-file`, `by-crate`);
   each example is `{input, expected: pass|flag, reason}` with an optional
   `path` (the file the input stands for) and, for a command enforcer, an
   optional `fixture` (a repository directory the command runs in, by
@@ -72,8 +74,9 @@ flags in `data.counts`.
 | --- | --- |
 | `fingerprint` | sha256 of rule, repository origin and subject; stable across runs, repeats in one file numbered in source order |
 | `subjectDigest` | digest of the flagged content, so a host sees when it changed |
-| `class` | the rule's `sweep`: `discuss`, `confirm_first` or `draft_pr` |
+| `class` | the rule's `sweep`: `discuss`, `confirm_first`, `draft_pr` or `merge` |
 | `priority` | the rule's `sweep_priority`, 0 (most urgent) to 4 |
+| `sweepScope` | present when the rule sets `sweep_scope`: `flagged_lines_only`, `same_file_mechanical`, `delete_symbol` or `cross_file` (absent means `flagged_lines_only`); declares the permitted edit budget while enforcement stays in the host |
 | `title` | the rule's statement and where it was flagged |
 | `responsibility` | the rule id |
 | `principle` | present when the rulebook names the principle the rule serves: its id |
@@ -81,11 +84,15 @@ flags in `data.counts`.
 | `sites` | present on a batched rule's finding: every flag in the batch as `{path, line, text}` (the fingerprint's subject is the batch, `subjectDigest` covers every site) |
 | `fix` | present when the rule's formatter or linter can rewrite the file: the tool's own diff, which applies with `git apply` (the check never applies it) |
 
-The class bounds a host's reach: `draft_pr` is a mechanical fix the host
+The class bounds a host's reach: `merge` hands a proven fix to the host's own
+merge gate when its guards pass, `draft_pr` is a mechanical fix the host
 may open as a draft pull request, `confirm_first` needs a person to approve
-the exact plan first, and `discuss` only posts and asks. Only a
-person widens a class, by changing the rule. The shape is a contract; new
-fields are additive and existing ones never change meaning.
+the exact plan first, and `discuss` only posts and asks. `sweepScope` declares
+the rule's permitted edit budget (`flagged_lines_only` when absent). Only a
+person widens `sweep` or `sweep_scope`, by changing the rule. Guard
+enforcement, custom fixer commands, and consequence/risk-tier policy remain
+host-owned. The shape is a contract; new fields are additive and existing ones
+never change meaning.
 
 ### The JSON envelope
 
@@ -235,15 +242,20 @@ A host that wants to work a repository's rules:
 
 1. reads `whetstone/rulebook.json` for the mission, principles and rules,
    and cites a rule by its path and commit;
-2. before changing files, asks for the decision brief
-   (`wh explain --for <paths>` or `--base <ref>`, JSON or `--format
-   markdown`): the covering rules, the principles they serve with their
-   reasons and trade-offs, the campaigns they serve, the rubrics to grade
-   against and, for paths no rule reads, a bounded fallback;
-3. runs `wh check --json` (or reads CI's `whetstone/policy`) and repairs
+2. before changing files — or before landing an automated sweep PR — asks for
+   the decision brief (`wh explain --for <paths>` or `--base <ref>`, JSON or
+   `--format markdown`): the covering rules, the principles they serve with
+   their reasons and active `yields_to` / `yielded_by` trade-offs, the
+   campaigns they serve, the structured rubrics to grade against
+   (`data.rubrics`, carrying `rule_digest`, scope, criteria, matched paths, and
+   `yields_to`, aligned with `references/rubric-judgement-v1.schema.json`) and,
+   for paths no rule reads, a bounded fallback;
+3. runs `wh check --json` (including `--ci --base <ref> --json` or
+   `--sweep --json`, or reads CI's `whetstone/policy`) and repairs
    each must finding with the recheck command it names, then grades the
-   rubrics a passed check names as judgement owed (the explain command is
-   in `permitted_actions`). When it needs the why, it asks
+   rubrics surfaced in `data.judgement` (carrying `rule_digest`, criteria, and
+   `matched_paths`, while keeping mechanical `findings.json` pure and exit
+   codes unchanged). When it needs the why, it asks
    `wh explain <rule id or fingerprint>` for the rule, its rationale and
    the principle it serves;
 4. runs or downloads the sweep's `findings.json` and acts on each finding

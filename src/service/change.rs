@@ -1989,6 +1989,7 @@ fn rule_of(
                 batch,
                 sweep,
                 sweep_priority,
+                sweep_scope,
                 sweep_unsure,
                 ..
             }) => {
@@ -2004,6 +2005,7 @@ fn rule_of(
                     *batch,
                     *sweep,
                     *sweep_priority,
+                    *sweep_scope,
                     sweep_unsure.clone(),
                 ))
             }
@@ -2023,6 +2025,7 @@ fn rule_of(
                     rule.batch,
                     rule.sweep,
                     rule.sweep_priority,
+                    rule.sweep_scope,
                     rule.sweep_unsure.clone(),
                 )
             }),
@@ -2038,6 +2041,7 @@ fn rule_of(
         batch,
         sweep,
         sweep_priority,
+        sweep_scope,
         sweep_unsure,
     ) = match (defined, fields.strength, fields.enforcer.clone()) {
         (Some(defined), _, _) => defined,
@@ -2049,6 +2053,7 @@ fn rule_of(
             Vec::new(),
             None,
             crate::domain::RuleMode::Tree,
+            None,
             None,
             None,
             None,
@@ -2143,6 +2148,7 @@ fn rule_of(
     let batch = fields.batch.map_or(batch, super::BatchField::batch);
     let sweep = fields.sweep.or(sweep);
     let sweep_priority = fields.sweep_priority.or(sweep_priority);
+    let sweep_scope = fields.sweep_scope.or(sweep_scope);
     let sweep_unsure = fields.sweep_unsure.clone().unwrap_or(sweep_unsure);
     let source = &source;
     let enforcer = &enforcer;
@@ -2153,6 +2159,7 @@ fn rule_of(
     let batch = &batch;
     let sweep = &sweep;
     let sweep_priority = &sweep_priority;
+    let sweep_scope = &sweep_scope;
     let sweep_unsure = &sweep_unsure;
     let strength = &strength;
     if let crate::domain::Enforcer::Test { command }
@@ -2215,17 +2222,27 @@ fn rule_of(
         batch: *batch,
         sweep: *sweep,
         sweep_priority: *sweep_priority,
+        sweep_scope: *sweep_scope,
         sweep_unsure: sweep_unsure.clone(),
     };
-    // How far a sweep may reach over this rule's flags is a person's call:
-    // an agent never widens it.
+    // How far a sweep may reach over this rule's flags — and the edit budget
+    // it allows — is a person's call: an agent never widens either.
     if request.actor != crate::domain::ActorKind::Person {
-        let current = current.map(Rule::sweep_class).unwrap_or_default();
-        if rule.sweep_class().reach() > current.reach() {
+        let current_class = current.map(Rule::sweep_class).unwrap_or_default();
+        if rule.sweep_class().reach() > current_class.reach() {
             return Err(format!(
                 "An agent cannot widen how a sweep works this rule (from {} to {}); a person sets the sweep class. {}",
-                current.label(),
+                current_class.label(),
                 rule.sweep_class().label(),
+                crate::service::agent_note(request.agent_reason.as_deref())
+            ));
+        }
+        let current_scope = current.map(Rule::sweep_scope).unwrap_or_default();
+        if rule.sweep_scope().reach() > current_scope.reach() {
+            return Err(format!(
+                "An agent cannot widen a rule's sweep_scope (from {} to {}); a person sets the sweep scope. {}",
+                current_scope.label(),
+                rule.sweep_scope().label(),
                 crate::service::agent_note(request.agent_reason.as_deref())
             ));
         }
@@ -2304,6 +2321,7 @@ fn conflicts(
         batch,
         sweep,
         sweep_priority,
+        sweep_scope,
         sweep_unsure,
         ..
     }) = definition
@@ -2359,6 +2377,12 @@ fn conflicts(
         fields
             .sweep_priority
             .is_some_and(|value| Some(value) != *sweep_priority),
+    );
+    clash(
+        "--sweep-scope",
+        fields
+            .sweep_scope
+            .is_some_and(|value| Some(value) != *sweep_scope),
     );
     clash(
         "the unsure flags",

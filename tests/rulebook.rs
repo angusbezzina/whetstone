@@ -165,6 +165,7 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         "batch": "by-crate",
         "sweep": "draft_pr",
         "sweep_priority": 0,
+        "sweep_scope": "same_file_mechanical",
         "sweep_unsure": [{"paths": ["tests/**"], "exclude": ["tests/golden/**"], "matching": "fixture", "reason": "fixtures may flag"}]
     });
     let full_principle = json!({
