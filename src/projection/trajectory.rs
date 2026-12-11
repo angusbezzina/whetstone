@@ -1,5 +1,5 @@
 //! Pure Git-derived over-time trajectory for each rule: `tolerate` burn-down,
-//! `exclude` / `sweep_unsure` narrowing churn, strength promotions/demotions,
+//! `exclude` / `when_flagged.unsure` narrowing churn, strength promotions/demotions,
 //! proof depth, and live scope & inline suppression counts.
 //!
 //! Computed strictly from committed `whetstone/rulebook.json` snapshots and the
@@ -50,7 +50,7 @@ pub struct RuleTrajectory {
     pub suppression_count: Option<usize>,
     /// Chronological `tolerate` counts (oldest -> newest).
     pub tolerate_history: Vec<ToleratePoint>,
-    /// Commits that added or modified `exclude` or `sweep_unsure` on this rule.
+    /// Commits that added or modified `exclude` or `when_flagged.unsure` on this rule.
     pub narrowing_churn: usize,
     /// Chronological strength transitions (oldest -> newest).
     pub strength_trajectory: Vec<StrengthChange>,
@@ -102,7 +102,9 @@ impl RuleTrajectory {
             let curr_tolerated = rule_val["tolerated"].as_u64().map(|n| n as u32);
             let curr_exclude = rule_val.get("exclude").cloned().unwrap_or(Value::Null);
             let curr_unsure = rule_val
-                .get("sweep_unsure")
+                .get("when_flagged")
+                .and_then(|block| block.get("unsure"))
+                .or_else(|| rule_val.get("sweep_unsure"))
                 .cloned()
                 .unwrap_or_else(|| Value::Array(Vec::new()));
 

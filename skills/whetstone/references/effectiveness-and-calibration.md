@@ -32,7 +32,7 @@ Run `wh dash --format markdown` and print its output **verbatim** before any ana
    - `files_in_scope` / `scope_rot` (`0` files = dead path after a refactor)
    - `suppression_count` (exact-code inline `#[allow(...)]`, `# noqa:`, `eslint-disable`, `biome-ignore`)
    - `tolerate_history` (falling burn-down e.g. `42 -> 28 -> 9` vs. unchanged for months = stalled debt)
-   - `narrowing_churn` (repeated commits editing `exclude` or `sweep_unsure` = chronic friction)
+   - `narrowing_churn` (repeated commits editing `exclude` or `when_flagged.unsure` = chronic friction)
    - `strength_trajectory` (`should -> must`, `must -> should`, `tolerate -> must`)
    - `proof_depth` (`total_examples`, `added_post_creation`, `cited_examples`)
 3. **Git history backtesting (AST & `whetstone/checks/` script rules):**

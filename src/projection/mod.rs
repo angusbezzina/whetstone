@@ -110,11 +110,7 @@ fn rule_definition(rule: &Rule) -> Value {
         "paths": rule.paths,
         "exclude": rule.exclude,
         "mode": rule.mode,
-        "batch": rule.batch,
-        "agents_may": rule.agents_may,
-        "sweep_priority": rule.sweep_priority,
-        "edit_budget": rule.edit_budget,
-        "sweep_unsure": rule.sweep_unsure,
+        "when_flagged": rule.when_flagged,
     })
 }
 

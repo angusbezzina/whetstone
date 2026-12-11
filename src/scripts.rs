@@ -18,7 +18,7 @@ pub const README_TEXT: &str = r#"# Script enforcers
 
 When no lint code or AST query can express a rule, write a script here and
 point a validator rule at it. Whetstone runs it the same way for every agent
-and person: at pre-commit, at pre-push, in CI, in a sweep and in the probe
+and person: at pre-commit, at pre-push, in CI, in a scan and in the probe
 that runs before a rule is written.
 
 ## What the script is given
@@ -32,7 +32,7 @@ them) plus:
 
 | Variable | Meaning |
 | --- | --- |
-| `WH_MODE` | `staged` (pre-commit), `base` (changed since `WH_BASE`: pre-push and CI), `changed` (working-tree changes), `sweep` (a sweep of the whole repository for findings) or `all` (the whole repository: a plain `wh check` or a probe) |
+| `WH_MODE` | `staged` (pre-commit), `base` (changed since `WH_BASE`: pre-push and CI), `changed` (working-tree changes), `sweep` (a scan of the whole repository for findings) or `all` (the whole repository: a plain `wh check` or a probe) |
 | `WH_RULE` | the rule's id |
 | `WH_PATHS` | a file listing the files in scope, one repository path per line, after the rule's `paths` and `exclude` filters; read only these |
 | `WH_BASE` | the base revision in `base` mode, empty otherwise |
@@ -42,7 +42,7 @@ In `staged` mode a file on disk can differ from what is staged; read the
 staged content with `git show ":$path"` when that matters.
 
 A script that judges only a change needs no `WH_MODE` guard: give its rule
-`"mode": "change"`, and only a check against a base runs it (a sweep runs
+`"mode": "change"`, and only a check against a base runs it (a scan runs
 it in `sweep` mode to count its flags, and files no finding).
 
 ## What the script reports
@@ -56,7 +56,7 @@ it in `sweep` mode to count its flags, and files no finding).
 - Anything else is kept in the evidence log only. Standard output and
   standard error are both read.
 - Limits: 900 seconds (300 in a probe) and 2 MiB of output (a run that
-  exceeds it is unknown, never a pass). A sweep keeps every finding; any
+  exceeds it is unknown, never a pass). A scan keeps every finding; any
   other check lists the first 20 of each rule and says how many it left out.
 
 ## Adding one
@@ -129,6 +129,7 @@ const EARLIER: &[(&str, &[&str])] = &[
             "e9545e6dafcb916261665770e753919b7a03df324cea98293d3e8bc525d985b6",
             "3bb7e65bddb08038d3a6784c92c444a0f5a6ae1802039601defa0db51aaa7f7c",
             "5ceccbb6f032dd5e3dd3e1f7b7477598a80dc33914c88c82cf5056111f2646ef",
+            "0796990e621efa6f6baf9dcdd18b2600f6eaccc257048fcf212bac2623a51e06",
         ],
     ),
     (EXAMPLE, &[]),
@@ -216,9 +217,21 @@ mod tests {
         let temp = tempfile::tempdir().expect("temp");
         let root = temp.path();
         std::fs::create_dir_all(root.join(DIRECTORY)).expect("dir");
+        // The text releases wrote before a sweep was called a scan.
+        let swept = README_TEXT
+            .replace("in a scan and", "in a sweep and")
+            .replace("(a scan of the whole", "(a sweep of the whole")
+            .replace("(a scan runs", "(a sweep runs")
+            .replace("A scan keeps", "A sweep keeps");
+        assert!(
+            EARLIER[0]
+                .1
+                .contains(&format!("{:x}", Sha256::digest(swept.as_bytes())).as_str()),
+            "the text the release before scans wrote"
+        );
         // The text releases wrote before examples, exit 69 and the graphical
         // session.
-        let earlier = README_TEXT
+        let earlier = swept
             .replace(
                 "2. Preview the rule with a flag and a pass example. Every rule `wh change`\n   writes is probed and its examples run first: for a script, each example's\n   text is written at its path in a scratch directory and the script runs\n   over it. `--preview` shows both and writes nothing:\n\n   ```sh\n   wh change --kind rule --record-id rule.<name> --content \"<the rule>\" \\\n     --rationale \"<why>\" --strength should --path 'src/**' \\\n     --validator \"sh whetstone/checks/<name>.sh\" \\\n     --flag-example '<a line it must flag>' --flag-path src/example.txt \\\n     --pass-example '<a line it must pass>' --pass-path src/example.txt \\\n     --preview --json\n   ```\n\n3. Read `data.loop`: the rule's proof, each example that does not hold and\n   why, and what the script matches in the repository (`matched`,\n   `samples`). Fix the script until both examples hold and it flags what it\n   should and nothing else. (`wh change --template script` writes a script\n   that flags lines matching a pattern, with its examples.)\n4. Repeat the command without `--preview` to write the draft into\n   `whetstone/rulebook.json`, then stop: a person accepts it with\n   `wh change --accept` or in `wh dash`. `wh check --fixtures --rule\n   rule.<name>` runs its examples again.\n\n",
                 "2. Preview the rule: every rule `wh change` writes is probed first, and\n   `--preview` shows the probe without writing anything:\n\n   ```sh\n   wh change --kind rule --record-id rule.<name> --content \"<the rule>\" \\\n     --rationale \"<why>\" --preview --json \\\n     --definition '{\"type\":\"rule\",\"strength\":\"must\",\"enforcer\":{\"kind\":\"validator\",\"command\":\"sh whetstone/checks/<name>.sh\"},\"paths\":[\"src/**\"]}'\n   ```\n\n3. Read the probe's `matched` count and `samples` in `data.probes`. Fix the\n   script until it flags what it should and nothing else.\n4. Repeat the command without `--preview` to write the draft into\n   `whetstone/rulebook.json`, then stop: a person accepts it with\n   `wh change --accept` or in `wh dash`.\n\n",

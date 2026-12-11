@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::{
-    ActorKind, AgentReach, EditBudget, Enforcer, RuleExample, RuleSource, Strength,
+    ActorKind, AgentReach, EditBudget, Enforcer, OrDefault, RuleExample, RuleSource, Strength,
+    WhenFlagged,
 };
 use crate::layout::{LayoutError, ProjectLayout};
 
@@ -182,6 +183,8 @@ pub enum ChangeKind {
     Category,
     Principle,
     Rule,
+    /// The rulebook's `defaults.when_flagged`.
+    Defaults,
 }
 
 /// The links of the rulebook's hierarchy, given one by one (`wh change
@@ -281,17 +284,23 @@ pub struct RuleFields {
     /// The paths the rule never applies to; an empty list excludes nothing.
     pub exclude: Option<Vec<String>>,
     pub mode: Option<crate::domain::RuleMode>,
+    /// `when_flagged.batch`.
     pub batch: Option<BatchField>,
-    /// What an agent may do with the rule's flags; `sweep`, its old name,
-    /// reads the same.
+    /// `when_flagged.agents_may`, or `default` to inherit; `sweep`, its
+    /// old name, reads the same. With `--kind defaults`, the rulebook's.
     #[serde(alias = "sweep")]
-    pub agents_may: Option<AgentReach>,
-    pub sweep_priority: Option<u8>,
-    /// How far an agent's fix may edit; `sweep_scope`, its old name, reads
-    /// the same.
+    pub agents_may: Option<OrDefault<AgentReach>>,
+    /// `when_flagged.priority`, or `default` to inherit; `sweep_priority`,
+    /// its old name, reads the same. With `--kind defaults`, the rulebook's.
+    #[serde(alias = "sweep_priority")]
+    pub priority: Option<OrDefault<u8>>,
+    /// `when_flagged.edit_budget`, or `default` to inherit; `sweep_scope`,
+    /// its old name, reads the same. With `--kind defaults`, the rulebook's.
     #[serde(alias = "sweep_scope")]
-    pub edit_budget: Option<EditBudget>,
-    pub sweep_unsure: Option<Vec<crate::domain::SweepUnsure>>,
+    pub edit_budget: Option<OrDefault<EditBudget>>,
+    /// `when_flagged.unsure`; `sweep_unsure`, its old name, reads the same.
+    #[serde(alias = "sweep_unsure")]
+    pub unsure: Option<Vec<crate::domain::Unsure>>,
     /// The rule's examples, replacing the ones it has.
     pub examples: Option<Vec<RuleExample>>,
     /// Examples to append onto an existing hard rule without replacing prior ones.
@@ -304,9 +313,30 @@ impl RuleFields {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    /// `when_flagged` with the members these fields name changed, and
+    /// those given as `default` dropped.
+    pub fn applied_to(&self, mut when_flagged: WhenFlagged) -> WhenFlagged {
+        if let Some(batch) = self.batch {
+            when_flagged.batch = batch.batch();
+        }
+        if let Some(agents_may) = self.agents_may {
+            when_flagged.agents_may = agents_may.held();
+        }
+        if let Some(edit_budget) = self.edit_budget {
+            when_flagged.edit_budget = edit_budget.held();
+        }
+        if let Some(priority) = self.priority {
+            when_flagged.priority = priority.held();
+        }
+        if let Some(unsure) = &self.unsure {
+            when_flagged.unsure = unsure.clone();
+        }
+        when_flagged
+    }
 }
 
-/// How a sweep groups a rule's flags, or `none` for one finding per flag.
+/// How a scan groups a rule's flags, or `none` for one finding per flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BatchField {
@@ -326,9 +356,15 @@ impl BatchField {
 }
 
 /// Always stored boxed (`Option<Box<ChangeDefinition>>`), so the rule
-/// variant's size never inflates the requests that carry it.
+/// variant's size never inflates the requests that carry it. Written with
+/// `when_flagged`; a rule definition's flat names read the same.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    remote = "Self",
+    tag = "type",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum ChangeDefinition {
     Rule {
         strength: Strength,
@@ -349,23 +385,9 @@ pub enum ChangeDefinition {
         /// `tree` (the default) or `change`: checked only against a base.
         #[serde(default)]
         mode: crate::domain::RuleMode,
-        /// `by-file` or `by-crate`: how a sweep groups its flags.
-        #[serde(default)]
-        batch: Option<crate::domain::Batch>,
-        /// What an agent may do with the rule's flags (discuss when absent);
-        /// `sweep`, its old name, reads the same.
-        #[serde(default, alias = "sweep")]
-        agents_may: Option<AgentReach>,
-        /// How urgent its sweep findings are, 0 (most) to 4 (2 when absent).
-        #[serde(default)]
-        sweep_priority: Option<u8>,
-        /// How far an agent's fix may edit (flagged_lines_only when absent);
-        /// `sweep_scope`, its old name, reads the same.
-        #[serde(default, alias = "sweep_scope")]
-        edit_budget: Option<EditBudget>,
-        /// Where its own flags are doubtful: findings there say `unsure`.
-        #[serde(default)]
-        sweep_unsure: Vec<crate::domain::SweepUnsure>,
+        /// What happens to its flags; an absent member inherits.
+        #[serde(default, skip_serializing_if = "WhenFlagged::is_empty")]
+        when_flagged: WhenFlagged,
     },
     Principle {
         /// A principle id from the default pack, pstack.
@@ -378,6 +400,26 @@ pub enum ChangeDefinition {
         #[serde(default)]
         rationale: Option<String>,
     },
+}
+
+impl<'de> Deserialize<'de> for ChangeDefinition {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let crate::domain::UniqueKeys(mut value) =
+            crate::domain::UniqueKeys::deserialize(deserializer)?;
+        if let Some(object) = value
+            .as_object_mut()
+            .filter(|object| object.get("type").and_then(Value::as_str) == Some("rule"))
+        {
+            crate::domain::nest_when_flagged(object).map_err(serde::de::Error::custom)?;
+        }
+        ChangeDefinition::deserialize(value).map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for ChangeDefinition {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        ChangeDefinition::serialize(self, serializer)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -445,7 +487,7 @@ pub struct ChangeRequest {
     pub source_prose: Option<String>,
     /// Draft a rule from a finding: its fingerprint, or `<rule id>@<path[:line]>`.
     pub from_finding: Option<String>,
-    /// With `from_finding`: the sweep's findings file.
+    /// With `from_finding`: the scan's findings file.
     pub findings: Option<PathBuf>,
     /// Write the committed rulebook's rules and principles as a rule pack to
     /// this file, for another repository to import as drafts.
@@ -493,7 +535,7 @@ pub enum GateMode {
     /// Pre-commit: mechanical content checks on the staged index only.
     Staged,
     /// Every rule below must, each flag reported as a finding.
-    Sweep,
+    Scan,
 }
 
 #[derive(Debug, Clone, Default)]

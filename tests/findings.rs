@@ -95,7 +95,7 @@ fn finding_line(
     let fingerprint = sha256(format!("{rule}\0github.com/example/app\0{subject}").as_bytes());
     let unsure = unsure.map_or_else(String::new, |reason| format!(",\"unsure\":\"{reason}\""));
     let line = format!(
-        "{{\"fingerprint\":\"{fingerprint}\",\"subjectDigest\":\"{}\",\"class\":\"{class}\",\"priority\":{priority},\"title\":\"{title}\",\"responsibility\":\"{rule}\"{unsure}}}",
+        "{{\"fingerprint\":\"{fingerprint}\",\"subjectDigest\":\"{}\",\"class\":\"{class}\",\"agentsMay\":\"{class}\",\"priority\":{priority},\"title\":\"{title}\",\"responsibility\":\"{rule}\"{unsure}}}",
         sha256(flagged.as_bytes())
     );
     (fingerprint, line)
@@ -147,13 +147,14 @@ fn a_sweep_reads_the_rulebook_file_and_its_findings_are_byte_stable_and_below_mu
     // fingerprint sha256(rule \0 origin \0 subject), the flagged line's
     // digest, class, priority, title (the statement and the flagged line),
     // responsibility and unsure.
-    let first = run_with_system_tools(root, &["check", "--sweep"]);
+    let first = run_with_system_tools(root, &["check", "--scan"]);
     assert_eq!(
         first.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
+    // `--sweep` is the earlier name of `--scan`: the same bytes.
     let second = run_with_system_tools(root, &["check", "--sweep", "--format", "findings"]);
     assert_eq!(
         first.stdout, second.stdout,
@@ -740,7 +741,7 @@ fn the_ci_scaffold_uses_annotations_and_passes_actionlint() {
 }
 
 #[test]
-fn sweep_emits_the_edit_budget_as_sweep_scope_when_set_and_omits_it_when_absent() {
+fn a_scan_emits_the_edit_budget_and_agents_may_as_they_resolve() {
     let temp = repository();
     let root = temp.path();
     git(
@@ -777,13 +778,52 @@ fn sweep_emits_the_edit_budget_as_sweep_scope_when_set_and_omits_it_when_absent(
         .find(|f| f["responsibility"] == "rule.scoped")
         .expect("scoped finding");
     assert_eq!(scoped_finding["sweepScope"], "same_file_mechanical");
+    assert_eq!(scoped_finding["editBudget"], "same_file_mechanical");
+    assert_eq!(scoped_finding["agentsMay"], "discuss");
+    assert_eq!(scoped_finding["agentsMay"], scoped_finding["class"]);
 
     let plain_finding = findings
         .iter()
         .find(|f| f["responsibility"] == "rule.plain")
         .expect("plain finding");
-    assert!(
-        plain_finding.get("sweepScope").is_none(),
-        "findings without an edit_budget must omit sweepScope: {plain_finding}"
+    for key in ["sweepScope", "editBudget"] {
+        assert!(
+            plain_finding.get(key).is_none(),
+            "findings without an edit budget omit {key}: {plain_finding}"
+        );
+    }
+    assert_eq!(plain_finding["priority"], 2);
+
+    // The rulebook's defaults reach a rule that names none of its own.
+    let path = root.join("whetstone/rulebook.json");
+    let mut book: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("rulebook")).expect("JSON");
+    book["defaults"] = json!({"when_flagged": {
+        "agents_may": "draft_pr",
+        "edit_budget": "delete_symbol",
+        "priority": 4
+    }});
+    std::fs::write(&path, serde_json::to_vec_pretty(&book).expect("JSON")).expect("write");
+    let output = run_with_system_tools(root, &["check", "--scan"]);
+    assert_eq!(output.status.code(), Some(0));
+    let findings: Vec<Value> = serde_json::from_slice(&output.stdout).expect("findings JSON");
+    let of = |id: &str| {
+        findings
+            .iter()
+            .find(|f| f["responsibility"] == id)
+            .cloned()
+            .expect("finding")
+    };
+    let plain = of("rule.plain");
+    assert_eq!(plain["agentsMay"], "draft_pr", "{plain}");
+    assert_eq!(plain["class"], "draft_pr", "{plain}");
+    assert_eq!(plain["editBudget"], "delete_symbol", "{plain}");
+    assert_eq!(plain["sweepScope"], "delete_symbol", "{plain}");
+    assert_eq!(plain["priority"], 4, "{plain}");
+    let scoped = of("rule.scoped");
+    assert_eq!(
+        scoped["editBudget"], "same_file_mechanical",
+        "a rule's own value beats the default: {scoped}"
     );
+    assert_eq!(scoped["agentsMay"], "draft_pr", "{scoped}");
 }

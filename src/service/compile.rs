@@ -685,13 +685,9 @@ fn rule_of(candidate: &Candidate, enforcer: Enforcer, origin: &Origin) -> Rule {
             prose,
         },
         paths: candidate.paths.clone(),
-        agents_may: None,
-        sweep_priority: None,
-        edit_budget: None,
-        sweep_unsure: Vec::new(),
+        when_flagged: Default::default(),
         exclude: None,
         mode: crate::domain::RuleMode::Tree,
-        batch: None,
     }
 }
 

@@ -87,7 +87,7 @@ The interface is split into three clean layers:
      single-line breadcrumb bar off Home, hanging-indent wrapping that keeps
      left-gutter whitespace intact, dynamic screen-wide aligned column rails,
      and capitalized footer shortcuts (`↑↓ Select`, `Enter Open`, `M Campaigns`,
-     `C Changelog`, `H Home`, `[` / `]` sibling rules).
+     `C Changelog`, `T Defaults`, `H Home`, `[` / `]` sibling rules).
    - **Home:** Capitalized editorial **Project Title & Mission** at the top,
      narrow top/bottom-bordered revolving **`CAMPAIGNS ▸`** ticker directly
      below, and strictly aligned sections with no borders between them:
@@ -95,17 +95,26 @@ The interface is split into three clean layers:
      categories) or **Principles** directly (when `0–1` categories, with
      `✓ 1/1 verified` checkmarks) → **Retired** at the bottom. Changelog is
      opened via **`C`** rather than crowding Home.
+   - **Defaults page (`T` from Home):** a full page in the stack, breadcrumb
+     `Defaults`: what a rule inherits when it does not say what happens to
+     its flags itself (Agents may, Edit budget, Priority). A value the
+     rulebook sets reads plainly; Whetstone's built-in one is dim and tagged
+     `· built-in`. `Enter` on a row opens its picker, whose first choice,
+     `Use built-in`, drops the rulebook's value; the change is a draft like
+     any other.
    - **Category → Principle → Rule drill-down:** Open a Category to see its
      Principles (mechanical proof tallies kept separate from rubrics); open a
      Principle to see it at the top with its serving Rules (`✓ Verified` /
      `◆ Judged by host`) underneath; open a Rule to see its statement and
      rationale over one aligned grid. A **Hard check**'s grid reads Enforces
      (with the animated `Commit · Push · CI` sweep), Check, Scope (with the
-     files it matches), Except, From, Agents may (what an agent may do with
-     its flags and how far it may edit; absent on a must rule, which files no
-     finding), Unsure and Last flagged (when an AST or script rule last
+     files it matches), Except, From, When flagged (what an agent may do
+     with its flags, how far it may edit, the priority and any batching; a
+     value the rule inherits is dim and tagged `· default`, and when it
+     inherits all three the row is one line; absent on a must rule, which
+     files no finding), Unsure and Last flagged (when an AST or script rule last
      flagged, date first), then Test Cases. In an editable dashboard `↑↓`
-     select the Enforces, Check, Scope, Except and Agents may rows and
+     select the Enforces, Check, Scope, Except and When flagged rows and
      `Enter` edits the selected one through the picker or form that writes
      it. A **Soft rubric** shows its `Checklist` of numbered criteria with
      `✓ Pass`, `✗ Flag`, `Unsure`. Technical plumbing stays folded under
@@ -125,13 +134,13 @@ The interface is split into three clean layers:
        `Enter` to turn straight to the affected rule/principle.
      - `f` Fixtures: run `wh check --fixtures` live.
      - `s` Strength picker (`must` / `tolerate` / `should`; rubrics locked
-       to `should`), `W` Agents may (what an agent may do with the rule's
-       flags, its edit budget, the finding priority and batch; not on a
-       rubric), `v` Link principle, `r` Retire, `e` Inline editor
+       to `should`), `W` When flagged (what an agent may do with the rule's
+       flags, its edit budget, the priority and batch, each picker opening
+       with `Use default` to inherit; not on a rubric), `v` Link principle, `r` Retire, `e` Inline editor
        (`Ctrl+O` for `$EDITOR`, auto-probed on save), `n` New record
        (including a 3-criterion soft rubric starter template). On a hard
        rule's page `Enter` on a selected grid row opens the strength picker,
-       the Agents may picker, or the inline editor on that row's field, so
+       the When flagged picker, or the inline editor on that row's field, so
        `s` and `W` stay keys but leave the footer.
      - `o` Script: a script rule's `whetstone/checks/` script as its own page.
    - **Guided Setup (`wh init`):** When no purpose and rule are committed
@@ -168,7 +177,9 @@ The interface is split into three clean layers:
 Purpose (formerly mission), campaign, category, owner, principle, rule,
 gate strength (`must`, `tolerate`, `should`), validation (`hard check` vs
 `soft rubric`), proof (`proven`, `failing`, `no_evidence`, `unknown`,
-`not_run`, `judged_by_host`), agents may (what an agent may do with a
-rule's flags: `discuss`, `confirm_first`, `draft_pr`, `merge`), edit budget
-(how far an agent's fix may edit), rulebook, draft, accepted, retired,
-check, finding, sweep.
+`not_run`, `judged_by_host`), when flagged (what happens to a rule's
+flags: agents may, edit budget, priority, batch, unsure), agents may (what
+an agent may do with a rule's flags: `discuss`, `confirm_first`,
+`draft_pr`, `merge`), edit budget (how far an agent's fix may edit),
+defaults (what a rule inherits when it names no value of its own), rulebook,
+draft, accepted, retired, check, finding, scan (formerly sweep).

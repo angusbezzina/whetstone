@@ -5,8 +5,8 @@
 //!   2. Categories (when `>= 2` categories) or Principles (when `0-1` categories)
 //!   3. Retired (when present)
 //!
-//! Campaigns (`M`) and Changelog (`C`) are opened by keyboard shortcut rather
-//! than crowding the Home table.
+//! Campaigns (`M`), Changelog (`C`) and Defaults (`T`) are opened by keyboard
+//! shortcut rather than crowding the Home table.
 
 use crate::projection::page::{CampaignView, PageView, PrincipleView, RuleView};
 use crate::proof::ProofState;
@@ -38,6 +38,8 @@ pub enum Page {
     },
     Changelog,
     Retired,
+    /// The rulebook's `defaults.when_flagged`: what a rule inherits.
+    Defaults,
     /// The `whetstone/checks/` script a rule runs, opened from its rule.
     Script {
         category_id: String,
@@ -144,7 +146,13 @@ pub enum PageTarget {
         id: String,
     },
     Retired(String),
+    /// One of the rulebook's defaults: `class`, `scope` or `priority`.
+    Default(&'static str),
 }
+
+/// The Defaults page's rows, in the order they are drawn, as the field
+/// picker names them.
+pub const DEFAULT_ROWS: [&str; 3] = ["class", "scope", "priority"];
 
 pub fn plural(count: usize, singular: &str, plural: &str) -> String {
     if count == 1 {
@@ -464,6 +472,7 @@ pub fn page_targets(view: &PageView, current: &Page, search: &str) -> Vec<PageTa
                 })
                 .collect()
         }
+        Page::Defaults => DEFAULT_ROWS.into_iter().map(PageTarget::Default).collect(),
         Page::Rule { .. } | Page::Script { .. } | Page::Changelog | Page::Retired => Vec::new(),
     }
 }
@@ -472,9 +481,11 @@ pub fn page_targets(view: &PageView, current: &Page, search: &str) -> Vec<PageTa
 pub fn parent_page(view: &PageView, current: &Page) -> Option<Page> {
     match current {
         Page::Contents => None,
-        Page::Campaigns | Page::Category { .. } | Page::Changelog | Page::Retired => {
-            Some(Page::Contents)
-        }
+        Page::Campaigns
+        | Page::Category { .. }
+        | Page::Changelog
+        | Page::Retired
+        | Page::Defaults => Some(Page::Contents),
         Page::Campaign { .. } => Some(Page::Campaigns),
         Page::Principle { category_id, .. } => {
             if has_multiple_categories(view) {

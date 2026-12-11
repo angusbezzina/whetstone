@@ -1,9 +1,11 @@
-//! Sweep findings: `wh check --sweep` runs only the should rules and turns each flag into one finding for a night sweep's controller
-//! to work (Messo's, inside Virgil).
+//! Scan findings: `wh check --scan` runs only the rules below must and turns
+//! each flag into one finding for whatever works them.
 //!
-//! A finding is `{fingerprint, subjectDigest, class, priority, title,
-//! responsibility, principle?, unsure?, sites?, fix?}`: `priority` (0 most
-//! urgent to 4) is the rule's, `principle` is the id of the principle the
+//! A finding is `{fingerprint, subjectDigest, class, agentsMay, priority,
+//! sweepScope?, editBudget?, title, responsibility, principle?, unsure?,
+//! sites?, fix?}`: `class` and `agentsMay`, `priority` (0 most urgent to 4)
+//! and `sweepScope` and `editBudget` are the rule's `when_flagged` values
+//! resolved through the rulebook's defaults, `principle` is the id of the principle the
 //! rule serves when the rulebook names one, `unsure` says why, only where the
 //! rule doubts its own flag (the consumer parks such a finding until a person
 //! raises it), `sites` lists the flags of a batched rule's finding, and `fix`
@@ -16,7 +18,7 @@
 //!
 //! A batched rule (`batch: by-file` or `by-crate`) files one finding per
 //! file or per crate, its subject the batch, its digest over every site. A
-//! change-mode rule files nothing: the sweep counts its flags.
+//! change-mode rule files nothing: the scan counts its flags.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -30,17 +32,23 @@ use crate::rulebook::Rulebook;
 
 use super::SelectedRule;
 
-/// One flag, as the sweep's controller reads it.
+/// One flag, as whatever works the findings reads it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub(crate) struct SweepFinding {
+pub(crate) struct ScanFinding {
     pub(crate) fingerprint: String,
     #[serde(rename = "subjectDigest")]
     pub(crate) subject_digest: String,
     pub(crate) class: &'static str,
+    /// `class` under the rulebook's name for it.
+    #[serde(rename = "agentsMay")]
+    pub(crate) agents_may: &'static str,
     pub(crate) priority: u8,
-    /// The rule's `edit_budget`, when it names one: how far an agent's fix
-    /// may edit.
+    /// How far an agent's fix may edit, when the rule or the rulebook's
+    /// defaults name it.
     #[serde(rename = "sweepScope", skip_serializing_if = "Option::is_none")]
+    pub(crate) sweep_scope: Option<&'static str>,
+    /// `sweepScope` under the rulebook's name for it.
+    #[serde(rename = "editBudget", skip_serializing_if = "Option::is_none")]
     pub(crate) edit_budget: Option<&'static str>,
     pub(crate) title: String,
     pub(crate) responsibility: String,
@@ -90,7 +98,7 @@ pub(crate) struct Site {
     pub(crate) text: String,
 }
 
-/// How many times a change-mode rule flagged in a sweep, which files no
+/// How many times a change-mode rule flagged in a scan, which files no
 /// finding for it. `state` is the gate's (`pass`, `fail` or `unknown`): an
 /// unknown count is not zero flags.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -100,17 +108,17 @@ pub(crate) struct ChangeCount {
     pub(crate) count: usize,
 }
 
-/// What a sweep reports: its findings, and the counts of its change-mode
+/// What a scan reports: its findings, and the counts of its change-mode
 /// rules.
 #[derive(Debug, Default)]
-pub(crate) struct Sweep {
-    pub(crate) findings: Vec<SweepFinding>,
+pub(crate) struct Scan {
+    pub(crate) findings: Vec<ScanFinding>,
     pub(crate) counts: Vec<ChangeCount>,
 }
 
-/// Whether a rule's flags are sweep work: below must, and mechanical (a
+/// Whether a rule's flags are scan work: below must, and mechanical (a
 /// host judges a rubric and files what it finds itself).
-pub(crate) fn sweepable(rule: &Rule) -> bool {
+pub(crate) fn scannable(rule: &Rule) -> bool {
     rule.strength != Strength::Must && !rule.enforcer.is_rubric()
 }
 
@@ -225,7 +233,7 @@ fn flagged_content(project: &Path, path: &str, line: Option<usize>) -> Vec<u8> {
 /// proof has lapsed (its examples no longer hold, or were never run for
 /// this version) files as draft_pr, so no unproven fix merges unseen.
 fn class_now(project: &Path, book: &Rulebook, id: &str, rule: &Rule) -> &'static str {
-    let class = rule.agents_may();
+    let class = book.when_flagged(rule).agents_may;
     if class != crate::domain::AgentReach::Merge {
         return class.label();
     }
@@ -251,22 +259,22 @@ pub(crate) fn findings(
     book: &Rulebook,
     selected: &[SelectedRule],
     outcomes: &[GateOutcome],
-) -> Sweep {
+) -> Scan {
     let repository = repository_identity(project);
     let rules = selected
         .iter()
         .map(|selected| (selected.id.as_str(), &selected.rule))
         .collect::<BTreeMap<_, _>>();
-    let mut sweep = Sweep::default();
+    let mut scan = Scan::default();
     for outcome in outcomes {
         let Some(rule) = rules.get(outcome.id.as_str()) else {
             continue;
         };
-        if !sweepable(rule) {
+        if !scannable(rule) {
             continue;
         }
         if rule.mode == RuleMode::Change {
-            sweep.counts.push(ChangeCount {
+            scan.counts.push(ChangeCount {
                 rule: outcome.id.clone(),
                 state: outcome.state,
                 count: match outcome.state {
@@ -278,14 +286,19 @@ pub(crate) fn findings(
         }
         let category = book.category_for(rule);
         let class = class_now(project, book, &outcome.id, rule);
-        let finding = |subject: String, flag: Flag| SweepFinding {
+        let resolved = book.when_flagged(rule);
+        let edit_budget = (resolved.from.edit_budget != crate::domain::Origin::BuiltIn)
+            .then(|| resolved.edit_budget.label());
+        let finding = |subject: String, flag: Flag| ScanFinding {
             subject,
             fix: None,
             fingerprint: String::new(),
             subject_digest: flag.subject_digest,
             class,
-            priority: rule.sweep_priority(),
-            edit_budget: rule.edit_budget.map(crate::domain::EditBudget::label),
+            agents_may: class,
+            priority: resolved.priority,
+            sweep_scope: edit_budget,
+            edit_budget,
             title: format!("{} ({})", rule.statement, flag.place)
                 .chars()
                 .take(300)
@@ -342,21 +355,21 @@ pub(crate) fn findings(
             found.count = Some(count);
             found.tolerated = outcome.tolerated;
             found.sites = sites;
-            sweep.findings.push(found);
+            scan.findings.push(found);
             continue;
         }
         if outcome.state != GateState::Fail {
             continue;
         }
         let mut flagged = flags(project, rule, outcome);
-        if let Some(batch) = rule.batch {
+        if let Some(batch) = rule.when_flagged.batch {
             let (sited, rest) = flagged.into_iter().partition(|flag| flag.site.is_some());
             flagged = rest;
             for group in batched(project, batch, sited) {
                 let mut found = finding(group.subject.clone(), group.flag);
                 found.fingerprint = fingerprint(&outcome.id, &repository, &group.subject);
                 found.sites = group.sites;
-                sweep.findings.push(found);
+                scan.findings.push(found);
             }
         }
         for (subject, flag) in numbered(flagged) {
@@ -365,18 +378,17 @@ pub(crate) fn findings(
                 flag,
             );
             found.fingerprint = fingerprint(&outcome.id, &repository, &subject);
-            sweep.findings.push(found);
+            scan.findings.push(found);
         }
     }
-    sweep.findings.sort();
-    sweep.findings.dedup();
-    sweep
+    scan.findings.sort();
+    scan.findings.dedup();
+    scan
 }
 
 /// Every flag of a failed rule, located where the failure names a file.
 fn flags(project: &Path, rule: &Rule, outcome: &GateOutcome) -> Vec<Flag> {
-    let doubt =
-        |path: Option<&str>, text: &str| rule.sweep_unsure_for(path, text).map(str::to_owned);
+    let doubt = |path: Option<&str>, text: &str| rule.unsure_for(path, text).map(str::to_owned);
     let mut flagged = Vec::new();
     for (index, failure) in outcome.failures.iter().enumerate() {
         match located(project, &failure.location) {
@@ -529,10 +541,9 @@ fn batched(project: &Path, batch: Batch, flagged: Vec<Flag>) -> Vec<Batched> {
         .collect()
 }
 
-/// The findings as one JSON array, one finding per line: what a sweep's
-/// controller reads as `findings.json` (Messo's `messo-ctl observe` parses
-/// the whole document, an object or a list).
-pub(crate) fn json_array(findings: &[SweepFinding]) -> String {
+/// The findings as one JSON array, one finding per line: `findings.json`,
+/// which a reader parses as one document.
+pub(crate) fn json_array(findings: &[ScanFinding]) -> String {
     let lines = findings
         .iter()
         .filter_map(|finding| serde_json::to_string(finding).ok())
@@ -592,11 +603,13 @@ mod tests {
 
     #[test]
     fn findings_carry_priority_always_and_unsure_only_when_set() {
-        let finding = |unsure: Option<&str>| SweepFinding {
+        let finding = |unsure: Option<&str>| ScanFinding {
             fingerprint: "sha256:f".into(),
             subject_digest: "sha256:d".into(),
             class: "discuss",
+            agents_may: "discuss",
             priority: 2,
+            sweep_scope: None,
             edit_budget: None,
             title: "Print is a smell. (src/app.py)".into(),
             responsibility: "rule.print-doubtful".into(),
@@ -614,7 +627,7 @@ mod tests {
         };
         assert_eq!(
             json_array(&[finding(None), finding(Some("borderline"))]),
-            "[\n{\"fingerprint\":\"sha256:f\",\"subjectDigest\":\"sha256:d\",\"class\":\"discuss\",\"priority\":2,\"title\":\"Print is a smell. (src/app.py)\",\"responsibility\":\"rule.print-doubtful\"},\n{\"fingerprint\":\"sha256:f\",\"subjectDigest\":\"sha256:d\",\"class\":\"discuss\",\"priority\":2,\"title\":\"Print is a smell. (src/app.py)\",\"responsibility\":\"rule.print-doubtful\",\"unsure\":\"borderline\"}\n]\n"
+            "[\n{\"fingerprint\":\"sha256:f\",\"subjectDigest\":\"sha256:d\",\"class\":\"discuss\",\"agentsMay\":\"discuss\",\"priority\":2,\"title\":\"Print is a smell. (src/app.py)\",\"responsibility\":\"rule.print-doubtful\"},\n{\"fingerprint\":\"sha256:f\",\"subjectDigest\":\"sha256:d\",\"class\":\"discuss\",\"agentsMay\":\"discuss\",\"priority\":2,\"title\":\"Print is a smell. (src/app.py)\",\"responsibility\":\"rule.print-doubtful\",\"unsure\":\"borderline\"}\n]\n"
         );
     }
 }

@@ -113,13 +113,9 @@ fn prove_it_works(root: &Path) -> Option<Starter> {
         ],
         source: source("prove-it-works"),
         paths: Vec::new(),
-        agents_may: None,
-        sweep_priority: None,
-        edit_budget: None,
-        sweep_unsure: Vec::new(),
+        when_flagged: Default::default(),
         exclude: None,
         mode: crate::domain::RuleMode::Tree,
-        batch: None,
     };
     Some(Starter {
         id: PROVE_IT_WORKS,
@@ -166,13 +162,9 @@ fn conflict_markers() -> Rule {
             prose: None,
         },
         paths: Vec::new(),
-        agents_may: None,
-        sweep_priority: None,
-        edit_budget: None,
-        sweep_unsure: Vec::new(),
+        when_flagged: Default::default(),
         exclude: None,
         mode: crate::domain::RuleMode::Tree,
-        batch: None,
     }
 }
 

@@ -29,8 +29,8 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use ratatui::Frame;
 
 use crate::domain::{
-    ActorKind, AgentReach, Criterion, EditBudget, Enforcer, ExampleVerdict, RuleExample, Strength,
-    RUBRIC_CRITERIA,
+    ActorKind, AgentReach, Criterion, EditBudget, Enforcer, ExampleVerdict, OrDefault, Origin,
+    RuleExample, Strength, RUBRIC_CRITERIA,
 };
 use crate::projection::page::PageView;
 use crate::service::check::history::LastFlaggedNote;
@@ -59,14 +59,33 @@ pub struct StatusBanner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerKind {
     NewRecord,
-    Strength { rule_id: String },
-    Serves { rule_id: String },
-    RubricCriterion { rule_id: String, index: usize },
-    AgentsMayMenu { rule_id: String },
-    AgentsMay { rule_id: String },
-    EditBudget { rule_id: String },
-    SweepPriority { rule_id: String },
-    SweepBatch { rule_id: String },
+    Strength {
+        rule_id: String,
+    },
+    Serves {
+        rule_id: String,
+    },
+    RubricCriterion {
+        rule_id: String,
+        index: usize,
+    },
+    WhenFlaggedMenu {
+        rule_id: String,
+    },
+    /// A `when_flagged` value of a rule, or of the rulebook's defaults when
+    /// `rule_id` is none.
+    AgentsMay {
+        rule_id: Option<String>,
+    },
+    EditBudget {
+        rule_id: Option<String>,
+    },
+    Priority {
+        rule_id: Option<String>,
+    },
+    Batch {
+        rule_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -824,79 +843,62 @@ impl App {
                     PickerKind::RubricCriterion { rule_id, index } => {
                         return self.handle_rubric_picker_choice(&rule_id, index, &chosen.value);
                     }
-                    PickerKind::AgentsMayMenu { rule_id } => {
-                        self.open_agents_may_field_picker(&rule_id, &chosen.value);
+                    PickerKind::WhenFlaggedMenu { rule_id } => {
+                        self.open_when_flagged_field_picker(Some(&rule_id), &chosen.value);
                         return StepAction::Continue;
                     }
                     PickerKind::AgentsMay { rule_id } => {
                         let class = match chosen.value.as_str() {
-                            "discuss" => AgentReach::Discuss,
-                            "confirm_first" => AgentReach::ConfirmFirst,
-                            "draft_pr" => AgentReach::DraftPr,
-                            "merge" => AgentReach::Merge,
+                            "discuss" => OrDefault::Value(AgentReach::Discuss),
+                            "confirm_first" => OrDefault::Value(AgentReach::ConfirmFirst),
+                            "draft_pr" => OrDefault::Value(AgentReach::DraftPr),
+                            "merge" => OrDefault::Value(AgentReach::Merge),
+                            "default" => OrDefault::DEFAULT,
                             _ => return StepAction::Continue,
                         };
-                        let request = ChangeRequest {
-                            project_dir: self.project_dir.clone(),
-                            kind: Some(ChangeKind::Rule),
-                            record_id: Some(rule_id.clone()),
-                            rule: Some(Box::new(RuleFields {
-                                agents_may: Some(class),
-                                ..RuleFields::default()
-                            })),
-                            actor: self.actor,
-                            ..ChangeRequest::default()
+                        let fields = RuleFields {
+                            agents_may: Some(class),
+                            ..RuleFields::default()
                         };
-                        self.apply_change(
-                            request,
-                            &format!("Drafted {rule_id}: agents may {}.", class.label()),
-                        );
+                        let value = class.held().map_or("default", AgentReach::label);
+                        self.draft_when_flagged(rule_id, fields, "agents may", value);
                     }
                     PickerKind::EditBudget { rule_id } => {
                         let budget = match chosen.value.as_str() {
-                            "flagged_lines_only" => EditBudget::FlaggedLinesOnly,
-                            "same_file_mechanical" => EditBudget::SameFileMechanical,
-                            "delete_symbol" => EditBudget::DeleteSymbol,
-                            "cross_file" => EditBudget::CrossFile,
+                            "flagged_lines_only" => OrDefault::Value(EditBudget::FlaggedLinesOnly),
+                            "same_file_mechanical" => {
+                                OrDefault::Value(EditBudget::SameFileMechanical)
+                            }
+                            "delete_symbol" => OrDefault::Value(EditBudget::DeleteSymbol),
+                            "cross_file" => OrDefault::Value(EditBudget::CrossFile),
+                            "default" => OrDefault::DEFAULT,
                             _ => return StepAction::Continue,
                         };
-                        let request = ChangeRequest {
-                            project_dir: self.project_dir.clone(),
-                            kind: Some(ChangeKind::Rule),
-                            record_id: Some(rule_id.clone()),
-                            rule: Some(Box::new(RuleFields {
-                                edit_budget: Some(budget),
-                                ..RuleFields::default()
-                            })),
-                            actor: self.actor,
-                            ..ChangeRequest::default()
+                        let fields = RuleFields {
+                            edit_budget: Some(budget),
+                            ..RuleFields::default()
                         };
-                        self.apply_change(
-                            request,
-                            &format!("Drafted {rule_id} edit budget as {}.", budget.label()),
-                        );
+                        let value = budget.held().map_or("default", EditBudget::label);
+                        self.draft_when_flagged(rule_id, fields, "edit budget", value);
                     }
-                    PickerKind::SweepPriority { rule_id } => {
-                        let Ok(priority) = chosen.value.parse::<u8>() else {
-                            return StepAction::Continue;
+                    PickerKind::Priority { rule_id } => {
+                        let priority = match chosen.value.as_str() {
+                            "default" => OrDefault::DEFAULT,
+                            value => match value.parse::<u8>() {
+                                Ok(priority) => OrDefault::Value(priority),
+                                Err(_) => return StepAction::Continue,
+                            },
                         };
-                        let request = ChangeRequest {
-                            project_dir: self.project_dir.clone(),
-                            kind: Some(ChangeKind::Rule),
-                            record_id: Some(rule_id.clone()),
-                            rule: Some(Box::new(RuleFields {
-                                sweep_priority: Some(priority),
-                                ..RuleFields::default()
-                            })),
-                            actor: self.actor,
-                            ..ChangeRequest::default()
+                        let fields = RuleFields {
+                            priority: Some(priority),
+                            ..RuleFields::default()
                         };
-                        self.apply_change(
-                            request,
-                            &format!("Drafted {rule_id} finding priority as P{priority}."),
-                        );
+                        let value = priority
+                            .held()
+                            .map_or_else(|| "default".to_string(), |p| format!("P{p}"));
+                        self.draft_when_flagged(rule_id, fields, "priority", &value);
                     }
-                    PickerKind::SweepBatch { rule_id } => {
+                    PickerKind::Batch { rule_id } => {
                         let batch = match chosen.value.as_str() {
                             "none" => BatchField::None,
                             "by-file" => BatchField::ByFile,
@@ -1504,6 +1506,11 @@ impl App {
                     self.turn_to(Page::Changelog, TurnDir::Forward);
                 }
             }
+            KeyCode::Char('t' | 'T') => {
+                if self.current != Page::Defaults {
+                    self.turn_to(Page::Defaults, TurnDir::Forward);
+                }
+            }
             KeyCode::Char('m' | 'M') => {
                 if self.page.campaigns.is_empty() {
                     self.set_status("No active campaigns yet. Press N to draft one.", false);
@@ -1553,7 +1560,7 @@ impl App {
                 self.open_strength_picker();
             }
             KeyCode::Char('w' | 'W') if self.editable() => {
-                self.open_agents_may_picker();
+                self.open_when_flagged_picker();
             }
             KeyCode::Char('o' | 'O') => self.open_script_page(),
             KeyCode::Char('v' | 'V') if self.editable() => {
@@ -1660,6 +1667,13 @@ impl App {
                 TurnDir::Forward,
             ),
             PageTarget::Retired(_) => self.turn_to(Page::Retired, TurnDir::Forward),
+            PageTarget::Default(field) => {
+                if self.editable() {
+                    self.open_when_flagged_field_picker(None, field);
+                } else {
+                    self.set_status("This dashboard is read-only.", true);
+                }
+            }
         }
     }
 
@@ -1668,7 +1682,7 @@ impl App {
     fn edit_rule_row(&mut self, row: RuleRow) {
         let field = match row {
             RuleRow::Enforces => return self.open_strength_picker(),
-            RuleRow::AgentsMay => return self.open_agents_may_picker(),
+            RuleRow::AgentsMay => return self.open_when_flagged_picker(),
             RuleRow::Check => None,
             RuleRow::Scope => Some("paths"),
             RuleRow::Except => Some("exclude"),
@@ -1776,9 +1790,42 @@ impl App {
         });
     }
 
-    fn open_agents_may_picker(&mut self) {
+    /// Draft one `when_flagged` value of a rule, or of the rulebook's
+    /// defaults when `rule_id` is none, through `wh change`.
+    fn draft_when_flagged(
+        &mut self,
+        rule_id: Option<String>,
+        fields: RuleFields,
+        what: &str,
+        value: &str,
+    ) {
+        let note = match &rule_id {
+            Some(id) if value == "default" => format!("Drafted {id} to inherit its {what}."),
+            Some(id) => format!("Drafted {id}: {what} {value}."),
+            None if value == "default" => format!("Drafted the {what} default as built-in."),
+            None => format!("Drafted the {what} default as {value}."),
+        };
+        let request = ChangeRequest {
+            project_dir: self.project_dir.clone(),
+            kind: Some(if rule_id.is_some() {
+                ChangeKind::Rule
+            } else {
+                ChangeKind::Defaults
+            }),
+            record_id: rule_id,
+            rule: Some(Box::new(fields)),
+            actor: self.actor,
+            ..ChangeRequest::default()
+        };
+        self.apply_change(request, &note);
+    }
+
+    fn open_when_flagged_picker(&mut self) {
         let Page::Rule { id: rule_id, .. } = &self.current else {
-            self.set_status("Turn to a rule page first to set what agents may do.", true);
+            self.set_status(
+                "Turn to a rule page first to set what happens when it flags.",
+                true,
+            );
             return;
         };
         let rule_id = rule_id.clone();
@@ -1792,24 +1839,35 @@ impl App {
             );
             return;
         }
-        let batch_now = rule.sweep.batch.or(rule.batch).unwrap_or("none");
+        let flagged = &rule.when_flagged;
+        let tag = |own: bool| if own { "" } else { " · default" };
+        let batch_now = flagged.batch.unwrap_or("none");
         let options = vec![
             PickerOption {
                 label: "Agents may".into(),
                 hint: format!(
-                    "Currently: {} (discuss, confirm_first, draft_pr, merge)",
-                    rule.agents_may.class
+                    "Currently: {}{} (discuss, confirm_first, draft_pr, merge, default)",
+                    flagged.agents_may,
+                    tag(flagged.from.agents_may.is_own())
                 ),
                 value: "class".into(),
             },
             PickerOption {
                 label: "Edit budget".into(),
-                hint: format!("Currently: {}", rule.agents_may.edit_budget),
+                hint: format!(
+                    "Currently: {}{}",
+                    flagged.edit_budget,
+                    tag(flagged.from.edit_budget.is_own())
+                ),
                 value: "scope".into(),
             },
             PickerOption {
-                label: "Finding priority".into(),
-                hint: format!("Currently: P{} (0 urgent .. 4 low)", rule.sweep.priority),
+                label: "Priority".into(),
+                hint: format!(
+                    "Currently: P{}{} (0 urgent .. 4 low)",
+                    flagged.priority,
+                    tag(flagged.from.priority.is_own())
+                ),
                 value: "priority".into(),
             },
             PickerOption {
@@ -1819,155 +1877,175 @@ impl App {
             },
         ];
         self.overlay = Overlay::Picker(PickerState {
-            title: format!("What agents may do with {rule_id}"),
-            kind: PickerKind::AgentsMayMenu { rule_id },
+            title: format!("When {rule_id} flags"),
+            kind: PickerKind::WhenFlaggedMenu { rule_id },
             options,
             selected: 0,
         });
     }
 
-    fn open_agents_may_field_picker(&mut self, rule_id: &str, field: &str) {
-        let Some(rule) = find_rule(&self.page, rule_id) else {
-            return;
+    /// The picker for one `when_flagged` value of a rule, or of the
+    /// rulebook's defaults when `rule_id` is none. Its first choice drops
+    /// the value: a rule then inherits the default, the defaults the
+    /// built-in value.
+    fn open_when_flagged_field_picker(&mut self, rule_id: Option<&str>, field: &str) {
+        let (agents_may, edit_budget, priority, batch, inherited) = match rule_id {
+            Some(id) => {
+                let Some(rule) = find_rule(&self.page, id) else {
+                    return;
+                };
+                let flagged = &rule.when_flagged;
+                let inherited = match field {
+                    "class" => !flagged.from.agents_may.is_own(),
+                    "scope" => !flagged.from.edit_budget.is_own(),
+                    "priority" => !flagged.from.priority.is_own(),
+                    _ => false,
+                };
+                (
+                    flagged.agents_may,
+                    flagged.edit_budget,
+                    flagged.priority,
+                    flagged.batch.unwrap_or("none"),
+                    inherited,
+                )
+            }
+            None => {
+                let defaults = &self.page.defaults.when_flagged;
+                let inherited = match field {
+                    "class" => defaults.from.agents_may == Origin::BuiltIn,
+                    "scope" => defaults.from.edit_budget == Origin::BuiltIn,
+                    "priority" => defaults.from.priority == Origin::BuiltIn,
+                    _ => false,
+                };
+                (
+                    defaults.agents_may,
+                    defaults.edit_budget,
+                    defaults.priority,
+                    "none",
+                    inherited,
+                )
+            }
+        };
+        let for_whom =
+            rule_id.map_or_else(|| "the rulebook's default".to_string(), |id| id.to_string());
+        let fallback = PickerOption {
+            label: if rule_id.is_some() {
+                "Use default".into()
+            } else {
+                "Use built-in".into()
+            },
+            hint: if rule_id.is_some() {
+                "Drop this rule's own value and inherit the rulebook's default".into()
+            } else {
+                "Drop the rulebook's value and use Whetstone's built-in one".into()
+            },
+            value: "default".into(),
+        };
+        let option = |label: &str, hint: &str| PickerOption {
+            label: label.into(),
+            hint: hint.into(),
+            value: label.into(),
+        };
+        let selected = |options: &[PickerOption], current: &str| {
+            if inherited {
+                0
+            } else {
+                options
+                    .iter()
+                    .position(|opt| opt.value == current)
+                    .unwrap_or(0)
+            }
         };
         match field {
             "class" => {
-                let options = vec![
-                    PickerOption {
-                        label: "discuss".into(),
-                        hint: "Post the flag and ask; never fix it".into(),
-                        value: "discuss".into(),
-                    },
-                    PickerOption {
-                        label: "confirm_first".into(),
-                        hint: "Fix it once a person approves the plan".into(),
-                        value: "confirm_first".into(),
-                    },
-                    PickerOption {
-                        label: "draft_pr".into(),
-                        hint: "Open the fix as a draft PR".into(),
-                        value: "draft_pr".into(),
-                    },
-                    PickerOption {
-                        label: "merge".into(),
-                        hint: "Open the fix and hand it to the host's merge gate with no person"
-                            .into(),
-                        value: "merge".into(),
-                    },
-                ];
-                let selected = options
-                    .iter()
-                    .position(|opt| opt.value == rule.agents_may.class)
-                    .unwrap_or(0);
+                let mut options = vec![fallback];
+                options.extend([
+                    option("discuss", "Post the flag and ask; never fix it"),
+                    option("confirm_first", "Fix it once a person approves the plan"),
+                    option("draft_pr", "Open the fix as a draft PR"),
+                    option(
+                        "merge",
+                        "Open the fix and hand it to the host's merge gate with no person",
+                    ),
+                ]);
+                let selected = selected(&options, agents_may);
                 self.overlay = Overlay::Picker(PickerState {
-                    title: format!("Agents may, for {rule_id}"),
+                    title: format!("Agents may for {for_whom}"),
                     kind: PickerKind::AgentsMay {
-                        rule_id: rule_id.to_string(),
+                        rule_id: rule_id.map(str::to_string),
                     },
                     options,
                     selected,
                 });
             }
             "scope" => {
-                let options = vec![
-                    PickerOption {
-                        label: "flagged_lines_only".into(),
-                        hint: "Default: edit the flagged lines only".into(),
-                        value: "flagged_lines_only".into(),
-                    },
-                    PickerOption {
-                        label: "same_file_mechanical".into(),
-                        hint: "Make mechanical edits within the flagged file".into(),
-                        value: "same_file_mechanical".into(),
-                    },
-                    PickerOption {
-                        label: "delete_symbol".into(),
-                        hint: "Delete the flagged symbol and its local bindings".into(),
-                        value: "delete_symbol".into(),
-                    },
-                    PickerOption {
-                        label: "cross_file".into(),
-                        hint: "Edit across files".into(),
-                        value: "cross_file".into(),
-                    },
-                ];
-                let selected = options
-                    .iter()
-                    .position(|opt| opt.value == rule.agents_may.edit_budget)
-                    .unwrap_or(0);
+                let mut options = vec![fallback];
+                options.extend([
+                    option("flagged_lines_only", "Edit the flagged lines only"),
+                    option(
+                        "same_file_mechanical",
+                        "Make mechanical edits within the flagged file",
+                    ),
+                    option(
+                        "delete_symbol",
+                        "Delete the flagged symbol and its local bindings",
+                    ),
+                    option("cross_file", "Edit across files"),
+                ]);
+                let selected = selected(&options, edit_budget);
                 self.overlay = Overlay::Picker(PickerState {
-                    title: format!("Edit budget for {rule_id}"),
+                    title: format!("Edit budget for {for_whom}"),
                     kind: PickerKind::EditBudget {
-                        rule_id: rule_id.to_string(),
+                        rule_id: rule_id.map(str::to_string),
                     },
                     options,
                     selected,
                 });
             }
             "priority" => {
-                let options = vec![
-                    PickerOption {
-                        label: "P0".into(),
-                        hint: "Most urgent".into(),
-                        value: "0".into(),
-                    },
-                    PickerOption {
-                        label: "P1".into(),
-                        hint: "High urgency".into(),
-                        value: "1".into(),
-                    },
-                    PickerOption {
-                        label: "P2".into(),
-                        hint: "Default priority".into(),
-                        value: "2".into(),
-                    },
-                    PickerOption {
-                        label: "P3".into(),
-                        hint: "Low urgency".into(),
-                        value: "3".into(),
-                    },
-                    PickerOption {
-                        label: "P4".into(),
-                        hint: "Lowest urgency".into(),
-                        value: "4".into(),
-                    },
-                ];
-                let selected = usize::from(rule.sweep.priority).min(4);
+                let mut options = vec![fallback];
+                for (value, hint) in [
+                    ("0", "Most urgent"),
+                    ("1", "High urgency"),
+                    ("2", "The built-in priority"),
+                    ("3", "Low urgency"),
+                    ("4", "Lowest urgency"),
+                ] {
+                    options.push(PickerOption {
+                        label: format!("P{value}"),
+                        hint: hint.into(),
+                        value: value.into(),
+                    });
+                }
+                let selected = selected(&options, &priority.to_string());
                 self.overlay = Overlay::Picker(PickerState {
-                    title: format!("Finding priority for {rule_id}"),
-                    kind: PickerKind::SweepPriority {
-                        rule_id: rule_id.to_string(),
+                    title: format!("Priority for {for_whom}"),
+                    kind: PickerKind::Priority {
+                        rule_id: rule_id.map(str::to_string),
                     },
                     options,
                     selected,
                 });
             }
             "batch" => {
+                let Some(rule_id) = rule_id else {
+                    return;
+                };
                 let options = vec![
-                    PickerOption {
-                        label: "none".into(),
-                        hint: "One finding per flag".into(),
-                        value: "none".into(),
-                    },
-                    PickerOption {
-                        label: "by-file".into(),
-                        hint: "Group flags into one finding per file".into(),
-                        value: "by-file".into(),
-                    },
-                    PickerOption {
-                        label: "by-crate".into(),
-                        hint: "Group flags into one finding per crate or package".into(),
-                        value: "by-crate".into(),
-                    },
+                    option("none", "One finding per flag"),
+                    option("by-file", "Group flags into one finding per file"),
+                    option(
+                        "by-crate",
+                        "Group flags into one finding per crate or package",
+                    ),
                 ];
-                let current = rule.sweep.batch.or(rule.batch).unwrap_or("none");
                 let selected = options
                     .iter()
-                    .position(|opt| opt.value == current)
+                    .position(|opt| opt.value == batch)
                     .unwrap_or(0);
                 self.overlay = Overlay::Picker(PickerState {
                     title: format!("Batch for {rule_id}"),
-                    kind: PickerKind::SweepBatch {
+                    kind: PickerKind::Batch {
                         rule_id: rule_id.to_string(),
                     },
                     options,

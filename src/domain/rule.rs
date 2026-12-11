@@ -17,7 +17,7 @@ pub enum Strength {
     /// Blocks the commit, push or CI check: nothing but a mechanical pass
     /// passes it.
     Must,
-    /// Flags, never blocks the gate, and becomes a sweep finding.
+    /// Flags, never blocks the gate, and becomes a scan finding.
     Should,
     /// Arrives on code that already breaks it: the rule holds its
     /// tolerated count of breaks, and blocks only a rise above it.
@@ -422,20 +422,20 @@ impl EditBudget {
     }
 }
 
-/// How urgent a rule's sweep findings are when it names none: the middle of
-/// 0 (most urgent) to 4.
-pub const DEFAULT_SWEEP_PRIORITY: u8 = 2;
-pub const MAX_SWEEP_PRIORITY: u8 = 4;
-const MAX_SWEEP_UNSURE: usize = 16;
+/// How urgent a rule's findings are when neither it nor the rulebook's
+/// defaults name a priority: the middle of 0 (most urgent) to 4.
+pub const DEFAULT_PRIORITY: u8 = 2;
+pub const MAX_PRIORITY: u8 = 4;
+const MAX_UNSURE: usize = 16;
 
 /// Where a rule's own flags are doubtful: a flag on one of `paths` (globs),
 /// or whose flagged text matches `matching`, is reported `unsure` with the
-/// reason, so a sweep parks it until a person raises it, unless the flag is
+/// reason, so a scan parks it until a person raises it, unless the flag is
 /// on one of `exclude` (globs). It never covers every flag; a rule that
 /// doubts all its flags is a rule to demote.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SweepUnsure {
+pub struct Unsure {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
     /// Paths (globs) the entry never covers, whatever `paths` or `matching`
@@ -449,7 +449,7 @@ pub struct SweepUnsure {
     pub reason: String,
 }
 
-impl SweepUnsure {
+impl Unsure {
     fn validate(&self) -> Result<(), DomainError> {
         let reason = self.reason.trim();
         if reason.is_empty() || reason.len() > 200 || reason.contains('\n') {
@@ -506,11 +506,11 @@ pub const DEFAULT_EXCLUDE: &[&str] = &["**/generated/**"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleMode {
-    /// Every check runs the rule, and its sweep flags become findings.
+    /// Every check runs the rule, and its flags in a scan become findings.
     #[default]
     Tree,
     /// Only a check against a base (pre-push, `wh check --ci --base`) runs
-    /// the rule; a sweep counts its flags and files no finding.
+    /// the rule; a scan counts its flags and files no finding.
     Change,
 }
 
@@ -527,7 +527,7 @@ impl RuleMode {
     }
 }
 
-/// How a sweep groups a rule's flags into findings: one per file, or one per
+/// How a scan groups a rule's flags into findings: one per file, or one per
 /// crate or package (the nearest directory above the file holding a
 /// `Cargo.toml` or a `package.json`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -546,9 +546,287 @@ impl Batch {
     }
 }
 
+/// What happens to a rule's flags: what an agent may do with them, how far
+/// its fix may edit, how urgent they are, how they are grouped and where
+/// they are doubtful. An absent member inherits ([`Rule::resolved`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhenFlagged {
+    /// Only a person widens it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_may: Option<AgentReach>,
+    /// Only a person widens it; invalid on a rubric.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_budget: Option<EditBudget>,
+    /// 0 (most urgent) to 4. A person's priority downstream still wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+    /// Absent means one finding per flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<Batch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsure: Vec<Unsure>,
+}
+
+impl WhenFlagged {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn validate(&self) -> Result<(), DomainError> {
+        if self
+            .priority
+            .is_some_and(|priority| priority > MAX_PRIORITY)
+        {
+            return Err(DomainError::InvalidField(
+                "when_flagged.priority is a whole number from 0 (most urgent) to 4",
+            ));
+        }
+        if self.unsure.len() > MAX_UNSURE {
+            return Err(DomainError::InvalidField(
+                "a rule has at most 16 when_flagged.unsure entries",
+            ));
+        }
+        for unsure in &self.unsure {
+            unsure.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Each member of `when_flagged` and the flat names earlier files gave it,
+/// newest first.
+pub const WHEN_FLAGGED_FLAT_NAMES: [(&str, &[&str]); 5] = [
+    ("agents_may", &["agents_may", "sweep"]),
+    ("edit_budget", &["edit_budget", "sweep_scope"]),
+    ("priority", &["sweep_priority"]),
+    ("batch", &["batch"]),
+    ("unsure", &["sweep_unsure"]),
+];
+
+/// A JSON value read as `serde_json::Value` is, except that an object that
+/// names a key twice is refused: reading through a `Value` would otherwise
+/// keep the last silently, where reading straight into a struct refuses it.
+pub struct UniqueKeys(pub serde_json::Value);
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = serde_json::Value;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(value.into())
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(value.into())
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(value.into())
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+                Ok(value.into())
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(value.into())
+            }
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+                Ok(value.into())
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Null)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Null)
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                UniqueKeys::deserialize(deserializer).map(|value| value.0)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(UniqueKeys(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(items.into())
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut object = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if object.contains_key(&key) {
+                        return Err(serde::de::Error::custom(format!("duplicate field `{key}`")));
+                    }
+                    let UniqueKeys(value) = map.next_value()?;
+                    object.insert(key, value);
+                }
+                Ok(object.into())
+            }
+        }
+        deserializer.deserialize_any(Visitor).map(UniqueKeys)
+    }
+}
+
+/// Move a rule object's flat fields under `when_flagged`. A member stated
+/// twice, under any two of its names, is refused naming both.
+pub fn nest_when_flagged(
+    rule: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    use serde_json::Value;
+    let given = |value: Option<&Value>| value.is_some_and(|value| !value.is_null());
+    let mut moved = Vec::new();
+    for (member, flat) in WHEN_FLAGGED_FLAT_NAMES {
+        let mut names = Vec::new();
+        if given(rule.get("when_flagged").and_then(|block| block.get(member))) {
+            names.push(format!("when_flagged.{member}"));
+        }
+        names.extend(
+            flat.iter()
+                .filter(|name| given(rule.get(**name)))
+                .map(|name| (*name).to_string()),
+        );
+        if let [first, second, ..] = names.as_slice() {
+            return Err(format!(
+                "states when_flagged.{member} twice, as `{first}` and `{second}`; keep `when_flagged.{member}`"
+            ));
+        }
+        for name in flat {
+            if let Some(value) = rule.remove(*name) {
+                if !value.is_null() {
+                    moved.push((member, value));
+                }
+            }
+        }
+    }
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let block = rule
+        .entry("when_flagged")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if block.is_null() {
+        *block = Value::Object(serde_json::Map::new());
+    }
+    if let Some(block) = block.as_object_mut() {
+        for (member, value) in moved {
+            block.insert(member.to_string(), value);
+        }
+    }
+    Ok(())
+}
+
+/// The rulebook's own `defaults.when_flagged`: what a rule that names none
+/// of these inherits before the built-in values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlagDefaults {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_may: Option<AgentReach>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_budget: Option<EditBudget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+}
+
+impl FlagDefaults {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), DomainError> {
+        if self
+            .priority
+            .is_some_and(|priority| priority > MAX_PRIORITY)
+        {
+            return Err(DomainError::InvalidField(
+                "defaults.when_flagged.priority is a whole number from 0 (most urgent) to 4",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// An edit's value for a `when_flagged` member: a value, or `default` to
+/// drop the one held so it inherits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OrDefault<T> {
+    Value(T),
+    Default(DefaultWord),
+}
+
+/// The word `default` in an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultWord {
+    Default,
+}
+
+impl<T: Copy> OrDefault<T> {
+    pub const DEFAULT: Self = Self::Default(DefaultWord::Default);
+
+    /// The value an edit leaves held: `None` for `default`.
+    pub fn held(self) -> Option<T> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Default(_) => None,
+        }
+    }
+}
+
+/// Where a resolved value came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Rule,
+    Defaults,
+    BuiltIn,
+}
+
+impl Origin {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rule => "rule",
+            Self::Defaults => "defaults",
+            Self::BuiltIn => "built_in",
+        }
+    }
+
+    /// Whether the rule states the value itself.
+    pub fn is_own(self) -> bool {
+        self == Self::Rule
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Origins {
+    pub agents_may: Origin,
+    pub edit_budget: Origin,
+    pub priority: Origin,
+}
+
+/// What happens to a rule's flags once its own values, the rulebook's
+/// defaults and the built-in values are read in that order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resolved {
+    pub agents_may: AgentReach,
+    pub edit_budget: EditBudget,
+    pub priority: u8,
+    pub from: Origins,
+}
+
 /// Rule record v2.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Rule {
     pub schema: String,
     pub statement: String,
@@ -575,30 +853,26 @@ pub struct Rule {
     /// Whether the rule checks the tree or only a change; absent means tree.
     #[serde(default, skip_serializing_if = "RuleMode::is_tree")]
     pub mode: RuleMode,
-    /// How a sweep groups this rule's flags into findings; absent means one
-    /// finding per flag.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub batch: Option<Batch>,
-    /// What an agent may do with this rule's flags; absent means discuss.
-    /// Written as `agents_may`; `sweep`, its old name, reads the same.
-    #[serde(default, alias = "sweep", skip_serializing_if = "Option::is_none")]
-    pub agents_may: Option<AgentReach>,
-    /// How urgent this rule's sweep findings are, 0 (most) to 4; absent
-    /// means 2. A person's priority on the task downstream still wins.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sweep_priority: Option<u8>,
-    /// How far an agent's fix may edit; absent means `flagged_lines_only`.
-    /// Only a person widens it; invalid on a rubric. Written as
-    /// `edit_budget`; `sweep_scope`, its old name, reads the same.
-    #[serde(
-        default,
-        alias = "sweep_scope",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub edit_budget: Option<EditBudget>,
-    /// Where this rule's own flags are doubtful (see [`SweepUnsure`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sweep_unsure: Vec<SweepUnsure>,
+    /// What happens to the rule's flags; absent members inherit.
+    #[serde(default, skip_serializing_if = "WhenFlagged::is_empty")]
+    pub when_flagged: WhenFlagged,
+}
+
+impl<'de> Deserialize<'de> for Rule {
+    /// Reads the flat names earlier files gave `when_flagged`'s members.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let UniqueKeys(mut value) = UniqueKeys::deserialize(deserializer)?;
+        if let Some(object) = value.as_object_mut() {
+            nest_when_flagged(object).map_err(serde::de::Error::custom)?;
+        }
+        Rule::deserialize(value).map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for Rule {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Rule::serialize(self, serializer)
+    }
 }
 
 impl Rule {
@@ -635,19 +909,20 @@ impl Rule {
                     "a rubric rule's examples are its criteria's",
                 ));
             }
-            if self.batch.is_some() || !self.sweep_unsure.is_empty() {
+            let flagged = &self.when_flagged;
+            if flagged.batch.is_some() || !flagged.unsure.is_empty() {
                 return Err(DomainError::InvalidField(
-                    "a rubric rule files no flags, so it has no batch and no unsure entries",
+                    "a rubric rule files no flags, so it has no when_flagged.batch and no when_flagged.unsure",
                 ));
             }
-            if self.agents_may() == AgentReach::Merge {
+            if flagged.agents_may == Some(AgentReach::Merge) {
                 return Err(DomainError::InvalidField(
-                    "a rubric rule cannot take agents_may merge: no tool proves its fix",
+                    "a rubric rule cannot take when_flagged.agents_may merge: no tool proves its fix",
                 ));
             }
-            if self.edit_budget.is_some() {
+            if flagged.edit_budget.is_some() {
                 return Err(DomainError::InvalidField(
-                    "a rubric rule files no sweep findings, so it cannot take an edit_budget",
+                    "a rubric rule files no findings, so it cannot take a when_flagged.edit_budget",
                 ));
             }
         }
@@ -689,23 +964,7 @@ impl Rule {
         if let Some(reference) = &self.source.reference {
             require_text(reference)?;
         }
-        if self
-            .sweep_priority
-            .is_some_and(|priority| priority > MAX_SWEEP_PRIORITY)
-        {
-            return Err(DomainError::InvalidField(
-                "a sweep priority is a whole number from 0 (most urgent) to 4",
-            ));
-        }
-        if self.sweep_unsure.len() > MAX_SWEEP_UNSURE {
-            return Err(DomainError::InvalidField(
-                "a rule has at most 16 unsure entries",
-            ));
-        }
-        for unsure in &self.sweep_unsure {
-            unsure.validate()?;
-        }
-        Ok(())
+        self.when_flagged.validate()
     }
 
     /// Whether this rule applies to a repository-relative path: one its
@@ -740,24 +999,45 @@ impl Rule {
             .any(|pattern| super::entry_point_matches(pattern.trim_start_matches("./"), path))
     }
 
-    /// What an agent may do with this rule's flags (discuss when unset).
-    pub fn agents_may(&self) -> AgentReach {
-        self.agents_may.unwrap_or_default()
-    }
-
-    /// How urgent this rule's sweep findings are (2 when unset).
-    pub fn sweep_priority(&self) -> u8 {
-        self.sweep_priority.unwrap_or(DEFAULT_SWEEP_PRIORITY)
-    }
-
-    /// How far an agent's fix may edit (`flagged_lines_only` when unset).
-    pub fn edit_budget(&self) -> EditBudget {
-        self.edit_budget.unwrap_or_default()
+    /// What happens to this rule's flags: its own values, else the
+    /// rulebook's `defaults`, else the built-in ones, never one its kind
+    /// cannot take.
+    pub fn resolved(&self, defaults: &FlagDefaults) -> Resolved {
+        let own = &self.when_flagged;
+        let rubric = self.enforcer.is_rubric();
+        let (agents_may, agents_may_from) = match (own.agents_may, defaults.agents_may) {
+            (Some(value), _) => (value, Origin::Rule),
+            // A rubric may take draft_pr but never merge: no tool proves its fix.
+            (None, Some(AgentReach::Merge)) if rubric => (AgentReach::DraftPr, Origin::Defaults),
+            (None, Some(value)) => (value, Origin::Defaults),
+            (None, None) => (AgentReach::default(), Origin::BuiltIn),
+        };
+        let (edit_budget, edit_budget_from) = match (own.edit_budget, defaults.edit_budget) {
+            (Some(value), _) => (value, Origin::Rule),
+            (None, Some(value)) if !rubric => (value, Origin::Defaults),
+            _ => (EditBudget::default(), Origin::BuiltIn),
+        };
+        let (priority, priority_from) = match (own.priority, defaults.priority) {
+            (Some(value), _) => (value, Origin::Rule),
+            (None, Some(value)) => (value, Origin::Defaults),
+            (None, None) => (DEFAULT_PRIORITY, Origin::BuiltIn),
+        };
+        Resolved {
+            agents_may,
+            edit_budget,
+            priority,
+            from: Origins {
+                agents_may: agents_may_from,
+                edit_budget: edit_budget_from,
+                priority: priority_from,
+            },
+        }
     }
 
     /// Why a flag on `path` with `text` is doubtful, when the rule says so.
-    pub fn sweep_unsure_for(&self, path: Option<&str>, text: &str) -> Option<&str> {
-        self.sweep_unsure
+    pub fn unsure_for(&self, path: Option<&str>, text: &str) -> Option<&str> {
+        self.when_flagged
+            .unsure
             .iter()
             .find(|unsure| unsure.covers(path, text))
             .map(|unsure| unsure.reason.trim())

@@ -159,7 +159,12 @@ ol.changelog p{margin:.15rem 0 0;color:var(--ink2);font-size:.88rem}\
 footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--ink3);font-size:.86rem}\
 @media (max-width:38rem){main{margin:0;border-left:0;border-right:0}dl{grid-template-columns:1fr}dt{margin-top:.35rem}.rules{padding-left:.65rem}}";
 
-fn render_rule(out: &mut String, entry: &RuleEntry, files_in_scope: Option<usize>) {
+fn render_rule(
+    out: &mut String,
+    entry: &RuleEntry,
+    flagged: crate::domain::Resolved,
+    files_in_scope: Option<usize>,
+) {
     let rule = &entry.rule;
     let strength = rule.strength.label();
     let gate_label = match rule.strength {
@@ -240,24 +245,32 @@ fn render_rule(out: &mut String, entry: &RuleEntry, files_in_scope: Option<usize
             "<dt>Pre-land</dt><dd>Host-judged on matching diffs (<code>wh explain --base</code> / <code>wh check --json</code>; never blocks gates)</dd>"
         );
     } else {
-        let _ = write!(
-            out,
-            "<dt>Agents may</dt><dd>{}, edit budget <code>{}</code></dd>",
-            escape(&rule.agents_may().label().replace('_', " ")),
-            escape(rule.edit_budget().label()),
-        );
-        let sweep_batch = rule
+        let inherited = |from: crate::domain::Origin| {
+            if from.is_own() {
+                ""
+            } else {
+                " (default)"
+            }
+        };
+        let batch = rule
+            .when_flagged
             .batch
             .map(|batch| format!(", batch <code>{}</code>", escape(batch.label())))
             .unwrap_or_default();
         let _ = write!(
             out,
-            "<dt>Sweep</dt><dd>priority {}{sweep_batch}</dd>",
-            rule.sweep_priority(),
+            "<dt>When flagged</dt><dd>agents may {}{}, edit budget <code>{}</code>{}, priority {}{}{batch}</dd>",
+            escape(&flagged.agents_may.label().replace('_', " ")),
+            inherited(flagged.from.agents_may),
+            escape(flagged.edit_budget.label()),
+            inherited(flagged.from.edit_budget),
+            flagged.priority,
+            inherited(flagged.from.priority),
         );
-        if !rule.sweep_unsure.is_empty() {
+        if !rule.when_flagged.unsure.is_empty() {
             let clauses = rule
-                .sweep_unsure
+                .when_flagged
+                .unsure
                 .iter()
                 .map(|unsure| {
                     let target = if !unsure.paths.is_empty() {
@@ -454,7 +467,10 @@ pub fn render(
                 let _ = write!(out, "<div class=rules>");
                 for rule_entry in serving {
                     let matched = scopes.and_then(|map| map.get(rule_entry.id.as_str()).copied());
-                    render_rule(&mut out, rule_entry, matched);
+                    let flagged = rule_entry
+                        .rule
+                        .resolved(&book.map(|b| b.defaults).unwrap_or_default());
+                    render_rule(&mut out, rule_entry, flagged, matched);
                 }
                 let _ = write!(out, "</div>");
             }
@@ -478,7 +494,10 @@ pub fn render(
             );
             for rule_entry in unlinked {
                 let matched = scopes.and_then(|map| map.get(rule_entry.id.as_str()).copied());
-                render_rule(&mut out, rule_entry, matched);
+                let flagged = rule_entry
+                    .rule
+                    .resolved(&book.map(|b| b.defaults).unwrap_or_default());
+                render_rule(&mut out, rule_entry, flagged, matched);
             }
             let _ = write!(out, "</div></div>");
         }

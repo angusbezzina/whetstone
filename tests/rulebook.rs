@@ -162,11 +162,13 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         "paths": ["src/**"],
         "exclude": ["src/vendor/**"],
         "mode": "change",
-        "batch": "by-crate",
-        "agents_may": "draft_pr",
-        "sweep_priority": 0,
-        "edit_budget": "same_file_mechanical",
-        "sweep_unsure": [{"paths": ["tests/**"], "exclude": ["tests/golden/**"], "matching": "fixture", "reason": "fixtures may flag"}]
+        "when_flagged": {
+            "agents_may": "draft_pr",
+            "edit_budget": "same_file_mechanical",
+            "priority": 0,
+            "batch": "by-crate",
+            "unsure": [{"paths": ["tests/**"], "exclude": ["tests/golden/**"], "matching": "fixture", "reason": "fixtures may flag"}]
+        }
     });
     let full_principle = json!({
         "id": "principle.prove-it-works",
@@ -185,6 +187,7 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
     let book = json!({
         "schema": RULEBOOK_SCHEMA,
         "purpose": {"statement": "Ship code people can trust.", "rationale": "Trust is the product."},
+        "defaults": {"when_flagged": {"agents_may": "confirm_first", "edit_budget": "flagged_lines_only", "priority": 3}},
         "campaigns": [{"id": "campaign.green", "statement": "A green tree.", "why": "Red hides news.",
             "status": "retired", "measures": [{"rule": "rule.full", "target": 0}]}],
         "categories": [
@@ -218,35 +221,58 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         .chain(keys(&book["categories"][1]))
         .collect();
     assert_eq!(keys(&defs["category"]["properties"]), category_keys);
-    // `sweep` and `sweep_scope` are the old names of `agents_may` and
-    // `edit_budget`: the schema lists them, a rule holds one or the other.
+    assert_eq!(
+        keys(&schema["properties"]["defaults"]["properties"]["when_flagged"]["properties"]),
+        keys(&book["defaults"]["when_flagged"])
+    );
+    // The flat names 0.27 and 0.28 wrote are listed beside `when_flagged`:
+    // each reads as its member, and a value stated twice is refused.
+    let flat = [
+        ("batch", "batch"),
+        ("agents_may", "agents_may"),
+        ("sweep", "agents_may"),
+        ("sweep_priority", "priority"),
+        ("edit_budget", "edit_budget"),
+        ("sweep_scope", "edit_budget"),
+        ("sweep_unsure", "unsure"),
+    ];
     let mut rule_properties = keys(&defs["rule"]["properties"]);
-    rule_properties.retain(|key| key != "sweep" && key != "sweep_scope");
+    rule_properties.retain(|key| !flat.iter().any(|(name, _)| name == key));
     assert_eq!(rule_properties, keys(&book["rules"][0]));
-    for (old, new) in [("sweep", "agents_may"), ("sweep_scope", "edit_budget")] {
+    assert_eq!(
+        keys(&defs["when_flagged"]["properties"]),
+        keys(&book["rules"][0]["when_flagged"])
+    );
+    let nested =
+        rulebook::parse(&book.to_string(), Revision::Uncommitted).expect("the block reads");
+    for (name, member) in flat {
         assert_eq!(
-            defs["rule"]["properties"][old]["$ref"],
-            format!("#/$defs/rule/properties/{new}")
+            defs["rule"]["properties"][name]["$ref"],
+            format!("#/$defs/when_flagged/properties/{member}")
         );
         let mut renamed = book.clone();
         let rule = renamed["rules"][0].as_object_mut().expect("rule");
-        let value = rule.remove(new).expect("the new name");
-        rule.insert(old.into(), value);
+        let value = rule["when_flagged"]
+            .as_object_mut()
+            .expect("block")
+            .remove(member)
+            .expect("the member");
+        rule.insert(name.into(), value.clone());
         assert_eq!(
             rulebook::parse(&renamed.to_string(), Revision::Uncommitted)
-                .expect("the old name reads"),
-            rulebook::parse(&book.to_string(), Revision::Uncommitted).expect("the new name reads"),
+                .expect("the flat name reads"),
+            nested,
+            "{name}"
         );
-        renamed["rules"][0][new] = book["rules"][0][new].clone();
-        assert!(rulebook::parse(&renamed.to_string(), Revision::Uncommitted).is_err());
+        renamed["rules"][0]["when_flagged"][member] = value;
+        assert!(
+            rulebook::parse(&renamed.to_string(), Revision::Uncommitted).is_err(),
+            "{name} beside when_flagged.{member}"
+        );
     }
     assert_eq!(
-        keys(&defs["principle"]["properties"]),
-        keys(&book["principles"][0])
-    );
-    assert_eq!(
-        keys(&defs["sweep_unsure"]["properties"]),
-        keys(&book["rules"][0]["sweep_unsure"][0])
+        keys(&defs["unsure"]["properties"]),
+        keys(&book["rules"][0]["when_flagged"]["unsure"][0])
     );
     assert_eq!(
         keys(&defs["retired"]["properties"]),
@@ -256,7 +282,8 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         "retired",
         "rule",
         "principle",
-        "sweep_unsure",
+        "when_flagged",
+        "unsure",
         "rule_example",
         "rule_source",
     ] {

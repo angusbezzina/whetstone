@@ -33,7 +33,7 @@ pub use files::{FileSet, Source};
 pub const EVIDENCE_SYSTEM: &str = "whetstone_evidence";
 pub const DEFAULT_GATE_TIMEOUT: Duration = Duration::from_secs(900);
 const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
-/// The flags a blocking check lists for each rule; a sweep lists every one.
+/// The flags a blocking check lists for each rule; a scan lists every one.
 const MAX_LISTED: usize = 20;
 
 /// Host variables a gate may see. Everything else is cleared.
@@ -369,8 +369,9 @@ pub enum RunMode {
     Changed,
     /// What changed since `WH_BASE` (pre-push and CI).
     Base,
-    /// A sweep of the whole repository for findings.
-    Sweep,
+    /// A scan of the whole repository for findings. Scripts read it as
+    /// `sweep`, the name they were given first.
+    Scan,
 }
 
 impl RunMode {
@@ -380,7 +381,7 @@ impl RunMode {
             Self::Staged => "staged",
             Self::Changed => "changed",
             Self::Base => "base",
-            Self::Sweep => "sweep",
+            Self::Scan => "sweep",
         }
     }
 }
@@ -481,7 +482,7 @@ impl GateOutcome {
     /// A tolerate rule's verdict from its enforcer's over the whole tree:
     /// it fails when the breaks found are more than the count it holds, so
     /// a change that adds a break fails and one that holds or lowers the
-    /// count passes. A sweep keeps the sites of a pass, for its finding;
+    /// count passes. A scan keeps the sites of a pass, for its finding;
     /// any other check lists them only when the rule fails. No verdict
     /// stays no verdict.
     pub fn tolerated(mut self, tolerated: u32, keep_sites: bool) -> Self {
@@ -760,7 +761,7 @@ fn finish(
 }
 
 /// Run one rule's enforcer.
-/// A sweep keeps every flag; any other check lists the first few, and the
+/// A scan keeps every flag; any other check lists the first few, and the
 /// evidence log keeps them all.
 pub fn run_gate(context: &GateContext<'_>, id: &RecordId, rule: &Rule) -> GateOutcome {
     let outcome = GateOutcome::new(id, rule);
@@ -782,7 +783,7 @@ pub fn run_gate(context: &GateContext<'_>, id: &RecordId, rule: &Rule) -> GateOu
             outcome.unknown("A rubric is judged by a host; Whetstone reaches no verdict on it.")
         }
     };
-    if context.mode == RunMode::Sweep {
+    if context.mode == RunMode::Scan {
         outcome
     } else {
         outcome.shortened()

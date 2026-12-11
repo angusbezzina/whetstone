@@ -1,7 +1,7 @@
 //! The files a content check reads: the staged index for pre-commit, or the
 //! working tree otherwise. Content checks (AST) read through this so staged
 //! mode never sees unstaged edits. Working-tree contents are read when a
-//! check asks for them, so a sweep of a large repository holds its paths,
+//! check asks for them, so a scan of a large repository holds its paths,
 //! not its files.
 
 use std::borrow::Cow;

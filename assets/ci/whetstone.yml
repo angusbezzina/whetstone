@@ -11,7 +11,7 @@
 # warning for a should rule; `wh explain <rule>` says why it exists). When a
 # rubric covers the pull request or a trade-off between principles is in
 # play, the decision brief (`wh explain --base`) is added to the job
-# summary. On a push to main, the sweep runs the rules below must and uploads findings.json
+# summary. On a push to main, the scan runs the rules below must and uploads findings.json
 # as the `scan-findings` artifact for whatever works the findings (an agent,
 # a bot or a person).
 name: whetstone
@@ -65,8 +65,8 @@ jobs:
             wh explain --base "$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  sweep:
-    name: whetstone/sweep
+  scan:
+    name: whetstone/scan
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
@@ -80,23 +80,23 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/angusbezzina/whetstone/v${WHETSTONE_VERSION}/install.sh" \
             | INSTALL_DIR="$RUNNER_TEMP/bin" sh -s -- --version "v${WHETSTONE_VERSION}"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: wh check --sweep
+      - name: wh check --scan
         shell: bash
         run: |
           set -euo pipefail
-          wh check --sweep > findings.json
+          wh check --scan > findings.json
       - uses: actions/upload-artifact@v4
         with:
           name: scan-findings
           path: findings.json
 
-  # Work the sweep's findings by class with the Whetstone runner: a draft pull
+  # Work the scan's findings by class with the Whetstone runner: a draft pull
   # request per draft_pr finding, an issue to approve per confirm_first, an
   # issue to discuss per discuss, idempotent by fingerprint. Off until the
   # repository variable WHETSTONE_WORK is set to "on".
   work:
     name: whetstone/work
-    needs: sweep
+    needs: scan
     if: github.event_name == 'push' && vars.WHETSTONE_WORK == 'on'
     runs-on: ubuntu-latest
     permissions:

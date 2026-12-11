@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/angusbezzina/whetstone/references/findings-v1.schema.json",
-  "title": "Whetstone sweep findings (findings.json)",
-  "description": "What `wh check --sweep` prints: one finding per flag of every should rule, or one per batch for a rule with `batch`; a tolerate rule with breaks gives one finding for the whole tree, holding its count; a change-mode rule files none (the `--format json` envelope counts its flags in `data.counts`). The same repository state gives byte-identical findings. Runners (Messo inside Virgil, the reusable GitHub Action elsewhere) act on each by class and stay idempotent by fingerprint.",
+  "title": "Whetstone scan findings (findings.json)",
+  "description": "What `wh check --scan` prints (`--sweep` is the earlier name): one finding per flag of every should rule, or one per batch for a rule with `when_flagged.batch`; a tolerate rule with breaks gives one finding for the whole tree, holding its count; a change-mode rule files none (the `--format json` envelope counts its flags in `data.counts`). The same repository state gives byte-identical findings. Runners (the reusable GitHub Action, or any host's own) act on each by class and stay idempotent by fingerprint.",
   "type": "array",
   "items": {
     "type": "object",
@@ -33,13 +33,31 @@
           "confirm_first",
           "discuss"
         ],
-        "description": "The rule's `agents_may`: how far a runner may go: hand the fix to its own merge gate with no person (when its own guards pass), open a draft pull request, ask a person first, or open a discussion. A runner that does not know a class reads it as discuss, the strictest. A merge rule whose proof has lapsed files as draft_pr."
+        "description": "What agents may do with the flag, as `agentsMay` says it (kept for readers written before it): how far a runner may go: hand the fix to its own merge gate with no person (when its own guards pass), open a draft pull request, ask a person first, or open a discussion. A runner that does not know a class reads it as discuss, the strictest. A merge rule whose proof has lapsed files as draft_pr."
+      },
+      "agentsMay": {
+        "enum": [
+          "merge",
+          "draft_pr",
+          "confirm_first",
+          "discuss"
+        ],
+        "description": "The rule's `when_flagged.agents_may` as it resolves (the rule's own, else the rulebook's `defaults.when_flagged`, else discuss): always equal to `class`. A merge rule whose proof has lapsed files as draft_pr."
       },
       "priority": {
         "type": "integer",
         "minimum": 0,
         "maximum": 4,
-        "description": "0 is most urgent."
+        "description": "The rule's `when_flagged.priority` as it resolves (the rule's own, else the rulebook's default, else 2). 0 is most urgent."
+      },
+      "editBudget": {
+        "enum": [
+          "flagged_lines_only",
+          "same_file_mechanical",
+          "delete_symbol",
+          "cross_file"
+        ],
+        "description": "Present when the rule or the rulebook's defaults name `when_flagged.edit_budget`: how far an agent's fix may edit, narrowest first (absent means `flagged_lines_only`). Enforcing the edit budget stays in the host."
       },
       "sweepScope": {
         "enum": [
@@ -48,7 +66,7 @@
           "delete_symbol",
           "cross_file"
         ],
-        "description": "Present when the rule declares `edit_budget`: how far an agent's fix may edit, narrowest first (absent means `flagged_lines_only`). Enforcing the edit budget stays in the host."
+        "description": "The same as `editBudget`, kept for readers written before it."
       },
       "title": {
         "type": "string",
@@ -100,7 +118,7 @@
       "sites": {
         "type": "array",
         "minItems": 1,
-        "description": "Present only on a batched rule's finding (`batch: by-file` or `by-crate`): every flag the finding stands for, in source order. The fingerprint is then the rule, the repository and the batch (`by-file:<path>` or `by-crate:<directory>`), stable while the batch exists, and `subjectDigest` covers every site's path and flagged content, so it changes when a site is fixed, added or edited.",
+        "description": "Present only on a batched rule's finding (`when_flagged.batch`: `by-file` or `by-crate`): every flag the finding stands for, in source order. The fingerprint is then the rule, the repository and the batch (`by-file:<path>` or `by-crate:<directory>`), stable while the batch exists, and `subjectDigest` covers every site's path and flagged content, so it changes when a site is fixed, added or edited.",
         "items": {
           "type": "object",
           "additionalProperties": false,

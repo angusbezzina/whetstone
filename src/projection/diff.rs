@@ -42,13 +42,13 @@ const FIELD_ORDER: &[&str] = &[
     "paths",
     "exclude",
     "mode",
-    "batch",
     "examples",
     "source",
-    "agents_may",
-    "sweep_priority",
-    "edit_budget",
-    "sweep_unsure",
+    "when_flagged.agents_may",
+    "when_flagged.edit_budget",
+    "when_flagged.priority",
+    "when_flagged.batch",
+    "when_flagged.unsure",
 ];
 
 fn entries<'a>(book: Option<&'a Value>, list: &str) -> Vec<(&'a str, Value)> {
@@ -62,26 +62,23 @@ fn entries<'a>(book: Option<&'a Value>, list: &str) -> Vec<(&'a str, Value)> {
         .unwrap_or_default()
 }
 
-/// The entry with a rule's fields under the names the writer writes, so a
-/// rule rewritten from `sweep` to `agents_may`, or from `sweep_scope` to
-/// `edit_budget`, shows no change.
+/// The entry with each `when_flagged` member as a field of its own
+/// (`when_flagged.agents_may`), read from the block or from the flat names
+/// an earlier file used, so a rule rewritten into the block shows no change.
 fn current_names(entry: &Value) -> Value {
     let Some(object) = entry.as_object() else {
         return entry.clone();
     };
-    Value::Object(
-        object
-            .iter()
-            .map(|(key, value)| {
-                let key = match key.as_str() {
-                    "sweep" => "agents_may",
-                    "sweep_scope" => "edit_budget",
-                    other => other,
-                };
-                (key.to_string(), value.clone())
-            })
-            .collect(),
-    )
+    let mut object = object.clone();
+    if crate::domain::nest_when_flagged(&mut object).is_err() {
+        return entry.clone();
+    }
+    if let Some(Value::Object(block)) = object.remove("when_flagged") {
+        for (member, value) in block {
+            object.insert(format!("when_flagged.{member}"), value);
+        }
+    }
+    Value::Object(object)
 }
 
 fn retired_reason<'a>(book: Option<&'a Value>, id: &str) -> Option<&'a str> {
@@ -255,6 +252,32 @@ pub fn diff(before: Option<&Value>, after: &Value) -> Vec<EntryChange> {
         book.and_then(|book| book["require_served"].as_bool())
             .unwrap_or(false)
     };
+    let defaults = |book: Option<&Value>| {
+        book.map(|book| book["defaults"]["when_flagged"].clone())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new()))
+    };
+    let (old_defaults, new_defaults) = (defaults(before), defaults(Some(after)));
+    if old_defaults != new_defaults {
+        let prefixed = |value: &Value| {
+            Value::Object(
+                value
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, value)| (format!("when_flagged.{key}"), value.clone()))
+                    .collect(),
+            )
+        };
+        changes.push(EntryChange {
+            kind: "setting",
+            id: "defaults".into(),
+            action: "changed",
+            title: "What a rule inherits when flagged (defaults.when_flagged)".into(),
+            fields: fields(&prefixed(&old_defaults), &prefixed(&new_defaults)),
+            reason: None,
+        });
+    }
     if strict(before) != strict(Some(after)) {
         changes.push(EntryChange {
             kind: "setting",
@@ -328,13 +351,13 @@ pub fn field_label(field: &str) -> &str {
         "paths" => "paths",
         "exclude" => "excluded paths",
         "mode" => "mode",
-        "batch" => "sweep batching",
         "examples" => "examples",
         "source" => "source",
-        "agents_may" => "agents may",
-        "sweep_priority" => "sweep priority",
-        "edit_budget" => "edit budget",
-        "sweep_unsure" => "unsure areas",
+        "when_flagged.agents_may" => "when flagged: agents may",
+        "when_flagged.edit_budget" => "when flagged: edit budget",
+        "when_flagged.priority" => "when flagged: priority",
+        "when_flagged.batch" => "when flagged: batching",
+        "when_flagged.unsure" => "when flagged: unsure areas",
         other => other,
     }
 }

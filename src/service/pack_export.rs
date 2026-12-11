@@ -266,7 +266,7 @@ fn packed_rule(book: &Rulebook, entry: &RuleEntry, keep: bool) -> PackedRule {
     let scoped_at_source = !keep && !rule.paths.is_empty();
     if !keep {
         rule.paths.clear();
-        rule.sweep_unsure.clear();
+        rule.when_flagged.unsure.clear();
         rule.exclude = rule.exclude.filter(Vec::is_empty);
         for example in &mut rule.examples {
             example.path = None;

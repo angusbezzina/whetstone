@@ -72,6 +72,8 @@ wh change --kind category --record-id <name> --owner '@alice' --owner '@bob'   #
 wh change --kind principle --record-id principle.<name> --content "<principle>" --category <name> --campaign campaign.<name> --yields-to principle.<other> --yields-reason "<why>"
 wh change --kind rule --record-id rule.<id> --tolerate 12
 wh change --kind rule --record-id rule.<id> --agents-may draft_pr --edit-budget same_file_mechanical   # person-only widening; invalid on rubrics
+wh change --kind rule --record-id rule.<id> --priority default   # drop the rule's own value; it inherits the rulebook's default
+wh change --kind defaults --agents-may confirm_first --edit-budget flagged_lines_only --priority 3   # what a rule inherits; person-only widening; default restores the built-in value
 wh change --retire rule.<id> --rationale "<why retired>"
 wh change --require-served true
 ```

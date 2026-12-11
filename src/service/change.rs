@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
-    Campaign, Category, Principle, PrincipleSource, Purpose, RecordId, Rule, RuleSource, Strength,
-    RULE_SCHEMA_V2,
+    Campaign, Category, FlagDefaults, Principle, PrincipleSource, Purpose, RecordId, Rule,
+    RuleSource, Strength, WhenFlagged, RULE_SCHEMA_V2,
 };
 use crate::layout::ProjectLayout;
 use crate::probe::ProbeReport;
@@ -1242,7 +1242,9 @@ pub(super) fn draft(
     let merge_unproven = checked
         .rules
         .iter()
-        .filter(|entry| entry.rule.agents_may() == crate::domain::AgentReach::Merge)
+        .filter(|entry| {
+            entry.rule.when_flagged.agents_may == Some(crate::domain::AgentReach::Merge)
+        })
         .filter_map(|entry| {
             let report = fixtures
                 .iter()
@@ -1418,7 +1420,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
     let Some(kind) = request.kind else {
         return ask(
             request_id,
-            "Missing --kind (purpose, campaign, category, principle or rule).",
+            "Missing --kind (purpose, campaign, category, principle, rule or defaults).",
         );
     };
     let before = match rulebook::load(root) {
@@ -1475,11 +1477,14 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
     let missing = [
         (
             "--record-id",
-            kind != ChangeKind::Purpose && request.record_id.is_none(),
+            !matches!(kind, ChangeKind::Purpose | ChangeKind::Defaults)
+                && request.record_id.is_none(),
         ),
         (
             "--content",
-            request.content.is_none() && !kept && kind != ChangeKind::Category,
+            request.content.is_none()
+                && !kept
+                && !matches!(kind, ChangeKind::Category | ChangeKind::Defaults),
         ),
         (
             "--rationale",
@@ -1526,6 +1531,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             rules: Vec::new(),
             retired: Vec::new(),
             require_served: false,
+            defaults: crate::domain::FlagDefaults::default(),
             revision: Revision::Uncommitted,
         },
         (None, _) => {
@@ -1553,6 +1559,13 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
                 after.categories.retain(|held| held.id != category.id);
                 after.categories.push(category);
                 id
+            }
+            Err(question) => return ask(request_id, question),
+        },
+        ChangeKind::Defaults => match defaults_of(request, &after.defaults) {
+            Ok(defaults) => {
+                after.defaults = defaults;
+                "defaults".to_string()
             }
             Err(question) => return ask(request_id, question),
         },
@@ -2058,11 +2071,7 @@ fn rule_of(
                 paths,
                 exclude,
                 mode,
-                batch,
-                agents_may,
-                sweep_priority,
-                edit_budget,
-                sweep_unsure,
+                when_flagged,
                 ..
             }) => {
                 conflicts(&fields, request.definition.as_deref())?;
@@ -2074,11 +2083,7 @@ fn rule_of(
                     paths.clone(),
                     exclude.clone(),
                     *mode,
-                    *batch,
-                    *agents_may,
-                    *sweep_priority,
-                    *edit_budget,
-                    sweep_unsure.clone(),
+                    when_flagged.clone(),
                 ))
             }
             Some(ChangeDefinition::Principle { .. }) => return Err(
@@ -2094,45 +2099,25 @@ fn rule_of(
                     rule.paths.clone(),
                     rule.exclude.clone(),
                     rule.mode,
-                    rule.batch,
-                    rule.agents_may,
-                    rule.sweep_priority,
-                    rule.edit_budget,
-                    rule.sweep_unsure.clone(),
+                    rule.when_flagged.clone(),
                 )
             }),
         };
-    let (
-        strength,
-        enforcer,
-        examples,
-        source,
-        paths,
-        exclude,
-        mode,
-        batch,
-        agents_may,
-        sweep_priority,
-        edit_budget,
-        sweep_unsure,
-    ) = match (defined, fields.strength, fields.enforcer.clone()) {
-        (Some(defined), _, _) => defined,
-        (None, Some(strength), Some(enforcer)) => (
-            strength,
-            enforcer,
-            Vec::new(),
-            None,
-            Vec::new(),
-            None,
-            crate::domain::RuleMode::Tree,
-            None,
-            None,
-            None,
-            None,
-            Vec::new(),
-        ),
-        (None, _, _) => return Err(shortest_rule_command(root, request)),
-    };
+    let (strength, enforcer, examples, source, paths, exclude, mode, when_flagged) =
+        match (defined, fields.strength, fields.enforcer.clone()) {
+            (Some(defined), _, _) => defined,
+            (None, Some(strength), Some(enforcer)) => (
+                strength,
+                enforcer,
+                Vec::new(),
+                None,
+                Vec::new(),
+                None,
+                crate::domain::RuleMode::Tree,
+                WhenFlagged::default(),
+            ),
+            (None, _, _) => return Err(shortest_rule_command(root, request)),
+        };
     // Flags (or the page's fields) change only what they name.
     let defined_tolerated = match request.definition.as_deref() {
         Some(ChangeDefinition::Rule { tolerated, .. }) => *tolerated,
@@ -2217,22 +2202,13 @@ fn rule_of(
     let paths = fields.paths.clone().unwrap_or(paths);
     let exclude = fields.exclude.clone().map_or(exclude, Some);
     let mode = fields.mode.unwrap_or(mode);
-    let batch = fields.batch.map_or(batch, super::BatchField::batch);
-    let agents_may = fields.agents_may.or(agents_may);
-    let sweep_priority = fields.sweep_priority.or(sweep_priority);
-    let edit_budget = fields.edit_budget.or(edit_budget);
-    let sweep_unsure = fields.sweep_unsure.clone().unwrap_or(sweep_unsure);
+    let when_flagged = fields.applied_to(when_flagged);
     let source = &source;
     let enforcer = &enforcer;
     let examples = &examples;
     let paths = &paths;
     let exclude = &exclude;
     let mode = &mode;
-    let batch = &batch;
-    let agents_may = &agents_may;
-    let sweep_priority = &sweep_priority;
-    let edit_budget = &edit_budget;
-    let sweep_unsure = &sweep_unsure;
     let strength = &strength;
     if let crate::domain::Enforcer::Test { command }
     | crate::domain::Enforcer::Validator { command } = enforcer
@@ -2318,33 +2294,20 @@ fn rule_of(
         paths: paths.clone(),
         exclude: exclude.clone(),
         mode: *mode,
-        batch: *batch,
-        agents_may: *agents_may,
-        sweep_priority: *sweep_priority,
-        edit_budget: *edit_budget,
-        sweep_unsure: sweep_unsure.clone(),
+        when_flagged,
     };
     // What an agent may do with this rule's flags — and the edit budget it
-    // allows — is a person's call: an agent never widens either.
+    // allows — is a person's call: an agent never widens either, by its own
+    // value or by dropping one to inherit a wider default. A new rule starts
+    // from what it would inherit.
     if request.actor != crate::domain::ActorKind::Person {
-        let current_class = current.map(Rule::agents_may).unwrap_or_default();
-        if rule.agents_may().reach() > current_class.reach() {
-            return Err(format!(
-                "An agent cannot widen what agents may do with this rule's flags (from {} to {}); a person sets agents_may. {}",
-                current_class.label(),
-                rule.agents_may().label(),
-                crate::service::agent_note(request.agent_reason.as_deref())
-            ));
-        }
-        let current_budget = current.map(Rule::edit_budget).unwrap_or_default();
-        if rule.edit_budget().reach() > current_budget.reach() {
-            return Err(format!(
-                "An agent cannot widen a rule's edit_budget (from {} to {}); a person sets the edit budget. {}",
-                current_budget.label(),
-                rule.edit_budget().label(),
-                crate::service::agent_note(request.agent_reason.as_deref())
-            ));
-        }
+        let inherited = Rule {
+            when_flagged: WhenFlagged::default(),
+            ..rule.clone()
+        };
+        let then = current.unwrap_or(&inherited).resolved(&book.defaults);
+        let now = rule.resolved(&book.defaults);
+        widened_by_agent(request, then, now)?;
     }
     rule.validate()
         .map_err(|error| match error {
@@ -2357,6 +2320,83 @@ fn rule_of(
             error => format!("The rule is not valid: {error}"),
         })?;
     Ok(rule)
+}
+
+/// The rulebook's defaults after `--kind defaults`: `--agents-may`,
+/// `--edit-budget` and `--priority` change only what they name, and
+/// `default` drops the rulebook's own value for the built-in one.
+fn defaults_of(request: &ChangeRequest, current: &FlagDefaults) -> Result<FlagDefaults, String> {
+    const USAGE: &str = "wh change --kind defaults takes --agents-may, --edit-budget and --priority (each a value, or default to fall back to the built-in one)";
+    let fields = request.rule.as_deref().cloned().unwrap_or_default();
+    let others = super::RuleFields {
+        agents_may: None,
+        edit_budget: None,
+        priority: None,
+        ..fields.clone()
+    };
+    if !others.is_empty()
+        || request.definition.is_some()
+        || request.hierarchy.is_some()
+        || request.content.is_some()
+    {
+        return Err(format!("{USAGE}, and nothing else."));
+    }
+    if fields.is_empty() {
+        return Err(format!("{USAGE}; give at least one."));
+    }
+    let mut defaults = *current;
+    if let Some(agents_may) = fields.agents_may {
+        defaults.agents_may = agents_may.held();
+    }
+    if let Some(edit_budget) = fields.edit_budget {
+        defaults.edit_budget = edit_budget.held();
+    }
+    if let Some(priority) = fields.priority {
+        defaults.priority = priority.held();
+    }
+    defaults
+        .validate()
+        .map_err(|error| format!("The defaults are not valid: {error}."))?;
+    if request.actor != crate::domain::ActorKind::Person {
+        let resolve = |defaults: &FlagDefaults| crate::domain::Resolved {
+            agents_may: defaults.agents_may.unwrap_or_default(),
+            edit_budget: defaults.edit_budget.unwrap_or_default(),
+            priority: defaults.priority.unwrap_or(crate::domain::DEFAULT_PRIORITY),
+            from: crate::domain::Origins {
+                agents_may: crate::domain::Origin::Defaults,
+                edit_budget: crate::domain::Origin::Defaults,
+                priority: crate::domain::Origin::Defaults,
+            },
+        };
+        widened_by_agent(request, resolve(current), resolve(&defaults))?;
+    }
+    Ok(defaults)
+}
+
+/// Refuses an agent's edit that widens what agents may do with a rule's
+/// flags or how far their fix may edit; a person sets both.
+fn widened_by_agent(
+    request: &ChangeRequest,
+    then: crate::domain::Resolved,
+    now: crate::domain::Resolved,
+) -> Result<(), String> {
+    if now.agents_may.reach() > then.agents_may.reach() {
+        return Err(format!(
+            "An agent cannot widen what agents may do with these flags (from {} to {}); a person sets when_flagged.agents_may. {}",
+            then.agents_may.label(),
+            now.agents_may.label(),
+            crate::service::agent_note(request.agent_reason.as_deref())
+        ));
+    }
+    if now.edit_budget.reach() > then.edit_budget.reach() {
+        return Err(format!(
+            "An agent cannot widen an edit budget (from {} to {}); a person sets when_flagged.edit_budget. {}",
+            then.edit_budget.label(),
+            now.edit_budget.label(),
+            crate::service::agent_note(request.agent_reason.as_deref())
+        ));
+    }
+    Ok(())
 }
 
 /// A rule's strength and tolerated count after an edit. `--tolerate` alone
@@ -2417,11 +2457,7 @@ fn conflicts(
         paths,
         exclude,
         mode,
-        batch,
-        agents_may,
-        sweep_priority,
-        edit_budget,
-        sweep_unsure,
+        when_flagged,
         ..
     }) = definition
     else {
@@ -2465,32 +2501,34 @@ fn conflicts(
     clash("--mode", fields.mode.is_some_and(|value| value != *mode));
     clash(
         "--batch",
-        fields.batch.is_some_and(|value| value.batch() != *batch),
+        fields
+            .batch
+            .is_some_and(|value| value.batch() != when_flagged.batch),
     );
     clash(
         "--agents-may",
         fields
             .agents_may
-            .is_some_and(|value| Some(value) != *agents_may),
+            .is_some_and(|value| value.held() != when_flagged.agents_may),
     );
     clash(
-        "--sweep-priority",
+        "--priority",
         fields
-            .sweep_priority
-            .is_some_and(|value| Some(value) != *sweep_priority),
+            .priority
+            .is_some_and(|value| value.held() != when_flagged.priority),
     );
     clash(
         "--edit-budget",
         fields
             .edit_budget
-            .is_some_and(|value| Some(value) != *edit_budget),
+            .is_some_and(|value| value.held() != when_flagged.edit_budget),
     );
     clash(
         "the unsure flags",
         fields
-            .sweep_unsure
+            .unsure
             .as_ref()
-            .is_some_and(|value| value != sweep_unsure),
+            .is_some_and(|value| *value != when_flagged.unsure),
     );
     if clashes.is_empty() {
         Ok(())

@@ -156,31 +156,40 @@ fn rulebook_and_findings_schemas_define_the_additive_edit_budget_enum() {
     let rulebook_schema: Value =
         serde_json::from_str(include_str!("../references/rulebook.schema.json"))
             .expect("valid JSON");
-    let rule = &rulebook_schema["$defs"]["rule"]["properties"];
-    assert_eq!(rule["edit_budget"]["enum"], expected);
-    // The old name reads as the new one.
+    let defs = &rulebook_schema["$defs"];
     assert_eq!(
-        rule["sweep_scope"]["$ref"],
-        "#/$defs/rule/properties/edit_budget"
+        defs["when_flagged"]["properties"]["edit_budget"]["enum"],
+        expected
     );
+    // The flat names read as the member.
+    for name in ["edit_budget", "sweep_scope"] {
+        assert_eq!(
+            defs["rule"]["properties"][name]["$ref"],
+            "#/$defs/when_flagged/properties/edit_budget"
+        );
+    }
 
     let findings_schema: Value =
         serde_json::from_str(include_str!("../references/findings-v1.schema.json"))
             .expect("valid JSON");
-    assert_eq!(
-        findings_schema["items"]["properties"]["sweepScope"]["enum"],
-        expected
-    );
+    for key in ["sweepScope", "editBudget"] {
+        assert_eq!(
+            findings_schema["items"]["properties"][key]["enum"], expected,
+            "{key}"
+        );
+    }
     let required: Vec<&str> = findings_schema["items"]["required"]
         .as_array()
         .expect("required")
         .iter()
         .map(|v| v.as_str().expect("string"))
         .collect();
-    assert!(
-        !required.contains(&"sweepScope"),
-        "sweepScope must stay optional/additive"
-    );
+    for key in ["sweepScope", "editBudget", "agentsMay"] {
+        assert!(
+            !required.contains(&key),
+            "{key} must stay optional/additive"
+        );
+    }
 }
 
 /// Validate `value` against the subset of JSON Schema the host schemas use:
@@ -189,8 +198,10 @@ fn rulebook_and_findings_schemas_define_the_additive_edit_budget_enum() {
 /// classes only) and local $ref. Returns the first violation's path.
 fn validate(schema: &Value, root: &Value, value: &Value, at: &str) -> Result<(), String> {
     if let Some(reference) = schema["$ref"].as_str() {
-        let name = reference.trim_start_matches("#/$defs/");
-        return validate(&root["$defs"][name], root, value, at);
+        let target = root
+            .pointer(reference.trim_start_matches('#'))
+            .unwrap_or(&Value::Null);
+        return validate(target, root, value, at);
     }
     if let Some(expected) = schema.get("const") {
         if value != expected {

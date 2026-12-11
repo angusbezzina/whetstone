@@ -11,7 +11,7 @@
     "name": { "type": "string", "minLength": 1 },
     "version": { "type": "string", "minLength": 1, "description": "By default the short commit of the rulebook, so one revision and one selection make one pack." },
     "source": { "type": "string", "description": "The repository the pack was exported from." },
-    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "sha256 of the JSON of principles, rules and, when there are any, files. A pack that says a rule's agents_may and edit_budget by their old names, sweep and sweep_scope, holds the digest of the JSON with those names." },
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "sha256 of the JSON of principles, rules and, when there are any, files. A pack sealed before `when_flagged`, whose rules say its members flat (as 0.28 named them, or 0.27's sweep and sweep_scope), holds the digest of the JSON as it wrote it." },
     "includes_paths": { "type": "boolean", "description": "Every rule kept the exporting repository's paths." },
     "principles": { "type": "array", "items": { "$ref": "#/$defs/principle" } },
     "rules": { "type": "array", "items": { "$ref": "#/$defs/packedRule" } },
@@ -39,7 +39,7 @@
       "required": ["id", "rule"],
       "properties": {
         "id": { "type": "string" },
-        "rule": { "$ref": "rulebook.schema.json#/$defs/rule", "description": "A rule as the rulebook holds it, without its id. The writer names agents_may and edit_budget; a pack that says sweep and sweep_scope, their old names, still reads." },
+        "rule": { "$ref": "rulebook.schema.json#/$defs/rule", "description": "A rule as the rulebook holds it, without its id. The writer writes when_flagged; a pack that says its members flat, under any earlier name, still reads." },
         "scoped_at_source": { "const": true, "description": "The rule had paths where it came from and they stayed behind, so it arrives covering every file." },
         "files": { "type": "array", "items": { "type": "string" }, "description": "The paths in the pack's files this rule needs." }
       }

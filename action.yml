@@ -1,6 +1,6 @@
 name: Whetstone runner
 description: >-
-  Act on a Whetstone sweep's findings.json by class: a draft pull request per
+  Act on a Whetstone scan's findings.json by class: a draft pull request per
   draft_pr finding (with the tool's own fix when it has one), an issue asking
   a person to approve each confirm_first finding, and an issue for discussion
   per discuss finding. Idempotent by fingerprint.
@@ -10,7 +10,7 @@ branding:
   color: purple
 inputs:
   findings:
-    description: The findings file `wh check --sweep` wrote.
+    description: The findings file `wh check --scan` wrote (`--sweep` is its earlier name).
     default: findings.json
   base:
     description: The branch draft pull requests target.
@@ -38,7 +38,7 @@ runs:
       run: |
         set -euo pipefail
         if ! command -v wh >/dev/null 2>&1; then
-          echo "::error::wh is not on PATH; install it before this step (see the sweep job in Whetstone's CI scaffold)."
+          echo "::error::wh is not on PATH; install it before this step (see the scan job in Whetstone's CI scaffold)."
           exit 1
         fi
         git config user.name >/dev/null || git config user.name "whetstone[bot]"

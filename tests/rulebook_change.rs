@@ -433,7 +433,7 @@ fn the_file_holds_only_valid_rules_and_an_agent_never_widens_what_agents_may_do(
     assert!(
         widened["blocking_questions"][0]
             .as_str()
-            .is_some_and(|question| question.contains("a person sets agents_may")),
+            .is_some_and(|question| question.contains("a person sets when_flagged.agents_may")),
         "{widened}"
     );
     let principle = repo.wh(&[
@@ -709,7 +709,7 @@ fn every_enforcer_kind_is_drafted_previewed_and_edited_with_flags_only() {
         .cloned()
         .expect("script rule");
     assert_eq!(script["mode"], "change");
-    assert_eq!(script["batch"], "by-file");
+    assert_eq!(script["when_flagged"]["batch"], "by-file");
     assert_eq!(script["exclude"], json!([]));
     let ast = repo.rulebook()["rules"]
         .as_array()

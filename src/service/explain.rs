@@ -7,7 +7,7 @@
 //! explain --for <paths>` is the brief for files in hand: every rule whose
 //! scope covers them. Read-only.
 //!
-//! A sweep finding's fingerprint is resolved from a findings file when one is
+//! A scan finding's fingerprint is resolved from a findings file when one is
 //! given (or `findings.json` sits at the repository root), and otherwise by
 //! recomputing fingerprints for every rule over the repository's files, so a
 //! fingerprint copied from a pull request or an issue resolves on any clone.
@@ -107,7 +107,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
                 match retired {
                     Some(retired) => format!("The finding {fingerprint} came from a retired rule. {retired}"),
                     None => format!(
-                        "No rule here produces the finding {fingerprint}. Pass the sweep's findings file with --findings, or check that this is the repository the sweep ran on."
+                        "No rule here produces the finding {fingerprint}. Pass the scan's findings file with --findings, or check that this is the repository the scan ran on."
                     ),
                 },
             );
@@ -190,6 +190,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     let principle = principle_of(&book, rule);
     let proof = crate::proof::read(&layout, &entry.id, rule, entry.digest.as_str());
     let (mechanism, command) = crate::gates::mechanism_label(rule);
+    let flagged = book.when_flagged(rule);
     let rule_json = json!({
         "id": rule_id,
         "digest": entry.digest,
@@ -205,16 +206,18 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "paths": rule.paths,
         "exclude": rule.exclusions(),
         "mode": rule.mode.label(),
-        "agents_may": crate::projection::page::agents_may(rule),
-        // `class` and `scope` repeat `agents_may` under the names a host
+        "agents_may": crate::projection::page::agents_may(&flagged),
+        // `class` and `scope` repeat `when_flagged` under the names a host
         // read before it.
         "sweep": {
-            "class": rule.agents_may().label(),
-            "priority": rule.sweep_priority(),
-            "scope": rule.edit_budget.map(crate::domain::EditBudget::label),
-            "unsure": rule.sweep_unsure,
-            "batch": rule.batch.map(crate::domain::Batch::label),
+            "class": flagged.agents_may.label(),
+            "priority": flagged.priority,
+            "scope": (flagged.from.edit_budget != crate::domain::Origin::BuiltIn)
+                .then(|| flagged.edit_budget.label()),
+            "unsure": rule.when_flagged.unsure,
+            "batch": rule.when_flagged.batch.map(crate::domain::Batch::label),
         },
+        "when_flagged": crate::projection::page::when_flagged(rule, &flagged),
         "source": rule.source,
         "campaign": rule.campaign,
         "proof": proof,
@@ -236,6 +239,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     let text = render_text(
         &rule_id,
         rule,
+        flagged,
         lifecycle,
         &resolved,
         principle.as_ref(),
@@ -791,6 +795,7 @@ fn explain_mission(request_id: String, layout: &ProjectLayout, book: &Rulebook) 
         "purpose": purpose_value(book),
         // The old name, kept beside the new one until a v2 envelope.
         "mission": purpose_value(book),
+        "defaults": crate::projection::page::defaults_view(&book.defaults),
         "campaigns": campaigns,
         "principles": principles,
         "decisions": decisions,
@@ -972,7 +977,7 @@ pub(crate) fn from_findings_file(
     };
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
-    // A sweep writes one finding per line; a JSON array reads the same.
+    // A scan writes one finding per line; a JSON array reads the same.
     let items = match serde_json::from_str::<Value>(&text) {
         Ok(Value::Array(items)) => items,
         Ok(Value::Object(object)) => object
@@ -1070,7 +1075,7 @@ fn recompute_retired(root: &Path, book: &Rulebook, fingerprint: &str) -> Option<
     .map(|(rule, _)| rule)
 }
 
-/// Recompute fingerprints for every rule over every subject a sweep could
+/// Recompute fingerprints for every rule over every subject a scan could
 /// have named (a batched rule's batches included), and return the one that
 /// matches: `(rule, subject, how)`.
 pub(crate) fn recompute(
@@ -1093,7 +1098,7 @@ pub(crate) fn recompute(
         return Some((rule, subject, "recomputed".into()));
     }
     for entry in &book.rules {
-        let Some(batch) = entry.rule.batch else {
+        let Some(batch) = entry.rule.when_flagged.batch else {
             continue;
         };
         let keys = files
@@ -1103,7 +1108,8 @@ pub(crate) fn recompute(
         let doubts = std::iter::once(None).chain(
             entry
                 .rule
-                .sweep_unsure
+                .when_flagged
+                .unsure
                 .iter()
                 .map(|unsure| Some(unsure.reason.trim())),
         );
@@ -1200,6 +1206,7 @@ fn decision(commit: &RulebookCommit, change: &str) -> Value {
 fn render_text(
     id: &str,
     rule: &Rule,
+    flagged: crate::domain::Resolved,
     lifecycle: &str,
     resolved: &Value,
     principle: Option<&Value>,
@@ -1260,24 +1267,32 @@ fn render_text(
         match rule.mode {
             crate::domain::RuleMode::Tree => "tree: every check runs it over the files in scope",
             crate::domain::RuleMode::Change =>
-                "change: only a check against a base runs it (pre-push, wh check --ci --base); a sweep counts its flags and files no finding",
+                "change: only a check against a base runs it (pre-push, wh check --ci --base); a scan counts its flags and files no finding",
         }
     );
+    let tag = |from: crate::domain::Origin| match from {
+        crate::domain::Origin::Rule => "",
+        crate::domain::Origin::Defaults => " (default)",
+        crate::domain::Origin::BuiltIn => " (built-in)",
+    };
     let _ = writeln!(
         out,
-        "Agents may: {}{}",
-        rule.agents_may().label(),
+        "When flagged: agents may {}{}{}, priority {}{}{}",
+        flagged.agents_may.label(),
+        tag(flagged.from.agents_may),
         if rule.enforcer.is_rubric() {
             String::new()
         } else {
-            format!(", edit budget {}", rule.edit_budget().label())
-        }
-    );
-    let _ = writeln!(
-        out,
-        "Sweep: priority {}{}",
-        rule.sweep_priority(),
-        rule.batch
+            format!(
+                ", edit budget {}{}",
+                flagged.edit_budget.label(),
+                tag(flagged.from.edit_budget)
+            )
+        },
+        flagged.priority,
+        tag(flagged.from.priority),
+        rule.when_flagged
+            .batch
             .map(|batch| format!(", one finding per batch {}", batch.label()))
             .unwrap_or_default()
     );

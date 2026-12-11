@@ -233,6 +233,7 @@ fn agree(
         rules: Vec::new(),
         retired: Vec::new(),
         require_served: false,
+        defaults: Default::default(),
         revision: Revision::Uncommitted,
     });
     let mut drafted = Vec::new();

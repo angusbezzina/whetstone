@@ -79,13 +79,15 @@ expansion is frozen.
        one path on the row, or one `• path` per line; the matched-file count
        dim after ` · ` or on its own line, and `0 files: these paths match
        nothing (scope rot)` in the warn style), `Except` (the same, dim),
-       `From`, `Agents may` (the class in words with its name dim, then the
+       `From`, `When flagged` (the class in words with its name dim, then the
        edit budget in words with its name, `· Priority P2` and any batching
-       dim; absent on a must rule), `Unsure`, `Last flagged` (date first,
+       dim; each inherited value dim and followed by `· default`, and one
+       line, `<class in words> · default`, when all three are inherited;
+       absent on a must rule), `Unsure`, `Last flagged` (date first,
        `Checking the last 50 commits…` while the history is read), then
        `Test Cases` (`2/2 passed`, `✗ Flag` / `✓ Pass` · `✓ Passed`). When
-       editable, `↑↓` select the Enforces, Check, Scope, Except and Agents
-       may rows (`›` in the gutter, the label in the selected style) and
+       editable, `↑↓` select the Enforces, Check, Scope, Except and When
+       flagged rows (`›` in the gutter, the label in the selected style) and
        `Enter` edits the selected row.
      - **Soft rubric:** `Judges` scope and an interactive numbered `Checklist`
        where `↑↓` selects criteria, `Enter` edits a criterion's question,
@@ -95,7 +97,7 @@ expansion is frozen.
        header/modal text cleanly; vertical scroll auto-tracks the selected item
        and clamps strictly to content height, with `< >` / `Shift+←→`
        horizontal panning whenever any line exceeds viewport width. Low-level
-       metadata (`Mode`, `Agents may` for a must rule, `Digest`, recent
+       metadata (`Mode`, `When flagged` for a must rule, `Digest`, recent
        `History`, and `CLI` commands) toggles quietly via **`D Metadata`** in
        the footer with no inline heading when collapsed.
    - **Script (`Page::Script`, `O` on a script rule):** a full page in the
@@ -113,10 +115,13 @@ expansion is frozen.
      explicit `Fix:` remediation (including `Enter Wire Hooks & CI` for
      `gates`/`ci` issues), and a hairline-separated footer pinned to the bottom
      of the modal.
-   - **Campaigns (`M`), Changelog (`C`), and Retired:** Dedicated views
-     reachable by keyboard shortcut or selection, with `H` returning Home.
+   - **Campaigns (`M`), Changelog (`C`), Defaults (`T`), and Retired:**
+     Dedicated views reachable by keyboard shortcut or selection, with `H`
+     returning Home. Defaults uses the rule grid's 14-column label rail
+     (Agents may, Edit budget, Priority): a value the rulebook sets in ink,
+     Whetstone's built-in one dim with `· built-in`.
 4. **Capitalized Footer:** Clear, properly capitalized key hints (`↑↓ Select`,
-   `Enter Open`, `M Campaigns`, `C Changelog`, `E Edit Mission`, `N New`,
+   `Enter Open`, `M Campaigns`, `C Changelog`, `T Defaults`, `E Edit Mission`, `N New`,
    `? Help`, `Q Quit`).
 
 ## Color & Motion Discipline

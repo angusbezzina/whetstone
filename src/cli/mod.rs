@@ -164,7 +164,7 @@ enum Command {
         allow_unvalidated: bool,
         /// The principle this rule serves: a principle id held in the
         /// rulebook (principle.prove-it-works, or prove-it-works). It is
-        /// written as the rule's source, and wh explain and every sweep
+        /// written as the rule's source, and wh explain and every scan
         /// finding name it.
         #[arg(long)]
         serves: Option<String>,
@@ -197,7 +197,7 @@ enum Command {
         /// fingerprint, or <rule id>@<path[:line]>.
         #[arg(long, conflicts_with_all = ["from_text", "from_file", "accept", "withdraw", "retire"])]
         from_finding: Option<String>,
-        /// With --from-finding: the sweep's findings file.
+        /// With --from-finding: the scan's findings file.
         #[arg(long, requires = "from_finding")]
         findings: Option<PathBuf>,
         /// Write the committed rulebook's mission-independent rules, its
@@ -306,22 +306,22 @@ enum Command {
         #[arg(long = "rule")]
         rules: Vec<String>,
         /// Run the rules that apply to what changed.
-        #[arg(long, conflicts_with_all = ["sweep", "staged"])]
+        #[arg(long, conflicts_with_all = ["scan", "staged"])]
         changed: bool,
         /// Include paths changed since this revision (e.g. origin/main), so a
         /// committed change is checked too; implies --changed.
         #[arg(long, conflicts_with = "staged")]
         base: Option<String>,
         /// Pre-commit: the fast mechanical content checks on the staged index only.
-        #[arg(long, conflicts_with_all = ["sweep", "changed"])]
+        #[arg(long, conflicts_with_all = ["scan", "changed"])]
         staged: bool,
-        /// Run only the rules below must and print one finding per flag
-        /// {fingerprint, subjectDigest, class, priority, title, responsibility,
-        /// principle?, unsure?, fix?}, a JSON array one per line, for a sweep's
-        /// controller (findings.json).
-        #[arg(long)]
-        sweep: bool,
-        /// With --sweep: `findings` (the default) or `json` for the envelope.
+        /// Scan: run only the rules below must and print one finding per
+        /// flag {fingerprint, subjectDigest, class, agentsMay, priority,
+        /// title, responsibility, principle?, unsure?, fix?}, a JSON array
+        /// one per line, for whatever works the findings (findings.json).
+        #[arg(long, alias = "sweep")]
+        scan: bool,
+        /// With --scan: `findings` (the default) or `json` for the envelope.
         /// `annotations` prints each flag as a GitHub workflow command
         /// (::error for must, ::warning for should), only on lines the change
         /// touched when --base is given; must flags outside them get one
@@ -336,7 +336,7 @@ enum Command {
         dry_run: bool,
         /// The required CI check (whetstone/policy): the committed rulebook
         /// only, never an uncommitted edit to it. Use with --base.
-        #[arg(long, conflicts_with_all = ["sweep", "staged"])]
+        #[arg(long, conflicts_with_all = ["scan", "staged"])]
         ci: bool,
         /// Run as a Git gate: `pre-commit` or `pre-push`.
         #[arg(long, value_enum)]
@@ -347,13 +347,13 @@ enum Command {
         /// Run the rules' fixtures (each example against the rule's own
         /// enforcer) instead of the tree, and report each rule's proof:
         /// proven, failing, no_evidence or unknown. With --rule, only those.
-        #[arg(long, conflicts_with_all = ["sweep", "staged", "changed", "base", "ci", "hook"])]
+        #[arg(long, conflicts_with_all = ["scan", "staged", "changed", "base", "ci", "hook"])]
         fixtures: bool,
         /// Replay fast, content-pure rules (AST and `whetstone/checks/` scripts)
         /// across the last `N` commits on HEAD (1 to 200) without touching the
         /// working tree to measure scope activity, historical flag rate, and
         /// match survival vs. fix-churn.
-        #[arg(long, value_name = "N", value_parser = parse_history_limit, conflicts_with_all = ["sweep", "staged", "changed", "base", "ci", "hook", "fixtures"])]
+        #[arg(long, value_name = "N", value_parser = parse_history_limit, conflicts_with_all = ["scan", "staged", "changed", "base", "ci", "hook", "fixtures"])]
         history: Option<usize>,
     },
 
@@ -393,13 +393,13 @@ enum Command {
         project_dir: PathBuf,
         #[arg(long)]
         request_id: Option<String>,
-        /// The sweep's findings file to resolve the fingerprint from
+        /// The scan's findings file to resolve the fingerprint from
         /// (default: findings.json at the repository root, when present).
         #[arg(long)]
         findings: Option<PathBuf>,
     },
 
-    /// The reusable GitHub Action's runner: work a sweep's findings.json by
+    /// The reusable GitHub Action's runner: work a scan's findings.json by
     /// class with gh (a draft pull request, an issue to approve, an issue
     /// to discuss), idempotent by fingerprint.
     #[command(hide = true)]
@@ -475,6 +475,9 @@ enum ChangeKindArg {
     Category,
     Principle,
     Rule,
+    /// What a rule inherits when it names no --agents-may, --edit-budget or
+    /// --priority of its own (`default` clears one).
+    Defaults,
 }
 
 fn parse_change_definition(value: &str) -> Result<Box<ChangeDefinition>, String> {
@@ -513,6 +516,7 @@ impl From<ChangeKindArg> for ChangeKind {
             ChangeKindArg::Category => Self::Category,
             ChangeKindArg::Principle => Self::Principle,
             ChangeKindArg::Rule => Self::Rule,
+            ChangeKindArg::Defaults => Self::Defaults,
         }
     }
 }
@@ -716,7 +720,7 @@ pub fn run() -> i32 {
             changed,
             base,
             staged,
-            sweep,
+            scan,
             format,
             timeout,
             dry_run,
@@ -727,14 +731,14 @@ pub fn run() -> i32 {
             history,
         }) => {
             match format {
-                Some(CheckFormatArg::Findings | CheckFormatArg::Json) if !sweep => {
+                Some(CheckFormatArg::Findings | CheckFormatArg::Json) if !scan => {
                     eprintln!(
-                        "error: --format findings and --format json report a sweep; add --sweep"
+                        "error: --format findings and --format json report a scan; add --scan"
                     );
                     return 2;
                 }
-                Some(CheckFormatArg::Annotations) if sweep => {
-                    eprintln!("error: --format annotations shows a change's flags; drop --sweep");
+                Some(CheckFormatArg::Annotations) if scan => {
+                    eprintln!("error: --format annotations shows a change's flags; drop --scan");
                     return 2;
                 }
                 _ => {}
@@ -746,8 +750,8 @@ pub fn run() -> i32 {
                 rules,
                 gate_mode: if staged || hook == Some(CheckHookArg::PreCommit) {
                     GateMode::Staged
-                } else if sweep {
-                    GateMode::Sweep
+                } else if scan {
+                    GateMode::Scan
                 } else if changed || base.is_some() {
                     GateMode::Changed
                 } else {
@@ -761,13 +765,13 @@ pub fn run() -> i32 {
                 fixtures,
                 history,
             };
-            let findings = sweep && format != Some(CheckFormatArg::Json);
+            let findings = scan && format != Some(CheckFormatArg::Json);
             match hook {
                 Some(CheckHookArg::PreCommit | CheckHookArg::PrePush) => {
                     return run_git_hook(&service, request, hook == Some(CheckHookArg::PreCommit))
                 }
                 None if findings => {
-                    // A sweep prints only its findings (one JSON object per
+                    // A scan prints only its findings (one JSON object per
                     // line), unless the envelope was asked for.
                     let response = service.execute(ServiceRequest::Check(request));
                     if explicit_json {
@@ -806,7 +810,7 @@ pub fn run() -> i32 {
                     }
                     return response.state.exit_code();
                 }
-                None if sweep => {
+                None if scan => {
                     // `--format json`: the envelope, wherever it is printed.
                     let response = service.execute(ServiceRequest::Check(request));
                     emit_response(&response, true);

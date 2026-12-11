@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::domain::Enforcer;
 use crate::gates::{self, lint, FileSet};
 
-use super::findings::SweepFinding;
+use super::findings::ScanFinding;
 use super::SelectedRule;
 
 /// The largest diff a finding carries; a larger one is left out, since a
@@ -101,7 +101,7 @@ fn replace_flag(argv: &mut [String], from: &str, to: &str) -> Option<()> {
 /// Attach each fixable rule's diff to its findings: the part for the
 /// finding's file (or a batch's files), or the whole diff for a
 /// repository-wide finding.
-pub(crate) fn attach(project: &Path, selected: &[SelectedRule], found: &mut [SweepFinding]) {
+pub(crate) fn attach(project: &Path, selected: &[SelectedRule], found: &mut [ScanFinding]) {
     let rules = selected
         .iter()
         .map(|selected| (selected.id.as_str().to_string(), &selected.rule))

@@ -498,7 +498,7 @@ mod tests {
         assert!(!policy.contains("permissions:"), "{policy}");
         assert!(!CI_TEMPLATE.contains("WHETSTONE_PR_BRIEF"));
         assert!(CI_TEMPLATE.contains("permissions:\n  contents: read\n"));
-        for name in ["sweep", "work", "rulebook"] {
+        for name in ["scan", "work", "rulebook"] {
             assert!(!job(name).contains("Decision brief"), "{name}");
         }
     }

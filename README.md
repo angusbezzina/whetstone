@@ -13,7 +13,7 @@ Whetstone turns your repository's purpose, principles, and standards into one co
 - [The five commands](#the-five-commands)
 - [How rules work](#how-rules-work)
 - [Dashboard and exports](#dashboard-and-exports)
-- [Gates, sweeps, and CI](#gates-sweeps-and-ci)
+- [Gates, scans, and CI](#gates-scans-and-ci)
 - [Agent Skill (recommended)](#agent-skill-recommended)
 
 ---
@@ -83,7 +83,7 @@ wh init --action setup
 | `wh init` | Inspect the repo, draft purpose/principles/starter rules, and wire hooks and CI. |
 | `wh dash` | Open the interactive terminal dashboard, print Markdown/TSV/JSON, or export HTML. |
 | `wh change` | Draft, edit, preview, probe, import/export, retire, accept, or withdraw rulebook changes. |
-| `wh check` | Run gates (`--staged`, `--base`, `--ci`), `--sweep`, `--fixtures`, or `--history N`. |
+| `wh check` | Run gates (`--staged`, `--base`, `--ci`), `--scan`, `--fixtures`, or `--history N`. |
 | `wh explain` | Explain any rule, finding, principle, campaign or `purpose`, or give the decision brief for a change (`--for <paths>`, `--base <ref>`, `--format markdown`). |
 
 Running bare `wh` inside a repository prints a read-only map of your rulebook. Every command accepts `--json` (and emits JSON automatically when piped), returning one typed `whetstone.command-response.v1` envelope ([schema](references/command-response-v1.schema.json)) with machine-readable exit codes and never prompting.
@@ -100,7 +100,7 @@ Every rule lives under a clear chain — **Purpose → Campaigns → Principles 
 | --- | --- |
 | `must` | Blocks pre-commit, pre-push, and CI gates (`FAIL`). |
 | `tolerate` | Tracks an existing debt count across the tree. Fails pre-push/CI only if breaks rise; automatically promotes to `must` at `0`. |
-| `should` | Reports warnings without blocking gates and emits findings during `wh check --sweep`. |
+| `should` | Reports warnings without blocking gates and emits findings during `wh check --scan`. |
 
 ### Enforcers
 
@@ -176,18 +176,28 @@ Non-interactive projections read the exact same view model:
 
 ---
 
-## Gates, sweeps, and CI
+## Gates, scans, and CI
 
 ```bash
 wh check                                           # working tree (includes uncommitted drafts)
 wh check --staged                                  # pre-commit: AST & script rules on staged files
 wh check --base origin/main                        # pre-push: changes since base + tolerate counts
 wh check --ci --base "$BASE" --format annotations  # CI gate: committed rulebook only + GitHub annotations
-wh check --sweep > findings.json                   # emit findings for rules below must
+wh check --scan > findings.json                    # emit findings for rules below must
 ```
 
 - **Fail-closed:** Unknown or unavailable evidence (broken query, missing tool, timeout, uncommitted rulebook edits under `--ci`) never passes. Failures include repair instructions and the exact recheck command.
-- **Sweeps (`findings.json`):** Emits stable `fingerprint`, `subjectDigest`, `class` (the rule's `agents_may`: `discuss`, `confirm_first`, `draft_pr`, `merge`), `priority`, rationale, principle/category/owners metadata, and optional `fix` diffs ([schema](references/findings-v1.schema.json)).
+- **Scans (`findings.json`):** Emits stable `fingerprint`, `subjectDigest`, `agentsMay` (`discuss`, `confirm_first`, `draft_pr`, `merge`; `class` repeats it for older readers), `priority`, `editBudget` when one is named, rationale, principle/category/owners metadata, and optional `fix` diffs ([schema](references/findings-v1.schema.json)). `--sweep`, the earlier name, still works.
+- **When a rule flags:** each rule below must says what happens to its flags in one `when_flagged` block: `agents_may`, `edit_budget`, `priority`, `batch` and `unsure`. A rule that leaves out `agents_may`, `edit_budget` or `priority` inherits the rulebook's `defaults.when_flagged`, and failing that the built-in value (`discuss`, `flagged_lines_only`, `2`). A rubric never inherits `merge` (a `merge` default gives it `draft_pr`) or an edit budget. Only a person widens any of them, the defaults included:
+
+  ```bash
+  wh change --kind defaults --agents-may confirm_first --priority 3   # what every rule inherits
+  wh change --kind defaults --priority default                         # back to the built-in value
+  wh change --kind rule --record-id rule.no-print --agents-may default # the rule inherits again
+  wh change --accept
+  ```
+
+  In `wh dash`, the rule's **When flagged** row tags an inherited value `· default`, and `T` on Home opens the Defaults page.
 - **Decision brief on pull requests:** When a rubric covers a pull request or a trade-off between principles is in play, the scaffolded `whetstone/policy` job writes `wh explain --base … --format markdown` to the job summary. It needs no extra permission and never changes the verdict; otherwise it writes nothing.
 - **Reusable GitHub Action ([`action.yml`](action.yml)):** Consumes `findings.json` according to what each rule says agents may do — opening draft PRs, approval issues, or discussion issues idempotently. Enable the scaffolded `whetstone/work` job by setting repository variable `WHETSTONE_WORK=on`.
 

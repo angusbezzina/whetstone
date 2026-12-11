@@ -12,7 +12,7 @@ use serde_json::json;
 
 use crate::domain::{
     ActorKind, AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict,
-    RuleExample, Strength,
+    OrDefault, RuleExample, Strength, WhenFlagged,
 };
 use crate::projection::page::PageView;
 use crate::service::{
@@ -421,32 +421,39 @@ pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineE
             ));
 
             if r.validation != "soft" {
+                // An inherited value shows as `default`, so saving the form
+                // unchanged keeps it inherited.
+                let own = |own: bool, value: String| if own { value } else { "default".into() };
+                let flagged = &r.when_flagged;
                 fields.push(FormField::new(
                     "agents_may",
                     "Agents may",
-                    "discuss, confirm_first, draft_pr, or merge.",
-                    r.agents_may.class.to_string(),
+                    "discuss, confirm_first, draft_pr, merge, or default to inherit.",
+                    own(
+                        flagged.from.agents_may.is_own(),
+                        flagged.agents_may.to_string(),
+                    ),
                     false,
                 ));
                 fields.push(FormField::new(
                     "edit_budget",
                     "Edit budget",
-                    "flagged_lines_only, same_file_mechanical, delete_symbol, or cross_file.",
-                    r.agents_may.edit_budget.to_string(),
+                    "flagged_lines_only, same_file_mechanical, delete_symbol, cross_file, or default to inherit.",
+                    own(flagged.from.edit_budget.is_own(), flagged.edit_budget.to_string()),
                     false,
                 ));
                 fields.push(FormField::new(
-                    "sweep_priority",
-                    "Finding priority",
-                    "0 (most urgent) to 4 (lowest).",
-                    r.sweep.priority.to_string(),
+                    "priority",
+                    "Priority",
+                    "0 (most urgent) to 4 (lowest), or default to inherit.",
+                    own(flagged.from.priority.is_own(), flagged.priority.to_string()),
                     false,
                 ));
                 fields.push(FormField::new(
                     "batch",
                     "Batch",
                     "none, by-file, or by-crate.",
-                    r.batch.unwrap_or("none").to_string(),
+                    flagged.batch.unwrap_or("none").to_string(),
                     false,
                 ));
             }
@@ -455,7 +462,7 @@ pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineE
                 Some("Tip: press Esc, then Enter on any checklist item to edit criteria.".into())
             } else {
                 Some(
-                    "Strength (S), agents may (W), and principle link (V) also have quick pickers on the rule page."
+                    "Strength (S), when flagged (W), and principle link (V) also have quick pickers on the rule page."
                         .into(),
                 )
             };
@@ -535,7 +542,11 @@ pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineE
                 raw_editor_initial: raw,
             })
         }
-        Page::Campaigns | Page::Changelog | Page::Retired | Page::Script { .. } => None,
+        Page::Campaigns
+        | Page::Changelog
+        | Page::Retired
+        | Page::Defaults
+        | Page::Script { .. } => None,
     }
 }
 
@@ -1064,13 +1075,14 @@ pub fn build_inline_change(
                 if class_field.changed() {
                     let parsed =
                         match class_field.trimmed().to_ascii_lowercase().as_str() {
-                            "discuss" => AgentReach::Discuss,
-                            "confirm_first" => AgentReach::ConfirmFirst,
-                            "draft_pr" => AgentReach::DraftPr,
-                            "merge" => AgentReach::Merge,
+                            "discuss" => OrDefault::Value(AgentReach::Discuss),
+                            "confirm_first" => OrDefault::Value(AgentReach::ConfirmFirst),
+                            "draft_pr" => OrDefault::Value(AgentReach::DraftPr),
+                            "merge" => OrDefault::Value(AgentReach::Merge),
+                            "default" => OrDefault::DEFAULT,
                             _ => return Err((
                                 field_idx("agents_may"),
-                                "Agents may must be discuss, confirm_first, draft_pr, or merge."
+                                "Agents may must be discuss, confirm_first, draft_pr, merge, or default."
                                     .into(),
                             )),
                         };
@@ -1083,14 +1095,17 @@ pub fn build_inline_change(
                     let raw = budget_field.trimmed().to_ascii_lowercase();
                     if !raw.is_empty() {
                         let parsed = match raw.as_str() {
-                            "flagged_lines_only" => EditBudget::FlaggedLinesOnly,
-                            "same_file_mechanical" => EditBudget::SameFileMechanical,
-                            "delete_symbol" => EditBudget::DeleteSymbol,
-                            "cross_file" => EditBudget::CrossFile,
+                            "flagged_lines_only" => OrDefault::Value(EditBudget::FlaggedLinesOnly),
+                            "same_file_mechanical" => {
+                                OrDefault::Value(EditBudget::SameFileMechanical)
+                            }
+                            "delete_symbol" => OrDefault::Value(EditBudget::DeleteSymbol),
+                            "cross_file" => OrDefault::Value(EditBudget::CrossFile),
+                            "default" => OrDefault::DEFAULT,
                             _ => {
                                 return Err((
                                     field_idx("edit_budget"),
-                                    "Edit budget must be flagged_lines_only, same_file_mechanical, delete_symbol, or cross_file."
+                                    "Edit budget must be flagged_lines_only, same_file_mechanical, delete_symbol, cross_file, or default."
                                         .into(),
                                 ))
                             }
@@ -1100,21 +1115,24 @@ pub fn build_inline_change(
                 }
             }
 
-            if let Some(sp_field) = state.field("sweep_priority") {
-                if sp_field.changed() {
-                    let parsed: u8 = sp_field.trimmed().parse().map_err(|_| {
+            if let Some(priority_field) = state.field("priority") {
+                if priority_field.changed() {
+                    let invalid = || {
                         (
-                            field_idx("sweep_priority"),
-                            "Finding priority must be a whole number from 0 to 4.".into(),
+                            field_idx("priority"),
+                            "Priority must be a whole number from 0 to 4, or default.".into(),
                         )
-                    })?;
-                    if parsed > crate::domain::MAX_SWEEP_PRIORITY {
-                        return Err((
-                            field_idx("sweep_priority"),
-                            "Finding priority must be a whole number from 0 to 4.".into(),
-                        ));
-                    }
-                    rule_fields.sweep_priority = Some(parsed);
+                    };
+                    let parsed = match priority_field.trimmed() {
+                        "default" => OrDefault::DEFAULT,
+                        raw => OrDefault::Value(
+                            raw.parse::<u8>()
+                                .ok()
+                                .filter(|priority| *priority <= crate::domain::MAX_PRIORITY)
+                                .ok_or_else(invalid)?,
+                        ),
+                    };
+                    rule_fields.priority = Some(parsed);
                 }
             }
 
@@ -1333,11 +1351,10 @@ pub fn build_inline_change(
                 paths,
                 exclude: None,
                 mode: crate::domain::RuleMode::Tree,
-                batch: None,
-                agents_may: Some(AgentReach::Discuss),
-                sweep_priority: None,
-                edit_budget: None,
-                sweep_unsure: Vec::new(),
+                when_flagged: WhenFlagged {
+                    agents_may: Some(AgentReach::Discuss),
+                    ..WhenFlagged::default()
+                },
             };
             Ok(InlineSavePlan {
                 request: ChangeRequest {
@@ -1427,11 +1444,7 @@ pub fn build_inline_change(
                 paths,
                 exclude: None,
                 mode: crate::domain::RuleMode::Tree,
-                batch: None,
-                agents_may: None,
-                sweep_priority: None,
-                edit_budget: None,
-                sweep_unsure: Vec::new(),
+                when_flagged: WhenFlagged::default(),
             };
             Ok(InlineSavePlan {
                 request: ChangeRequest {
@@ -1646,7 +1659,7 @@ pub fn template_for_new(kind: NewRecordKind, serves_principle: Option<&str>) -> 
                     ]
                 },
                 "paths": ["src/**"],
-                "agents_may": "discuss"
+                "when_flagged": {"agents_may": "discuss"}
             }
         }),
     };
@@ -1738,7 +1751,11 @@ pub fn template_for_edit(page: &PageView, current: &Page) -> Option<String> {
                 }
             })
         }
-        Page::Campaigns | Page::Changelog | Page::Retired | Page::Script { .. } => return None,
+        Page::Campaigns
+        | Page::Changelog
+        | Page::Retired
+        | Page::Defaults
+        | Page::Script { .. } => return None,
     };
     serde_json::to_string_pretty(&value).ok()
 }

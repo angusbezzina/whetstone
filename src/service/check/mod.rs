@@ -2,7 +2,7 @@
 //! return actionable findings.
 //!
 //! Modes: the staged index (pre-commit: mechanical content checks only), the
-//! change since a base (pre-push and CI), everything, or a sweep that reports
+//! change since a base (pre-push and CI), everything, or a scan that reports
 //! every flag of the rules below must as a finding. Every enforcer is
 //! mechanical and runs through `crate::gates`.
 
@@ -294,7 +294,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             .collect::<Vec<_>>();
         let mode = match request.gate_mode {
             GateMode::Staged => crate::gates::RunMode::Staged,
-            GateMode::Sweep => crate::gates::RunMode::Sweep,
+            GateMode::Scan => crate::gates::RunMode::Scan,
             GateMode::Changed if request.base.is_some() => crate::gates::RunMode::Base,
             GateMode::Changed => crate::gates::RunMode::Changed,
             GateMode::All => crate::gates::RunMode::All,
@@ -303,7 +303,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         // `files_in_scope`, lint `suppression_count`, and tolerate counts with
         // zero redundant filesystem walks.
         let repo_files = match request.gate_mode {
-            GateMode::All | GateMode::Sweep => None,
+            GateMode::All | GateMode::Scan => None,
             _ => Some(
                 FileSet::repository(&project)
                     .unwrap_or_default()
@@ -331,7 +331,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                     &content_changed
                 },
                 mode: match (tolerated, mode) {
-                    (Some(_), crate::gates::RunMode::Sweep) => mode,
+                    (Some(_), crate::gates::RunMode::Scan) => mode,
                     (Some(_), _) => crate::gates::RunMode::All,
                     (None, _) => mode,
                 },
@@ -341,7 +341,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             let mut outcome = crate::gates::run_gate(&context, &selected.id, &selected.rule);
             let elapsed = started.elapsed().as_millis() as u64;
             if let Some(tolerated) = tolerated {
-                outcome = outcome.tolerated(tolerated, request.gate_mode == GateMode::Sweep);
+                outcome = outcome.tolerated(tolerated, request.gate_mode == GateMode::Scan);
             }
             outcome.duration_ms = outcome.elapsed_ms.max(elapsed);
             outcome.files_in_scope =
@@ -364,14 +364,14 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             outcomes.push(outcome);
         }
     }
-    let sweep_findings = (request.gate_mode == GateMode::Sweep).then(|| {
-        let mut sweep = findings::findings(&project, &rulebook, &selection.rules, &outcomes);
-        fixes::attach(&project, &selection.rules, &mut sweep.findings);
-        sweep
+    let scan_findings = (request.gate_mode == GateMode::Scan).then(|| {
+        let mut scan = findings::findings(&project, &rulebook, &selection.rules, &outcomes);
+        fixes::attach(&project, &selection.rules, &mut scan.findings);
+        scan
     });
     if results.is_empty() {
         let mut response = nothing_ran(request_id, &request, &rulebook, &selection, &outcomes);
-        attach_findings(&mut response, sweep_findings.as_ref());
+        attach_findings(&mut response, scan_findings.as_ref());
         attach_judgement(&mut response, &rulebook, &request, &selection);
         return response;
     }
@@ -435,7 +435,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
 
     // The chain from principle to rule is a fact about the rulebook, not the
     // code: it is reported beside the result and never changes the state.
-    // Pre-commit stays fast, and the sweep's findings keep their shape.
+    // Pre-commit stays fast, and the scan's findings keep their shape.
     let coverage =
         matches!(request.gate_mode, GateMode::All | GateMode::Changed).then(|| rulebook.coverage());
     if let Some(sentence) = coverage
@@ -502,7 +502,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
     if let Some(candidates) = &retire_candidates {
         response.data["retire_candidates"] = crate::retire::to_json(candidates);
     }
-    attach_findings(&mut response, sweep_findings.as_ref());
+    attach_findings(&mut response, scan_findings.as_ref());
     attach_judgement(&mut response, &rulebook, &request, &selection);
     if let (Some(layout), true) = (layout.as_ref(), request.ci) {
         let started = std::time::Instant::now();
@@ -761,14 +761,14 @@ fn gate_finding(selected: &SelectedRule, failure: &ArtifactFailure) -> Finding {
     }
 }
 
-/// What a sweep adds beside its gates: its findings, and how many times
+/// What a scan adds beside its gates: its findings, and how many times
 /// each change-mode rule flagged, which files no finding.
-fn attach_findings(response: &mut ServiceResponse, sweep: Option<&findings::Sweep>) {
-    if let Some(sweep) = sweep {
-        response.data["findings"] = json!(sweep.findings);
-        response.data["findings_json"] = json!(findings::json_array(&sweep.findings));
-        response.data["counts"] = json!(sweep.counts);
-        let counted = sweep
+fn attach_findings(response: &mut ServiceResponse, scan: Option<&findings::Scan>) {
+    if let Some(scan) = scan {
+        response.data["findings"] = json!(scan.findings);
+        response.data["findings_json"] = json!(findings::json_array(&scan.findings));
+        response.data["counts"] = json!(scan.counts);
+        let counted = scan
             .counts
             .iter()
             .map(|count| match count.state {
@@ -787,7 +787,11 @@ fn attach_findings(response: &mut ServiceResponse, sweep: Option<&findings::Swee
 
 fn selection_json(request: &CheckRequest, selection: &Selection) -> Value {
     json!({
-        "mode": format!("{:?}", request.gate_mode).to_ascii_lowercase(),
+        // A scan's mode keeps the name hosts already compare against.
+        "mode": match request.gate_mode {
+            GateMode::Scan => "sweep".to_string(),
+            mode => format!("{mode:?}").to_ascii_lowercase(),
+        },
         "rules": selection.rules.iter().map(|rule| rule.id.as_str()).collect::<Vec<_>>(),
         "change_only": selection.change_only,
         "in_scope": selection.in_scope,
@@ -964,7 +968,7 @@ pub(crate) fn select_rules(
                 request.pushed.is_none(),
             )?;
         }
-        GateMode::All | GateMode::Sweep => {}
+        GateMode::All | GateMode::Scan => {}
     }
     if matches!(request.gate_mode, GateMode::Staged | GateMode::Changed) {
         selection.in_scope = rules_covering(rulebook, &selection.changed_paths)
@@ -990,7 +994,7 @@ pub(crate) fn select_rules(
                     .filter(|path| covers(&entry.rule, path))
                     .cloned()
                     .collect::<Vec<_>>(),
-                GateMode::All | GateMode::Sweep => repository
+                GateMode::All | GateMode::Scan => repository
                     .get_or_insert_with(|| {
                         FileSet::repository(project)
                             .map(|files| {
@@ -1021,7 +1025,7 @@ pub(crate) fn select_rules(
             }
             continue;
         }
-        if request.gate_mode == GateMode::Sweep && !findings::sweepable(&entry.rule) {
+        if request.gate_mode == GateMode::Scan && !findings::scannable(&entry.rule) {
             continue;
         }
         // A change-mode rule checks only what changed since a base; a sweep
@@ -1029,7 +1033,7 @@ pub(crate) fn select_rules(
         let against_base = request.gate_mode == GateMode::Changed && request.base.is_some();
         if entry.rule.mode == RuleMode::Change
             && !against_base
-            && request.gate_mode != GateMode::Sweep
+            && request.gate_mode != GateMode::Scan
         {
             selection.change_only.push(entry.id.as_str().to_string());
             continue;

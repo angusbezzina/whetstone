@@ -1815,10 +1815,10 @@ fn pack_export_preserves_edit_budget_and_agent_import_narrows_wide_budgets() {
     let pack: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("pack")).expect("json");
     assert_eq!(
-        pack["rules"][0]["rule"]["edit_budget"],
+        pack["rules"][0]["rule"]["when_flagged"]["edit_budget"],
         "same_file_mechanical"
     );
-    assert!(pack["rules"][0]["rule"].get("sweep_scope").is_none());
+    assert!(pack["rules"][0]["rule"].get("edit_budget").is_none());
 
     // Agent import strips a wide edit_budget back to the default (omitted).
     let b_agent = Repo::new(&[("src/lib.rs", "pub fn f() {}\n")]);
@@ -1832,7 +1832,7 @@ fn pack_export_preserves_edit_budget_and_agent_import_narrows_wide_budgets() {
         .expect("rule.no-unwrap")
         .clone();
     assert!(
-        agent_rule.get("edit_budget").is_none(),
+        agent_rule.pointer("/when_flagged/edit_budget").is_none(),
         "agent pack import must not widen edit_budget: {agent_rule}"
     );
 
@@ -1847,5 +1847,8 @@ fn pack_export_preserves_edit_budget_and_agent_import_narrows_wide_budgets() {
         .find(|r| r["id"] == "rule.no-unwrap")
         .expect("rule.no-unwrap")
         .clone();
-    assert_eq!(person_rule["edit_budget"], "same_file_mechanical");
+    assert_eq!(
+        person_rule["when_flagged"]["edit_budget"],
+        "same_file_mechanical"
+    );
 }

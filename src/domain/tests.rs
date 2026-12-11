@@ -18,13 +18,9 @@ fn rule(enforcer: Enforcer) -> Rule {
         }],
         source: RuleSource::owner(),
         paths: vec!["src/**".into()],
-        agents_may: None,
-        sweep_priority: None,
-        edit_budget: None,
-        sweep_unsure: Vec::new(),
+        when_flagged: Default::default(),
         exclude: None,
         mode: RuleMode::Tree,
-        batch: None,
     }
 }
 
@@ -169,7 +165,7 @@ fn exclude_takes_paths_out_of_scope_and_defaults_to_generated_code() {
 
 #[test]
 fn an_unsure_entry_never_covers_its_excluded_paths() {
-    let unsure = SweepUnsure {
+    let unsure = Unsure {
         paths: vec!["tests/**".into()],
         exclude: vec!["tests/golden/**".into()],
         matching: Some("fixture".into()),
@@ -192,7 +188,7 @@ fn mode_and_batch_read_and_write_their_file_names() {
         language: Some("rust".into()),
     });
     let json = serde_json::to_value(&tree).expect("json");
-    for field in ["exclude", "mode", "batch"] {
+    for field in ["exclude", "mode", "when_flagged"] {
         assert!(
             json.get(field).is_none(),
             "{field} is left out at its default"
@@ -200,11 +196,11 @@ fn mode_and_batch_read_and_write_their_file_names() {
     }
     let mut change = tree.clone();
     change.mode = RuleMode::Change;
-    change.batch = Some(Batch::ByCrate);
+    change.when_flagged.batch = Some(Batch::ByCrate);
     change.exclude = Some(Vec::new());
     let json = serde_json::to_value(&change).expect("json");
     assert_eq!(json["mode"], "change");
-    assert_eq!(json["batch"], "by-crate");
+    assert_eq!(json["when_flagged"]["batch"], "by-crate");
     assert_eq!(json["exclude"], serde_json::json!([]));
     assert_eq!(serde_json::from_value::<Rule>(json).expect("rule"), change);
     assert_eq!(
@@ -299,17 +295,24 @@ fn edit_budget_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
         query: "(unsafe_block) @match".into(),
         language: Some("rust".into()),
     });
-    assert_eq!(mechanical.edit_budget(), EditBudget::FlaggedLinesOnly);
-    mechanical.edit_budget = Some(EditBudget::SameFileMechanical);
+    let none = FlagDefaults::default();
+    assert_eq!(
+        mechanical.resolved(&none).edit_budget,
+        EditBudget::FlaggedLinesOnly
+    );
+    mechanical.when_flagged.edit_budget = Some(EditBudget::SameFileMechanical);
     mechanical
         .validate()
         .expect("mechanical rule allows an edit_budget");
     let serialized = serde_json::to_value(&mechanical).expect("serialize");
-    assert_eq!(serialized["edit_budget"], "same_file_mechanical");
+    assert_eq!(
+        serialized["when_flagged"]["edit_budget"],
+        "same_file_mechanical"
+    );
 
-    mechanical.edit_budget = None;
+    mechanical.when_flagged.edit_budget = None;
     let omitted = serde_json::to_value(&mechanical).expect("serialize");
-    assert!(omitted.get("edit_budget").is_none());
+    assert!(omitted.get("when_flagged").is_none());
 
     let criterion = Criterion {
         question: "Does it hold?".into(),
@@ -340,7 +343,7 @@ fn edit_budget_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
     rubric
         .validate()
         .expect("valid rubric without an edit_budget");
-    rubric.edit_budget = Some(EditBudget::FlaggedLinesOnly);
+    rubric.when_flagged.edit_budget = Some(EditBudget::FlaggedLinesOnly);
     let err = rubric
         .validate()
         .expect_err("rubric refuses an edit_budget");
@@ -384,4 +387,192 @@ fn glob_matching_handles_braces_trailing_slashes_leading_dot_slash_and_wildcards
     // Unmatched brace is treated safely without panicking.
     assert!(!entry_point_matches("src/{unclosed", "src/a.rs"));
     assert!(entry_point_matches("src/{unclosed", "src/{unclosed"));
+}
+
+fn rubric_rule() -> Rule {
+    let criterion = Criterion {
+        question: "Does it hold?".into(),
+        unsure: None,
+        examples: vec![
+            RuleExample {
+                input: "fn ok() {}".into(),
+                expected: ExampleVerdict::Pass,
+                reason: "ok".into(),
+                path: None,
+                fixture: None,
+            },
+            RuleExample {
+                input: "fn bad() {}".into(),
+                expected: ExampleVerdict::Flag,
+                reason: "bad".into(),
+                path: None,
+                fixture: None,
+            },
+        ],
+    };
+    let mut rubric = rule(Enforcer::Rubric {
+        scope: "diff".into(),
+        criteria: vec![criterion.clone(), criterion.clone(), criterion],
+    });
+    rubric.strength = Strength::Should;
+    rubric.examples.clear();
+    rubric
+}
+
+#[test]
+fn a_rule_resolves_its_own_value_then_the_defaults_then_the_built_in_one() {
+    let mut mechanical = rule(Enforcer::Ast {
+        query: "(unsafe_block) @match".into(),
+        language: Some("rust".into()),
+    });
+    let built_in = mechanical.resolved(&FlagDefaults::default());
+    assert_eq!(
+        (built_in.agents_may, built_in.edit_budget, built_in.priority),
+        (
+            AgentReach::Discuss,
+            EditBudget::FlaggedLinesOnly,
+            DEFAULT_PRIORITY
+        )
+    );
+    assert_eq!(
+        built_in.from,
+        Origins {
+            agents_may: Origin::BuiltIn,
+            edit_budget: Origin::BuiltIn,
+            priority: Origin::BuiltIn,
+        }
+    );
+    let defaults = FlagDefaults {
+        agents_may: Some(AgentReach::DraftPr),
+        edit_budget: Some(EditBudget::SameFileMechanical),
+        priority: Some(1),
+    };
+    let inherited = mechanical.resolved(&defaults);
+    assert_eq!(
+        (
+            inherited.agents_may,
+            inherited.edit_budget,
+            inherited.priority
+        ),
+        (AgentReach::DraftPr, EditBudget::SameFileMechanical, 1)
+    );
+    assert_eq!(inherited.from.agents_may, Origin::Defaults);
+    mechanical.when_flagged.agents_may = Some(AgentReach::ConfirmFirst);
+    mechanical.when_flagged.priority = Some(4);
+    let own = mechanical.resolved(&defaults);
+    assert_eq!(
+        (own.agents_may, own.edit_budget, own.priority),
+        (AgentReach::ConfirmFirst, EditBudget::SameFileMechanical, 4)
+    );
+    assert_eq!(
+        own.from,
+        Origins {
+            agents_may: Origin::Rule,
+            edit_budget: Origin::Defaults,
+            priority: Origin::Rule,
+        }
+    );
+}
+
+#[test]
+fn a_default_never_gives_a_rule_a_value_its_kind_cannot_take() {
+    let defaults = FlagDefaults {
+        agents_may: Some(AgentReach::Merge),
+        edit_budget: Some(EditBudget::CrossFile),
+        priority: Some(0),
+    };
+    // A rubric takes neither merge nor an edit budget: merge falls to the
+    // widest it may take, draft_pr, and the edit budget to the built-in one.
+    let rubric = rubric_rule();
+    rubric.validate().expect("a valid rubric");
+    let capped = rubric.resolved(&defaults);
+    assert_eq!(capped.agents_may, AgentReach::DraftPr);
+    assert_eq!(capped.from.agents_may, Origin::Defaults);
+    assert_eq!(capped.edit_budget, EditBudget::FlaggedLinesOnly);
+    assert_eq!(capped.from.edit_budget, Origin::BuiltIn);
+    assert_eq!(capped.priority, 0, "a rubric may take a priority");
+    // A narrower default is not capped.
+    let narrow = FlagDefaults {
+        agents_may: Some(AgentReach::ConfirmFirst),
+        ..defaults
+    };
+    assert_eq!(
+        rubric.resolved(&narrow).agents_may,
+        AgentReach::ConfirmFirst
+    );
+    // A mechanical rule takes merge from a default, as it could take it
+    // itself; its proof is checked where its findings are filed.
+    let mechanical = rule(Enforcer::Ast {
+        query: "(unsafe_block) @match".into(),
+        language: Some("rust".into()),
+    });
+    let wide = mechanical.resolved(&defaults);
+    assert_eq!(wide.agents_may, AgentReach::Merge);
+    assert_eq!(wide.edit_budget, EditBudget::CrossFile);
+}
+
+#[test]
+fn flat_fields_nest_under_when_flagged_and_a_value_stated_twice_is_refused() {
+    let base = serde_json::to_value(rule(Enforcer::Ast {
+        query: "(unsafe_block) @match".into(),
+        language: Some("rust".into()),
+    }))
+    .expect("json");
+    let with = |pairs: &[(&str, serde_json::Value)]| {
+        let mut value = base.clone();
+        for (key, item) in pairs {
+            value[*key] = item.clone();
+        }
+        value
+    };
+    let nested = with(&[(
+        "when_flagged",
+        serde_json::json!({
+            "agents_may": "draft_pr",
+            "edit_budget": "same_file_mechanical",
+            "priority": 1,
+            "batch": "by-file",
+            "unsure": [{"paths": ["tests/**"], "reason": "fixtures"}]
+        }),
+    )]);
+    let unsure = serde_json::json!([{"paths": ["tests/**"], "reason": "fixtures"}]);
+    let older = with(&[
+        ("sweep", "draft_pr".into()),
+        ("sweep_scope", "same_file_mechanical".into()),
+        ("sweep_priority", 1.into()),
+        ("batch", "by-file".into()),
+        ("sweep_unsure", unsure.clone()),
+    ]);
+    let flat = with(&[
+        ("agents_may", "draft_pr".into()),
+        ("edit_budget", "same_file_mechanical".into()),
+        ("sweep_priority", 1.into()),
+        ("batch", "by-file".into()),
+        ("sweep_unsure", unsure),
+    ]);
+    let read = |value: serde_json::Value| serde_json::from_value::<Rule>(value);
+    let expected = read(nested.clone()).expect("the block reads");
+    assert_eq!(read(older).expect("0.27 names read"), expected);
+    assert_eq!(read(flat).expect("0.28 names read"), expected);
+    assert_eq!(serde_json::to_value(&expected).expect("json"), nested);
+    for twice in [
+        with(&[
+            ("sweep", "discuss".into()),
+            ("agents_may", "discuss".into()),
+        ]),
+        with(&[
+            ("edit_budget", "cross_file".into()),
+            (
+                "when_flagged",
+                serde_json::json!({"edit_budget": "cross_file"}),
+            ),
+        ]),
+        with(&[
+            ("sweep_priority", 1.into()),
+            ("when_flagged", serde_json::json!({"priority": 1})),
+        ]),
+    ] {
+        let error = read(twice).expect_err("a value stated twice").to_string();
+        assert!(error.contains("twice"), "{error}");
+    }
 }

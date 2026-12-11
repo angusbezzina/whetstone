@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 use super::diff::{self, EntryChange, FieldChange};
 use super::{examples, rule_edit, starter_view, EditBase, StarterView};
 use crate::domain::{
-    AgentReach, Batch, EditBudget, Enforcer, PrincipleSource, Rule, RuleMode, Strength, SweepUnsure,
+    AgentReach, Batch, EditBudget, Enforcer, FlagDefaults, Origin, Origins, PrincipleSource,
+    Resolved, Rule, RuleMode, Strength, Unsure, DEFAULT_PRIORITY,
 };
 use crate::rulebook::{self, Rulebook};
 
@@ -351,8 +352,8 @@ pub fn prose_origin(rule: &Rule) -> Option<ProseView> {
     })
 }
 
-/// How a sweep files the rule's flags. `class`, `label` and `scope` say
-/// what [`AgentsMayView`] says, under the names a host read before it.
+/// How a scan files the rule's flags. `class`, `label` and `scope` say
+/// what [`WhenFlaggedView`] says, under the names a host read before it.
 #[derive(Debug, Clone, Serialize)]
 pub struct SweepView {
     pub class: &'static str,
@@ -362,7 +363,7 @@ pub struct SweepView {
     pub scope: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub batch: Option<&'static str>,
-    pub unsure: Vec<SweepUnsure>,
+    pub unsure: Vec<Unsure>,
 }
 
 /// What an agent may do with the rule's flags.
@@ -372,29 +373,124 @@ pub struct AgentsMayView {
     pub class: &'static str,
     /// The class in plain words, completing "Agents may ...".
     pub label: &'static str,
-    /// The edit budget (`flagged_lines_only` when the rule names none).
+    /// The edit budget (`flagged_lines_only` when nothing names one).
     pub edit_budget: &'static str,
     /// The edit budget in plain words.
     pub edit_budget_label: &'static str,
 }
 
-/// What an agent may do with `rule`'s flags, as the page and `wh explain`
+/// What happens to the rule's flags, each value as resolved and where it
+/// came from (`rule`, `defaults` or `built_in`).
+#[derive(Debug, Clone, Serialize)]
+pub struct WhenFlaggedView {
+    pub agents_may: &'static str,
+    pub agents_may_label: &'static str,
+    pub edit_budget: &'static str,
+    pub edit_budget_label: &'static str,
+    pub priority: u8,
+    /// `by-file` or `by-crate`; null for one finding per flag.
+    pub batch: Option<&'static str>,
+    pub unsure: Vec<Unsure>,
+    pub from: Origins,
+}
+
+/// The rulebook's `defaults.when_flagged`: the value a rule that names none
+/// inherits, and whether the rulebook (`defaults`) or Whetstone
+/// (`built_in`) gives it.
+#[derive(Debug, Clone, Serialize)]
+pub struct DefaultsView {
+    pub agents_may: &'static str,
+    pub agents_may_label: &'static str,
+    pub edit_budget: &'static str,
+    pub edit_budget_label: &'static str,
+    pub priority: u8,
+    pub from: Origins,
+}
+
+/// The rulebook's defaults, as the page and `wh explain` show them.
+#[derive(Debug, Clone, Serialize)]
+pub struct RulebookDefaultsView {
+    pub when_flagged: DefaultsView,
+}
+
+pub fn agents_may_label(reach: AgentReach) -> &'static str {
+    match reach {
+        AgentReach::Discuss => "Post the flag and ask; never fix it",
+        AgentReach::ConfirmFirst => "Fix it once a person approves the plan",
+        AgentReach::DraftPr => "Open the fix as a draft PR",
+        AgentReach::Merge => "Open the fix and hand it to the host's merge gate with no person",
+    }
+}
+
+pub fn edit_budget_label(budget: EditBudget) -> &'static str {
+    match budget {
+        EditBudget::FlaggedLinesOnly => "Edit the flagged lines only",
+        EditBudget::SameFileMechanical => "Make mechanical edits within the flagged file",
+        EditBudget::DeleteSymbol => "Delete the flagged symbol and its local bindings",
+        EditBudget::CrossFile => "Edit across files",
+    }
+}
+
+/// What an agent may do with a rule's flags, as the page and `wh explain`
 /// show it.
-pub fn agents_may(rule: &Rule) -> AgentsMayView {
+pub fn agents_may(resolved: &Resolved) -> AgentsMayView {
     AgentsMayView {
-        class: rule.agents_may().label(),
-        label: match rule.agents_may() {
-            AgentReach::Discuss => "Post the flag and ask; never fix it",
-            AgentReach::ConfirmFirst => "Fix it once a person approves the plan",
-            AgentReach::DraftPr => "Open the fix as a draft PR",
-            AgentReach::Merge => "Open the fix and hand it to the host's merge gate with no person",
-        },
-        edit_budget: rule.edit_budget().label(),
-        edit_budget_label: match rule.edit_budget() {
-            EditBudget::FlaggedLinesOnly => "Edit the flagged lines only",
-            EditBudget::SameFileMechanical => "Make mechanical edits within the flagged file",
-            EditBudget::DeleteSymbol => "Delete the flagged symbol and its local bindings",
-            EditBudget::CrossFile => "Edit across files",
+        class: resolved.agents_may.label(),
+        label: agents_may_label(resolved.agents_may),
+        edit_budget: resolved.edit_budget.label(),
+        edit_budget_label: edit_budget_label(resolved.edit_budget),
+    }
+}
+
+/// What happens to `rule`'s flags under `resolved`.
+pub fn when_flagged(rule: &Rule, resolved: &Resolved) -> WhenFlaggedView {
+    WhenFlaggedView {
+        agents_may: resolved.agents_may.label(),
+        agents_may_label: agents_may_label(resolved.agents_may),
+        edit_budget: resolved.edit_budget.label(),
+        edit_budget_label: edit_budget_label(resolved.edit_budget),
+        priority: resolved.priority,
+        batch: rule.when_flagged.batch.map(Batch::label),
+        unsure: rule.when_flagged.unsure.clone(),
+        from: resolved.from,
+    }
+}
+
+/// How a scan files `rule`'s flags, under the names a host read before.
+pub fn sweep(rule: &Rule, resolved: &Resolved) -> SweepView {
+    SweepView {
+        class: resolved.agents_may.label(),
+        label: sweep_label(resolved.agents_may),
+        priority: resolved.priority,
+        scope: (resolved.from.edit_budget != Origin::BuiltIn).then(|| resolved.edit_budget.label()),
+        batch: rule.when_flagged.batch.map(Batch::label),
+        unsure: rule.when_flagged.unsure.clone(),
+    }
+}
+
+/// The rulebook's defaults with the built-in value where it names none.
+pub fn defaults_view(defaults: &FlagDefaults) -> RulebookDefaultsView {
+    let from = |given: bool| {
+        if given {
+            Origin::Defaults
+        } else {
+            Origin::BuiltIn
+        }
+    };
+    let agents_may = defaults.agents_may.unwrap_or_default();
+    let edit_budget = defaults.edit_budget.unwrap_or_default();
+    RulebookDefaultsView {
+        when_flagged: DefaultsView {
+            agents_may: agents_may.label(),
+            agents_may_label: agents_may_label(agents_may),
+            edit_budget: edit_budget.label(),
+            edit_budget_label: edit_budget_label(edit_budget),
+            priority: defaults.priority.unwrap_or(DEFAULT_PRIORITY),
+            from: Origins {
+                agents_may: from(defaults.agents_may.is_some()),
+                edit_budget: from(defaults.edit_budget.is_some()),
+                priority: from(defaults.priority.is_some()),
+            },
         },
     }
 }
@@ -455,9 +551,9 @@ pub struct RuleView {
     /// The paths the rule never applies to: its own, or generated code when
     /// it names none.
     pub exclude: Vec<String>,
-    /// `tree`, or `change`: checked only against a base, counted by a sweep.
+    /// `tree`, or `change`: checked only against a base, counted by a scan.
     pub mode: &'static str,
-    /// `by-file` or `by-crate` when a sweep groups the rule's flags.
+    /// `by-file` or `by-crate` when a scan groups the rule's flags.
     pub batch: Option<&'static str>,
     /// Number of non-generated repository files currently matched by this rule's
     /// paths/exclusions (when computed from the live repository).
@@ -469,6 +565,7 @@ pub struct RuleView {
     pub serves: Option<ServesView>,
     pub agents_may: AgentsMayView,
     pub sweep: SweepView,
+    pub when_flagged: WhenFlaggedView,
     /// `accepted` (as committed), `changed` (edited since) or `new`.
     pub lifecycle: &'static str,
     pub digest: String,
@@ -560,6 +657,8 @@ pub struct PageView {
     pub categories: Vec<CategoryView>,
     pub principles: Vec<PrincipleView>,
     pub principle_coverage: CoverageView,
+    /// What a rule that names no `when_flagged` value of its own inherits.
+    pub defaults: RulebookDefaultsView,
     pub groups: Vec<RuleGroup>,
     pub retired: Vec<RetiredView>,
     /// The rules worth retiring, each with its reason (`crate::retire`);
@@ -1296,6 +1395,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
         .map(|entry| {
             let id = entry.id.as_str();
             let rule = &entry.rule;
+            let resolved = rule.resolved(&book.map(|book| book.defaults).unwrap_or_default());
             RuleView {
                 id: id.into(),
                 statement: rule.statement.clone(),
@@ -1316,7 +1416,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 paths: rule.paths.clone(),
                 exclude: rule.exclusions().into_iter().map(str::to_owned).collect(),
                 mode: rule.mode.label(),
-                batch: rule.batch.map(Batch::label),
+                batch: rule.when_flagged.batch.map(Batch::label),
                 files_in_scope: input.trajectories.get(id).map(|t| t.files_in_scope),
                 examples: examples(rule),
                 source: source(rule),
@@ -1326,15 +1426,9 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                         id: entry.id.as_str().into(),
                         statement: entry.principle.statement.clone(),
                     }),
-                agents_may: agents_may(rule),
-                sweep: SweepView {
-                    class: rule.agents_may().label(),
-                    label: sweep_label(rule.agents_may()),
-                    priority: rule.sweep_priority(),
-                    scope: rule.edit_budget.map(EditBudget::label),
-                    batch: rule.batch.map(Batch::label),
-                    unsure: rule.sweep_unsure.clone(),
-                },
+                agents_may: agents_may(&resolved),
+                sweep: sweep(rule, &resolved),
+                when_flagged: when_flagged(rule, &resolved),
                 lifecycle: lifecycle(id),
                 digest: entry.digest.as_str().into(),
                 history: events(id),
@@ -1496,6 +1590,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
         categories,
         principles,
         principle_coverage: coverage_view(book),
+        defaults: defaults_view(&book.map(|book| book.defaults).unwrap_or_default()),
         groups,
         retired,
         retire_candidates: input.retire_candidates.clone(),

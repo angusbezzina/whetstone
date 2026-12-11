@@ -101,20 +101,32 @@ fn content_digest(
     digest_of(&content(principles, rules, files))
 }
 
-/// The content as an earlier `wh` sealed it, with each rule's `agents_may`
-/// and `edit_budget` under their old names, `sweep` and `sweep_scope`, in
-/// the same place: such a pack still reads, so its digest still holds.
-fn with_old_field_names(mut content: Value) -> Value {
-    let rules = content["rules"].as_array_mut().into_iter().flatten();
+/// The content as an earlier `wh` sealed it: each rule's `when_flagged`
+/// members flat at the rule's end, under the names that `wh` wrote
+/// (`batch`, then `agents_may` or `sweep`, `sweep_priority`, `edit_budget`
+/// or `sweep_scope`, `sweep_unsure`). Such a pack still reads, so its
+/// digest still holds.
+fn with_flat_fields(mut content: Value, agents_may: &str, edit_budget: &str) -> Value {
+    let rules = content
+        .get_mut("rules")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten();
     for rule in rules.filter_map(|packed| packed.get_mut("rule")?.as_object_mut()) {
-        *rule = std::mem::take(rule)
-            .into_iter()
-            .map(|(key, value)| match key.as_str() {
-                "agents_may" => ("sweep".to_string(), value),
-                "edit_budget" => ("sweep_scope".to_string(), value),
-                _ => (key, value),
-            })
-            .collect();
+        let Some(Value::Object(mut block)) = rule.remove("when_flagged") else {
+            continue;
+        };
+        for (member, name) in [
+            ("batch", "batch"),
+            ("agents_may", agents_may),
+            ("priority", "sweep_priority"),
+            ("edit_budget", edit_budget),
+            ("unsure", "sweep_unsure"),
+        ] {
+            if let Some(value) = block.remove(member) {
+                rule.insert(name.to_string(), value);
+            }
+        }
     }
     content
 }
@@ -150,7 +162,12 @@ impl RulePack {
         }
         let content = content(&self.principles, &self.rules, &self.files);
         let expected = digest_of(&content);
-        if self.digest != expected && self.digest != digest_of(&with_old_field_names(content)) {
+        let earlier = [("agents_may", "edit_budget"), ("sweep", "sweep_scope")].map(
+            |(agents_may, edit_budget)| {
+                digest_of(&with_flat_fields(content.clone(), agents_may, edit_budget))
+            },
+        );
+        if self.digest != expected && !earlier.contains(&self.digest) {
             return Err(format!(
                 "the pack's digest {} does not match its content ({expected}); it was changed after export",
                 self.digest
@@ -533,13 +550,9 @@ fn starter_rule(
             prose: None,
         },
         paths: Vec::new(),
-        agents_may: None,
-        sweep_priority: None,
-        edit_budget: None,
-        sweep_unsure: Vec::new(),
+        when_flagged: Default::default(),
         exclude: None,
         mode: crate::domain::RuleMode::Tree,
-        batch: None,
     }
 }
 
@@ -721,31 +734,41 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_sealed_with_the_old_field_names_reads_and_verifies() {
+    fn a_pack_sealed_with_flat_field_names_reads_and_verifies() {
         let mut pack = built_in("rust").expect("rust");
-        pack.rules[0].rule.agents_may = Some(crate::domain::AgentReach::DraftPr);
-        pack.rules[0].rule.edit_budget = Some(crate::domain::EditBudget::SameFileMechanical);
-        // As an earlier `wh` wrote it: `sweep` and `sweep_scope` in the same
-        // places, and the digest over that text.
-        let text = serde_json::to_string(&pack)
-            .expect("pack")
-            .replace("\"agents_may\":", "\"sweep\":")
-            .replace("\"edit_budget\":", "\"sweep_scope\":");
-        let mut old: Value = serde_json::from_str(&text).expect("JSON");
-        let mut sealed = json!({"principles": old["principles"], "rules": old["rules"]});
-        if old.get("files").is_some() {
-            sealed["files"] = old["files"].clone();
+        pack.rules[0].rule.when_flagged.agents_may = Some(crate::domain::AgentReach::DraftPr);
+        pack.rules[0].rule.when_flagged.edit_budget =
+            Some(crate::domain::EditBudget::SameFileMechanical);
+        pack.rules[0].rule.when_flagged.priority = Some(1);
+        pack.digest = content_digest(&pack.principles, &pack.rules, &pack.files);
+        pack.verify().expect("the nested shape verifies");
+        // As an earlier `wh` wrote it: the members flat at the rule's end,
+        // under 0.28's names and under 0.27's, with the digest over that text.
+        for (agents_may, edit_budget) in [("agents_may", "edit_budget"), ("sweep", "sweep_scope")] {
+            let mut old = serde_json::to_value(&pack).expect("pack");
+            let flat = with_flat_fields(
+                content(&pack.principles, &pack.rules, &pack.files),
+                agents_may,
+                edit_budget,
+            );
+            let text = flat.to_string();
+            assert!(
+                text.contains(&format!("\"{agents_may}\":\"draft_pr\"")),
+                "{text}"
+            );
+            assert!(!text.contains("when_flagged"), "{text}");
+            old["rules"] = flat["rules"].clone();
+            old["digest"] = json!(digest_of(&flat));
+            let read: RulePack = serde_json::from_value(old).expect("the flat names read");
+            assert_eq!(read.rules, pack.rules);
+            read.verify().expect("its digest holds");
+            let mut tampered = read;
+            tampered.rules[0].rule.strength = Strength::Should;
+            assert!(tampered
+                .verify()
+                .expect_err("tampered")
+                .contains("does not match"));
         }
-        old["digest"] = json!(digest_of(&sealed));
-        let read: RulePack = serde_json::from_value(old).expect("the old names read");
-        assert_eq!(read.rules, pack.rules);
-        read.verify().expect("its digest holds");
-        let mut tampered = read;
-        tampered.rules[0].rule.strength = Strength::Should;
-        assert!(tampered
-            .verify()
-            .expect_err("tampered")
-            .contains("does not match"));
     }
 
     #[test]

@@ -516,7 +516,7 @@ fn tui_home_drills_into_principles_rules_campaigns_and_changelog() {
     // Expand metadata (`d`)
     app.handle_key(key(KeyCode::Char('d')));
     let hard_notes = render_text(&app, 104, 52);
-    assert!(hard_notes.contains("Priority"), "{hard_notes}");
+    assert!(hard_notes.contains("When flagged"), "{hard_notes}");
     assert!(hard_notes.contains("Digest"), "{hard_notes}");
     assert!(
         hard_notes.contains("wh explain rule.no-dbg"),
@@ -1706,18 +1706,18 @@ fn tui_rule_details_display_the_edit_budget_from_page_view() {
         },
         whetstone::tui::anim::TurnDir::Forward,
     );
-    // The grid's Agents may row names the edit budget, in words and by name.
+    // The grid's When flagged row names the edit budget, in words and by name.
     let screen = render_text(&app, 120, 36);
     assert!(
         screen.contains("Make mechanical edits within the flagged file (same_file_mechanical)"),
         "TUI rule page must display the edit budget from PageView:\n{screen}"
     );
-    // Metadata (D) shows the mode, and no second Agents may row for a rule
+    // Metadata (D) shows the mode, and no second When flagged row for a rule
     // whose grid already has one.
     app.handle_key(key(KeyCode::Char('D')));
     let screen = render_text(&app, 120, 44);
     assert!(screen.contains("Mode          tree"), "{screen}");
-    assert_eq!(screen.matches("Agents may").count(), 1, "{screen}");
+    assert_eq!(screen.matches("When flagged").count(), 1, "{screen}");
     assert!(!screen.contains("Priority      "), "{screen}");
 }
 
@@ -1738,9 +1738,9 @@ fn tui_single_rule_displays_agents_may_sweep_settings_unsure_and_rubric_scope_in
                 serde_json::from_value(serde_json::json!({
                     "agents_may": "draft_pr",
                     "edit_budget": "same_file_mechanical",
-                    "sweep_priority": 1,
+                    "priority": 1,
                     "batch": "by-file",
-                    "sweep_unsure": [{"paths": ["src/bench/**"], "reason": "Benchmarks may print timings."}]
+                    "unsure": [{"paths": ["src/bench/**"], "reason": "Benchmarks may print timings."}]
                 }))
                 .expect("fields"),
             )),
@@ -1775,20 +1775,21 @@ fn tui_single_rule_displays_agents_may_sweep_settings_unsure_and_rubric_scope_in
     // Visible directly on Single Rule page without pressing D!
     let hard_screen = render_text(&app, 120, 40);
     assert!(
-        hard_screen.contains("Agents may    Open the fix as a draft PR (draft_pr)")
+        hard_screen.contains("When flagged  Open the fix as a draft PR (draft_pr)")
             && hard_screen.contains(
                 "Make mechanical edits within the flagged file (same_file_mechanical) · Priority P1"
             )
-            && hard_screen.contains("one finding per file"),
+            && hard_screen.contains("one finding per file")
+            && !hard_screen.contains("· default"),
         "Single Rule page must display agents may, the edit budget, priority, and batch:\n{hard_screen}"
     );
     assert!(
         hard_screen.contains("src/bench/**")
             && hard_screen.contains("Benchmarks may print timings."),
-        "Single Rule page must display sweep_unsure entries:\n{hard_screen}"
+        "Single Rule page must display unsure entries:\n{hard_screen}"
     );
     assert!(
-        hard_screen.contains("Enter Edit Row") && !hard_screen.contains("W Agents may"),
+        hard_screen.contains("Enter Edit Row") && !hard_screen.contains("W When flagged"),
         "Enter on the row sets what agents may do; W stays a key but leaves the footer:\n{hard_screen}"
     );
 
@@ -1893,30 +1894,41 @@ fn tui_interactive_agents_may_pickers_inline_editor_rubric_paths_readonly_and_gu
         whetstone::tui::anim::TurnDir::Forward,
     );
 
-    // 1. Configure agents may via W -> Agents may -> draft_pr (index 2).
+    // 1. Configure agents may via W -> Agents may -> draft_pr. An inherited
+    // value opens on "Use default", above the four classes.
     app.handle_key(key(KeyCode::Char('w')));
     assert!(matches!(app.overlay, Overlay::Picker(_)));
     app.handle_key(key(KeyCode::Enter)); // Agents may
+    match &app.overlay {
+        Overlay::Picker(picker) => {
+            assert_eq!(picker.options[0].label, "Use default");
+            assert_eq!(picker.selected, 0, "an inherited value selects Use default");
+        }
+        other => panic!("{other:?}"),
+    }
+    app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter)); // draft_pr
     assert_eq!(app.overlay, Overlay::None);
 
-    // 2. Configure edit_budget via W -> Edit budget -> delete_symbol (index 2).
+    // 2. Configure edit_budget via W -> Edit budget -> delete_symbol.
     app.handle_key(key(KeyCode::Char('W')));
     app.handle_key(key(KeyCode::Down)); // Edit budget
     app.handle_key(key(KeyCode::Enter));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter)); // delete_symbol
     assert_eq!(app.overlay, Overlay::None);
 
-    // 3. Configure sweep_priority via W -> Finding priority -> P1 (index 1 from P2 -> Up once).
+    // 3. Configure the priority via W -> Priority -> P1 (Use default, P0, P1).
     app.handle_key(key(KeyCode::Char('w')));
     app.handle_key(key(KeyCode::Down));
-    app.handle_key(key(KeyCode::Down)); // Finding priority
+    app.handle_key(key(KeyCode::Down)); // Priority
     app.handle_key(key(KeyCode::Enter));
-    app.handle_key(key(KeyCode::Up)); // P2 -> P1
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
     assert_eq!(app.overlay, Overlay::None);
 
@@ -2044,9 +2056,10 @@ fn tui_interactive_agents_may_pickers_inline_editor_rubric_paths_readonly_and_gu
     );
     app.handle_key(key(KeyCode::Char('w')));
     app.handle_key(key(KeyCode::Enter)); // Agents may
-    app.handle_key(key(KeyCode::Down));
-    app.handle_key(key(KeyCode::Down));
-    app.handle_key(key(KeyCode::Down)); // merge
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    // merge
     app.handle_key(key(KeyCode::Enter));
     let merge_status = app.status.as_ref().expect("merge refusal status");
     assert!(
@@ -2265,40 +2278,41 @@ fn rule_page_grid_shows_check_scope_except_and_agents_may_rows() {
         ],
         "{screen}"
     );
-    let agents = at("Agents may");
+    // Every value inherited: the row collapses to one line, tagged default.
+    let flagged = at("When flagged");
     assert_eq!(
-        lines[agents], "  Agents may    Post the flag and ask; never fix it (discuss)",
+        lines[flagged],
+        "  When flagged  Post the flag and ask; never fix it · default · one finding per file",
         "{screen}"
     );
-    assert_eq!(
-        lines[agents + 1],
-        "                Edit the flagged lines only (flagged_lines_only) · Priority P2 · one finding per file",
-        "{screen}"
+    assert!(
+        !lines[flagged + 1].starts_with("                "),
+        "no second line:\n{screen}"
     );
     assert!(!screen.contains("Matched"), "{screen}");
-    // At 80 columns the second line wraps at the value column, by clause.
+    // At 80 columns the line wraps at the value column, by clause.
     let narrow = render_text(&app, 80, 44);
     let narrow_lines: Vec<&str> = narrow.lines().map(str::trim_end).collect();
-    let agents_at = narrow_lines
+    let flagged_at = narrow_lines
         .iter()
-        .position(|l| l.starts_with("  Agents may"))
-        .expect("agents may row");
+        .position(|l| l.starts_with("  When flagged"))
+        .expect("when flagged row");
     assert_eq!(
-        &narrow_lines[agents_at + 1..agents_at + 3],
+        &narrow_lines[flagged_at..flagged_at + 2],
         &[
-            "                Edit the flagged lines only (flagged_lines_only) · Priority P2",
+            "  When flagged  Post the flag and ask; never fix it · default",
             "                one finding per file",
         ],
         "{narrow}"
     );
-    assert!(at("Agents may") < at("Test Cases"), "{screen}");
+    assert!(at("When flagged") < at("Test Cases"), "{screen}");
 
-    // A must rule blocks the gate and files no finding: no Agents may row,
+    // A must rule blocks the gate and files no finding: no When flagged row,
     // a single path keeps its count on its line, and a command too long for
     // the row wraps under the kind, bracketed.
     open_rule(&mut app, "rule.cards-must");
     let must = render_text(&app, 80, 44);
-    assert!(!must.contains("Agents may"), "{must}");
+    assert!(!must.contains("When flagged"), "{must}");
     assert_eq!(row(&must, "Check"), "  Check         Script", "{must}");
     assert!(
         must.contains("                (whetstone/checks/reports-are-cards.sh --strict"),
@@ -2311,7 +2325,9 @@ fn rule_page_grid_shows_check_scope_except_and_agents_may_rows() {
     let details = render_text(&app, 104, 60);
     assert!(row(&details, "Mode").ends_with("tree"), "{details}");
     assert!(
-        row(&details, "Agents may").contains("(discuss) · flagged_lines_only · P"),
+        row(&details, "When flagged")
+            .contains("(discuss) · default · flagged_lines_only · default")
+            && details.contains("P2 · default"),
         "{details}"
     );
     assert!(!details.contains("Priority      "), "{details}");
@@ -2357,14 +2373,14 @@ fn rule_rows_are_selected_with_arrows_and_enter_edits_the_selected_row() {
             .unwrap_or_default()
     };
     assert_eq!(selected_label(&app), "Enforces");
-    for expected in ["Check", "Scope", "Except", "Agents may"] {
+    for expected in ["Check", "Scope", "Except", "When flagged"] {
         app.handle_key(key(KeyCode::Down));
         assert_eq!(selected_label(&app), expected);
     }
     // Past the last row Down scrolls instead of moving on.
     app.handle_key(key(KeyCode::Down));
     assert_eq!(app.cursor, 4);
-    assert_eq!(selected_label(&app), "Agents may");
+    assert_eq!(selected_label(&app), "When flagged");
     for expected in ["Except", "Scope", "Check", "Enforces"] {
         app.handle_key(key(KeyCode::Up));
         assert_eq!(selected_label(&app), expected);
@@ -2393,16 +2409,16 @@ fn rule_rows_are_selected_with_arrows_and_enter_edits_the_selected_row() {
         Overlay::Picker(picker) => assert!(
             matches!(
                 picker.kind,
-                whetstone::tui::PickerKind::AgentsMayMenu { .. }
+                whetstone::tui::PickerKind::WhenFlaggedMenu { .. }
             ),
             "{picker:?}"
         ),
-        other => panic!("Agents may opens its picker: {other:?}"),
+        other => panic!("When flagged opens its picker: {other:?}"),
     }
 
     // An AST rule's Check row edits its query; with no exclusions of its own
     // and a tolerate strength, its rows are Enforces, Check, Scope, Except
-    // (the generated-code default) and Agents may.
+    // (the generated-code default) and When flagged.
     app.overlay = Overlay::None;
     open_rule(&mut app, "rule.no-dbg");
     match enter_on(&mut app, 1) {
@@ -2410,7 +2426,7 @@ fn rule_rows_are_selected_with_arrows_and_enter_edits_the_selected_row() {
         other => panic!("{other:?}"),
     }
 
-    // A must rule has no Agents may row to select.
+    // A must rule has no When flagged row to select.
     app.overlay = Overlay::None;
     open_rule(&mut app, "rule.cards-must");
     for _ in 0..6 {
@@ -2678,5 +2694,149 @@ fn home_category_rows_show_no_owners_and_search_still_finds_them() {
         vec![whetstone::tui::book::PageTarget::Category(
             "verification".into()
         )]
+    );
+}
+
+#[test]
+fn an_inherited_value_is_tagged_default_and_the_defaults_page_edits_what_rules_inherit() {
+    let repo = rich_repo();
+    let root = repo.path();
+    // The rulebook sets an edit budget and a priority every rule inherits;
+    // rule.no-dbg keeps its own agents_may.
+    let set = |kind: ChangeKind, record_id: Option<&str>, fields: serde_json::Value| {
+        let response = CommandService.execute(ServiceRequest::Change(ChangeRequest {
+            project_dir: root.to_path_buf(),
+            actor: ActorKind::Person,
+            kind: Some(kind),
+            record_id: record_id.map(str::to_string),
+            rule: Some(Box::new(serde_json::from_value(fields).expect("fields"))),
+            ..ChangeRequest::default()
+        }));
+        assert_eq!(
+            response.state,
+            ServiceState::Success,
+            "{}",
+            response.summary
+        );
+    };
+    set(
+        ChangeKind::Defaults,
+        None,
+        serde_json::json!({"edit_budget": "same_file_mechanical", "priority": 3}),
+    );
+    set(
+        ChangeKind::Rule,
+        Some("rule.no-dbg"),
+        serde_json::json!({"agents_may": "confirm_first"}),
+    );
+    wh_ok(
+        root,
+        &["change", "--accept", "--rationale", "Set the defaults."],
+    );
+
+    let mut app = App::open(root, false, ActorKind::Person).expect("open TUI");
+    open_rule(&mut app, "rule.no-dbg");
+    let screen = render_text(&app, 120, 40);
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("  When flagged"))
+        .unwrap_or_else(|| panic!("no When flagged row:\n{screen}"));
+    assert_eq!(
+        lines[at], "  When flagged  Fix it once a person approves the plan (confirm_first)",
+        "the rule's own value carries no tag:\n{screen}"
+    );
+    assert_eq!(
+        lines[at + 1],
+        "                Make mechanical edits within the flagged file (same_file_mechanical) · default · Priority P3 · default",
+        "inherited values are tagged default:\n{screen}"
+    );
+
+    // Enter on the row, then a field: "Use default" drops the rule's own value.
+    app.handle_key(key(KeyCode::Char('w')));
+    app.handle_key(key(KeyCode::Enter)); // Agents may
+    match &app.overlay {
+        Overlay::Picker(picker) => {
+            assert_eq!(picker.options[0].label, "Use default");
+            assert_eq!(picker.options[picker.selected].value, "confirm_first");
+        }
+        other => panic!("{other:?}"),
+    }
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Up));
+    }
+    app.handle_key(key(KeyCode::Enter)); // Use default
+    assert_eq!(app.overlay, Overlay::None);
+    let book: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("whetstone/rulebook.json")).expect("rulebook"),
+    )
+    .expect("JSON");
+    let rule = book["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .find(|rule| rule["id"] == "rule.no-dbg")
+        .expect("rule.no-dbg");
+    assert!(rule.get("when_flagged").is_none(), "{rule}");
+    // Every value inherited now: one line.
+    let collapsed = render_text(&app, 120, 40);
+    assert_eq!(
+        row(&collapsed, "When flagged"),
+        "  When flagged  Post the flag and ask; never fix it · default",
+        "{collapsed}"
+    );
+
+    // T opens the Defaults page from Home: the rulebook's values plain, the
+    // built-in one tagged.
+    app.overlay = Overlay::None;
+    app.turn_to(Page::Contents, whetstone::tui::anim::TurnDir::Back);
+    app.handle_key(key(KeyCode::Char('T')));
+    assert_eq!(app.current, Page::Defaults);
+    let page = render_text(&app, 104, 30);
+    assert!(page.contains("Defaults"), "{page}");
+    assert_eq!(
+        row(&page, "Agents may"),
+        "› Agents may    Post the flag and ask; never fix it (discuss) · built-in",
+        "{page}"
+    );
+    assert_eq!(
+        row(&page, "Edit budget"),
+        "  Edit budget   Make mechanical edits within the flagged file (same_file_mechanical)",
+        "{page}"
+    );
+    assert_eq!(row(&page, "Priority"), "  Priority      P3", "{page}");
+
+    // Enter on Agents may sets the rulebook's default through the usual draft.
+    app.cursor = 0;
+    app.handle_key(key(KeyCode::Enter));
+    match &app.overlay {
+        Overlay::Picker(picker) => {
+            assert_eq!(picker.options[0].label, "Use built-in");
+            assert_eq!(picker.selected, 0);
+        }
+        other => panic!("{other:?}"),
+    }
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down)); // confirm_first
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    assert!(app.page.pending.is_some(), "a defaults change is a draft");
+    let book: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("whetstone/rulebook.json")).expect("rulebook"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        book["defaults"]["when_flagged"],
+        serde_json::json!({
+            "agents_may": "confirm_first",
+            "edit_budget": "same_file_mechanical",
+            "priority": 3
+        })
+    );
+    let page = render_text(&app, 104, 30);
+    assert_eq!(
+        row(&page, "Agents may"),
+        "› Agents may    Fix it once a person approves the plan (confirm_first)",
+        "{page}"
     );
 }

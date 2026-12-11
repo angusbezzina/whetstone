@@ -57,6 +57,7 @@ pub fn change_command(request: &ChangeRequest) -> Option<String> {
                 ChangeKind::Category => "category",
                 ChangeKind::Principle => "principle",
                 ChangeKind::Rule => "rule",
+                ChangeKind::Defaults => "defaults",
             }),
         );
     }
@@ -254,29 +255,24 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
     if let Some(class) = fields.agents_may {
         flag(
             "agents-may",
-            match class {
-                AgentReach::Discuss => "discuss",
-                AgentReach::ConfirmFirst => "confirm_first",
-                AgentReach::DraftPr => "draft_pr",
-                AgentReach::Merge => "merge",
-            },
+            class.held().map_or("default", AgentReach::label),
         );
     }
-    if let Some(priority) = fields.sweep_priority {
-        flag("sweep-priority", &priority.to_string());
+    if let Some(priority) = fields.priority {
+        flag(
+            "priority",
+            &priority
+                .held()
+                .map_or_else(|| "default".to_string(), |priority| priority.to_string()),
+        );
     }
     if let Some(budget) = fields.edit_budget {
         flag(
             "edit-budget",
-            match budget {
-                EditBudget::FlaggedLinesOnly => "flagged_lines_only",
-                EditBudget::SameFileMechanical => "same_file_mechanical",
-                EditBudget::DeleteSymbol => "delete_symbol",
-                EditBudget::CrossFile => "cross_file",
-            },
+            budget.held().map_or("default", EditBudget::label),
         );
     }
-    match fields.sweep_unsure.as_deref() {
+    match fields.unsure.as_deref() {
         None | Some([]) => {}
         Some([unsure]) if unsure.exclude.is_empty() => {
             for path in &unsure.paths {

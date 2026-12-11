@@ -7,8 +7,8 @@ use std::path::Path;
 use clap::{Args, ValueEnum};
 
 use crate::domain::{
-    AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict, Measure, RecordId,
-    RuleExample, RuleMode, Strength, SweepUnsure, YieldsTo,
+    AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict, Measure,
+    OrDefault, RecordId, RuleExample, RuleMode, Strength, Unsure, YieldsTo,
 };
 use crate::service::{BatchField, CriterionExampleAppend, HierarchyFields, RuleFields};
 
@@ -186,6 +186,8 @@ pub(super) enum AgentsMayArg {
     #[value(name = "draft_pr")]
     DraftPr,
     Merge,
+    /// Drop the rule's own value so it inherits.
+    Default,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -198,6 +200,21 @@ pub(super) enum EditBudgetArg {
     DeleteSymbol,
     #[value(name = "cross_file")]
     CrossFile,
+    /// Drop the rule's own value so it inherits.
+    Default,
+}
+
+/// `0` to `4`, or `default`.
+fn parse_priority(value: &str) -> Result<OrDefault<u8>, String> {
+    if value == "default" {
+        return Ok(OrDefault::DEFAULT);
+    }
+    value
+        .parse::<u8>()
+        .ok()
+        .filter(|priority| *priority <= crate::domain::MAX_PRIORITY)
+        .map(OrDefault::Value)
+        .ok_or_else(|| "a priority is a whole number from 0 (most urgent) to 4, or default".into())
 }
 
 #[derive(Debug, Default, Args)]
@@ -313,31 +330,41 @@ pub(super) struct RuleFlags {
     /// a base.
     #[arg(long, value_enum, help_heading = "Rule shape")]
     mode: Option<ModeArg>,
-    /// How a sweep groups the rule's flags: by-file, by-crate or none.
-    #[arg(long, value_enum, help_heading = "Rule shape")]
+    /// How a scan groups the rule's flags: by-file, by-crate or none.
+    #[arg(long, value_enum, help_heading = "When flagged")]
     batch: Option<BatchArg>,
     /// What an agent may do with the rule's flags, narrowest first: discuss
     /// (post and ask), confirm_first (fix once a person approves the plan),
     /// draft_pr (open the fix as a draft PR) or merge (hand a proven rule's
-    /// fix to the host's merge gate with no person). Only a person widens it.
+    /// fix to the host's merge gate with no person); `default` drops the
+    /// rule's own so it inherits the rulebook's. With --kind defaults, the
+    /// rulebook's. Only a person widens it.
     #[arg(
         long = "agents-may",
         alias = "sweep-class",
         value_enum,
-        help_heading = "Rule shape"
+        help_heading = "When flagged"
     )]
     agents_may: Option<AgentsMayArg>,
-    /// How urgent the rule's sweep findings are, 0 (most) to 4.
-    #[arg(long, value_name = "0-4", help_heading = "Rule shape")]
-    sweep_priority: Option<u8>,
+    /// How urgent the rule's findings are, 0 (most) to 4, or `default`.
+    /// With --kind defaults, the rulebook's.
+    #[arg(
+        long,
+        alias = "sweep-priority",
+        value_name = "0-4|default",
+        value_parser = parse_priority,
+        help_heading = "When flagged"
+    )]
+    priority: Option<OrDefault<u8>>,
     /// How far an agent's fix may edit, narrowest first
-    /// (`flagged_lines_only` when absent). Only a person widens it; invalid
-    /// on a rubric rule.
+    /// (`flagged_lines_only` when nothing names one), or `default`. With
+    /// --kind defaults, the rulebook's. Only a person widens it; invalid on
+    /// a rubric rule.
     #[arg(
         long = "edit-budget",
         alias = "sweep-scope",
         value_enum,
-        help_heading = "Rule shape"
+        help_heading = "When flagged"
     )]
     edit_budget: Option<EditBudgetArg>,
     /// Where the rule's flags are doubtful: a path or glob (repeatable);
@@ -346,7 +373,7 @@ pub(super) struct RuleFlags {
         long = "unsure-path",
         value_name = "GLOB",
         requires = "unsure_reason",
-        help_heading = "Rule shape"
+        help_heading = "When flagged"
     )]
     unsure_paths: Vec<String>,
     /// Where the rule's flags are doubtful: a pattern over the flagged line;
@@ -355,11 +382,11 @@ pub(super) struct RuleFlags {
         long,
         value_name = "REGEX",
         requires = "unsure_reason",
-        help_heading = "Rule shape"
+        help_heading = "When flagged"
     )]
     unsure_matching: Option<String>,
     /// Why such a flag is doubtful, in one line.
-    #[arg(long, value_name = "TEXT", help_heading = "Rule shape")]
+    #[arg(long, value_name = "TEXT", help_heading = "When flagged")]
     unsure_reason: Option<String>,
 
     /// An input the rule must flag: text, or @file to read it (repeatable).
@@ -722,7 +749,7 @@ impl RuleFlags {
             )?);
         }
         let unsure = (!self.unsure_paths.is_empty() || self.unsure_matching.is_some()).then(|| {
-            vec![SweepUnsure {
+            vec![Unsure {
                 paths: self.unsure_paths.clone(),
                 exclude: Vec::new(),
                 matching: self.unsure_matching.clone(),
@@ -753,19 +780,23 @@ impl RuleFlags {
                 BatchArg::None => BatchField::None,
             }),
             agents_may: self.agents_may.map(|class| match class {
-                AgentsMayArg::Discuss => AgentReach::Discuss,
-                AgentsMayArg::ConfirmFirst => AgentReach::ConfirmFirst,
-                AgentsMayArg::DraftPr => AgentReach::DraftPr,
-                AgentsMayArg::Merge => AgentReach::Merge,
+                AgentsMayArg::Discuss => OrDefault::Value(AgentReach::Discuss),
+                AgentsMayArg::ConfirmFirst => OrDefault::Value(AgentReach::ConfirmFirst),
+                AgentsMayArg::DraftPr => OrDefault::Value(AgentReach::DraftPr),
+                AgentsMayArg::Merge => OrDefault::Value(AgentReach::Merge),
+                AgentsMayArg::Default => OrDefault::DEFAULT,
             }),
-            sweep_priority: self.sweep_priority,
+            priority: self.priority,
             edit_budget: self.edit_budget.map(|budget| match budget {
-                EditBudgetArg::FlaggedLinesOnly => EditBudget::FlaggedLinesOnly,
-                EditBudgetArg::SameFileMechanical => EditBudget::SameFileMechanical,
-                EditBudgetArg::DeleteSymbol => EditBudget::DeleteSymbol,
-                EditBudgetArg::CrossFile => EditBudget::CrossFile,
+                EditBudgetArg::FlaggedLinesOnly => OrDefault::Value(EditBudget::FlaggedLinesOnly),
+                EditBudgetArg::SameFileMechanical => {
+                    OrDefault::Value(EditBudget::SameFileMechanical)
+                }
+                EditBudgetArg::DeleteSymbol => OrDefault::Value(EditBudget::DeleteSymbol),
+                EditBudgetArg::CrossFile => OrDefault::Value(EditBudget::CrossFile),
+                EditBudgetArg::Default => OrDefault::DEFAULT,
             }),
-            sweep_unsure: unsure,
+            unsure,
             examples: replace_examples,
             add_examples,
             add_criterion_examples: (!add_criterion_examples.is_empty())

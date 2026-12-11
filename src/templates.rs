@@ -546,11 +546,7 @@ mod tests {
             paths: expanded.paths.clone(),
             exclude: expanded.exclude.clone(),
             mode: crate::domain::RuleMode::Tree,
-            batch: None,
-            agents_may: None,
-            sweep_priority: None,
-            edit_budget: None,
-            sweep_unsure: Vec::new(),
+            when_flagged: Default::default(),
         }
     }
 

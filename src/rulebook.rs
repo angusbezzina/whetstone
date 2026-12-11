@@ -18,9 +18,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
-    AgentReach, Batch, Campaign, CampaignStatus, Category, ContentDigest, DomainError, EditBudget,
-    Enforcer, Measure, Principle, PrincipleSource, Purpose, RecordId, Rule, RuleExample, RuleMode,
-    RuleSource, RuleSourceKind, Strength, SweepUnsure, YieldsTo, RULE_SCHEMA_V2,
+    Campaign, CampaignStatus, Category, ContentDigest, DomainError, Enforcer, FlagDefaults,
+    Measure, Principle, PrincipleSource, Purpose, RecordId, Resolved, Rule, RuleExample, RuleMode,
+    RuleSource, RuleSourceKind, Strength, WhenFlagged, YieldsTo, RULE_SCHEMA_V2,
 };
 
 pub const RULEBOOK_SCHEMA: &str = "whetstone.rulebook.v1";
@@ -42,6 +42,9 @@ pub struct Rulebook {
     /// Strict mode: `wh change --accept` refuses a rulebook in which a
     /// principle has no rule or a rule serves no principle.
     pub require_served: bool,
+    /// What a rule that names no `when_flagged` value of its own inherits
+    /// (`defaults.when_flagged` in the file).
+    pub defaults: FlagDefaults,
     pub revision: Revision,
 }
 
@@ -116,6 +119,11 @@ pub struct CampaignServers<'a> {
 }
 
 impl Rulebook {
+    /// What happens to a rule's flags under this rulebook's defaults.
+    pub fn when_flagged(&self, rule: &Rule) -> Resolved {
+        rule.resolved(&self.defaults)
+    }
+
     /// The principle a rule serves: the one its source names, as the record
     /// id (`principle.prove-it-works`), the bare id or a pack's
     /// `pstack:prove-it-works`. None when the source names nothing held here.
@@ -314,6 +322,8 @@ struct RulebookFile {
     /// Written as `purpose`; a file that still says `mission` reads the same.
     #[serde(alias = "mission")]
     purpose: MissionFile,
+    #[serde(default, skip_serializing_if = "DefaultsFile::is_empty")]
+    defaults: DefaultsFile,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     campaigns: Vec<CampaignFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -324,6 +334,19 @@ struct RulebookFile {
     retired: Vec<RetiredEntry>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     require_served: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultsFile {
+    #[serde(default, skip_serializing_if = "FlagDefaults::is_empty")]
+    when_flagged: FlagDefaults,
+}
+
+impl DefaultsFile {
+    fn is_empty(&self) -> bool {
+        self.when_flagged.is_empty()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -414,23 +437,10 @@ struct RuleFile {
     exclude: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "RuleMode::is_tree")]
     mode: RuleMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    batch: Option<Batch>,
-    /// Written as `agents_may`; a file that still says `sweep` reads the same.
-    #[serde(default, alias = "sweep", skip_serializing_if = "Option::is_none")]
-    agents_may: Option<AgentReach>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sweep_priority: Option<u8>,
-    /// Written as `edit_budget`; a file that still says `sweep_scope` reads
-    /// the same.
-    #[serde(
-        default,
-        alias = "sweep_scope",
-        skip_serializing_if = "Option::is_none"
-    )]
-    edit_budget: Option<EditBudget>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    sweep_unsure: Vec<SweepUnsure>,
+    /// The flat names an earlier file used are moved here before reading
+    /// ([`crate::domain::nest_when_flagged`]).
+    #[serde(default, skip_serializing_if = "WhenFlagged::is_empty")]
+    when_flagged: WhenFlagged,
 }
 
 impl RuleFile {
@@ -448,11 +458,7 @@ impl RuleFile {
             paths: self.paths,
             exclude: self.exclude,
             mode: self.mode,
-            batch: self.batch,
-            agents_may: self.agents_may,
-            sweep_priority: self.sweep_priority,
-            edit_budget: self.edit_budget,
-            sweep_unsure: self.sweep_unsure,
+            when_flagged: self.when_flagged,
         }
     }
 
@@ -470,11 +476,7 @@ impl RuleFile {
             paths: rule.paths.clone(),
             exclude: rule.exclude.clone(),
             mode: rule.mode,
-            batch: rule.batch,
-            agents_may: rule.agents_may,
-            sweep_priority: rule.sweep_priority,
-            edit_budget: rule.edit_budget,
-            sweep_unsure: rule.sweep_unsure.clone(),
+            when_flagged: rule.when_flagged.clone(),
         }
     }
 }
@@ -543,14 +545,16 @@ pub fn load(project_root: &Path) -> Result<Rulebook, RulebookError> {
 
 /// Read rulebook text strictly.
 pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> {
-    let value: Value = serde_json::from_str(text)
+    let mut value: Value = serde_json::from_str(text)
         .map_err(|error| RulebookError::Invalid(format!("not JSON: {error}")))?;
     check_schema(&value)?;
-    one_name_per_field(&value)?;
-    let file: RulebookFile = serde_path_to_error::deserialize(
+    let crate::domain::UniqueKeys(_) = serde_path_to_error::deserialize(
         &mut serde_json::Deserializer::from_str(text),
     )
     .map_err(|error| RulebookError::Invalid(format!("{}: {}", error.path(), error.inner())))?;
+    nest_flat_fields(&mut value)?;
+    let file: RulebookFile = serde_path_to_error::deserialize(value)
+        .map_err(|error| RulebookError::Invalid(format!("{}: {}", error.path(), error.inner())))?;
     let invalid = |field: String, error: DomainError| {
         RulebookError::Invalid(format!("{field}: {}", domain_message(&error)))
     };
@@ -669,6 +673,10 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
             principle,
         });
     }
+    let defaults = file.defaults.when_flagged;
+    defaults
+        .validate()
+        .map_err(|error| RulebookError::Invalid(domain_message(&error)))?;
     let mut rules = Vec::with_capacity(file.rules.len());
     for (index, entry) in file.rules.into_iter().enumerate() {
         let field = format!("rules[{index}]");
@@ -709,6 +717,7 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
         rules,
         retired: file.retired,
         require_served: file.require_served,
+        defaults,
         revision,
     })
 }
@@ -772,11 +781,14 @@ pub fn render(book: &Rulebook) -> Result<String, RulebookError> {
 }
 
 /// One entry as the file holds it: a principle, rule or campaign by id, a
-/// category as `category:<id>`, or the purpose under `purpose` (or its old
-/// name, `mission`).
+/// category as `category:<id>`, the purpose under `purpose` (or its old
+/// name, `mission`), or `defaults.when_flagged` under `defaults`.
 pub fn entry(book: &Rulebook, id: &str) -> Option<Value> {
     if id == "purpose" || id == "mission" {
         return to_json(book).ok().map(|value| value["purpose"].clone());
+    }
+    if id == "defaults" {
+        return serde_json::to_value(book.defaults).ok();
     }
     if let Some(category) = id.strip_prefix("category:") {
         return book
@@ -823,6 +835,9 @@ fn to_json(book: &Rulebook) -> Result<Value, RulebookError> {
         purpose: MissionFile {
             statement: book.purpose.statement.clone(),
             rationale: book.purpose.rationale.clone(),
+        },
+        defaults: DefaultsFile {
+            when_flagged: book.defaults,
         },
         campaigns,
         categories,
@@ -925,22 +940,23 @@ fn check_schema(value: &Value) -> Result<(), RulebookError> {
     }
 }
 
-/// A rule says `agents_may` and `edit_budget` once each: under the name the
-/// writer writes, or under the old name an earlier file says. Both at once
-/// is refused naming both, where serde would name only the new one.
-fn one_name_per_field(value: &Value) -> Result<(), RulebookError> {
-    let rules = value["rules"].as_array().into_iter().flatten();
+/// Each rule's flat `when_flagged` fields, as an earlier file wrote them,
+/// moved under `when_flagged`; a value stated twice is refused naming the
+/// rule.
+fn nest_flat_fields(value: &mut Value) -> Result<(), RulebookError> {
+    let rules = value
+        .get_mut("rules")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten();
     for (index, rule) in rules.enumerate() {
-        for (name, old) in [("agents_may", "sweep"), ("edit_budget", "sweep_scope")] {
-            if rule.get(name).is_some() && rule.get(old).is_some() {
-                let entry = match rule["id"].as_str() {
-                    Some(id) => format!("rules[{index}] ({id})"),
-                    None => format!("rules[{index}]"),
-                };
-                return Err(RulebookError::Invalid(format!(
-                    "{entry}: names both `{name}` and `{old}`, its old name; keep `{name}`"
-                )));
-            }
+        let entry = match rule["id"].as_str() {
+            Some(id) => format!("rules[{index}] ({id})"),
+            None => format!("rules[{index}]"),
+        };
+        if let Some(object) = rule.as_object_mut() {
+            crate::domain::nest_when_flagged(object)
+                .map_err(|error| RulebookError::Invalid(format!("{entry}: {error}")))?;
         }
     }
     Ok(())
@@ -1066,7 +1082,7 @@ mod tests {
         assert_eq!(rule.id.as_str(), "rule.no-dbg");
         assert_eq!(rule.rule.schema, RULE_SCHEMA_V2);
         assert_eq!(rule.rule.strength, Strength::Must);
-        assert_eq!(rule.rule.sweep_priority(), 1);
+        assert_eq!(rule.rule.when_flagged.priority, Some(1));
         assert!(rule.rule.applies_to("src/lib.rs"));
         assert!(rule.digest.as_str().starts_with("sha256:"));
         assert_eq!(book.revision.label(), "uncommitted");
@@ -1141,7 +1157,7 @@ mod tests {
         let book = read(&all).expect("valid");
         let rule = &book.rules[0].rule;
         assert_eq!(rule.mode, RuleMode::Change);
-        assert_eq!(rule.batch, Some(Batch::ByCrate));
+        assert_eq!(rule.when_flagged.batch, Some(crate::domain::Batch::ByCrate));
         assert!(!rule.applies_to("src/vendor/a.rs"));
         assert!(
             rule.applies_to("src/generated/api.rs"),
@@ -1283,7 +1299,11 @@ mod tests {
         assert!(error(&value).starts_with("rules[0]: missing field `enforcer`"));
         let mut value = rulebook();
         value.as_object_mut().expect("book").remove("rules");
-        assert!(error(&value).starts_with(".: missing field `rules`"));
+        assert!(
+            error(&value).starts_with(".: missing field `rules`"),
+            "{}",
+            error(&value)
+        );
     }
 
     #[test]
@@ -1292,7 +1312,7 @@ mod tests {
         value["rules"][0]["sweep_priority"] = json!(7);
         assert_eq!(
             error(&value),
-            "rules[0] (rule.no-dbg): a sweep priority is a whole number from 0 (most urgent) to 4"
+            "rules[0] (rule.no-dbg): when_flagged.priority is a whole number from 0 (most urgent) to 4"
         );
         let mut value = rulebook();
         value["rules"][0]["paths"] = json!(["../outside"]);
@@ -1333,53 +1353,137 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_that_says_sweep_and_sweep_scope_reads_the_same_and_is_written_with_the_new_names() {
-        let mut old = rulebook();
-        old["rules"][0]["sweep"] = json!("draft_pr");
-        old["rules"][0]["sweep_scope"] = json!("same_file_mechanical");
-        let mut new = rulebook();
-        new["rules"][0]["agents_may"] = json!("draft_pr");
-        new["rules"][0]["edit_budget"] = json!("same_file_mechanical");
-        let book = read(&old).expect("the old names still read");
+    fn every_earlier_shape_reads_as_the_when_flagged_block_and_is_written_as_it() {
+        use crate::domain::{AgentReach, Batch, EditBudget};
+        let unsure = json!([{"paths": ["src/legacy/**"], "reason": "Legacy code may flag."}]);
+        let mut nested = rulebook();
+        let rule = nested["rules"][0].as_object_mut().expect("rule");
+        rule.remove("sweep_priority");
+        rule.insert(
+            "when_flagged".into(),
+            json!({
+                "agents_may": "draft_pr",
+                "edit_budget": "same_file_mechanical",
+                "priority": 1,
+                "batch": "by-file",
+                "unsure": unsure
+            }),
+        );
+        nested["rules"][0]["strength"] = json!("should");
+        // 0.27 wrote `sweep` and `sweep_scope`, 0.28 `agents_may` and
+        // `edit_budget`, both flat beside `sweep_priority`, `batch` and
+        // `sweep_unsure`.
+        let mut shapes = Vec::new();
+        for (agents_may, edit_budget) in [("sweep", "sweep_scope"), ("agents_may", "edit_budget")] {
+            let mut flat = rulebook();
+            flat["rules"][0]["strength"] = json!("should");
+            flat["rules"][0][agents_may] = json!("draft_pr");
+            flat["rules"][0][edit_budget] = json!("same_file_mechanical");
+            flat["rules"][0]["batch"] = json!("by-file");
+            flat["rules"][0]["sweep_unsure"] = unsure.clone();
+            shapes.push(flat);
+        }
+        let expected = read(&nested).expect("the block reads");
+        let flagged = &expected.rules[0].rule.when_flagged;
+        assert_eq!(flagged.agents_may, Some(AgentReach::DraftPr));
+        assert_eq!(flagged.edit_budget, Some(EditBudget::SameFileMechanical));
+        assert_eq!(flagged.priority, Some(1));
+        assert_eq!(flagged.batch, Some(Batch::ByFile));
+        assert_eq!(flagged.unsure.len(), 1);
+        let text = render(&expected).expect("render");
+        for shape in shapes {
+            let book = read(&shape).expect("an earlier shape reads");
+            assert_eq!(
+                book.rules, expected.rules,
+                "the same rule, with the same digest"
+            );
+            assert_eq!(render(&book).expect("render"), text);
+        }
+        assert!(text.contains("\"when_flagged\": {"), "{text}");
+        for flat in [
+            "\"sweep",
+            "\"agents_may\": \"draft_pr\",\n      \"batch",
+            "\"batch\": \"by-file\",\n      \"agents",
+        ] {
+            assert!(!text.contains(flat), "{flat} in {text}");
+        }
         assert_eq!(
-            book.rules,
-            read(&new).expect("the new names read").rules,
-            "the same rule, with the same digest"
+            text.matches("\"agents_may\"").count(),
+            1,
+            "written once, in the block: {text}"
         );
-        assert_eq!(book.rules[0].rule.agents_may(), AgentReach::DraftPr);
-        assert_eq!(
-            book.rules[0].rule.edit_budget(),
-            EditBudget::SameFileMechanical
-        );
-        let text = render(&book).expect("render");
-        assert!(
-            text.contains("\"agents_may\": \"draft_pr\"")
-                && text.contains("\"edit_budget\": \"same_file_mechanical\""),
-            "{text}"
-        );
-        assert!(
-            !text.contains("\"sweep\"") && !text.contains("\"sweep_scope\""),
-            "{text}"
-        );
-        assert!(text.contains("\"sweep_priority\": 1"), "{text}");
     }
 
     #[test]
-    fn a_rule_that_names_a_field_under_both_names_is_refused() {
+    fn a_rulebook_that_sets_none_of_them_is_written_byte_for_byte() {
+        let file = include_str!("../whetstone/rulebook.json");
+        assert!(!file.contains("when_flagged") && !file.contains("\"defaults\""));
+        let book = parse(file, Revision::Uncommitted).expect("Whetstone's rulebook");
+        assert!(book.defaults.is_empty());
+        let text = render(&book).expect("render");
+        assert_eq!(parse(&text, Revision::Uncommitted).expect("again"), book);
+        assert_eq!(
+            render(&parse(&text, Revision::Uncommitted).expect("again")).expect("render"),
+            text
+        );
+        assert!(!text.contains("when_flagged") && !text.contains("\"defaults\""));
+    }
+
+    #[test]
+    fn a_value_stated_twice_is_refused_naming_both() {
         let mut value = rulebook();
         value["rules"][0]["sweep"] = json!("discuss");
-        value["rules"][0]["agents_may"] = json!("draft_pr");
+        value["rules"][0]["agents_may"] = json!("discuss");
         assert_eq!(
             error(&value),
-            "rules[0] (rule.no-dbg): names both `agents_may` and `sweep`, its old name; keep `agents_may`"
+            "rules[0] (rule.no-dbg): states when_flagged.agents_may twice, as `agents_may` and `sweep`; keep `when_flagged.agents_may`"
         );
         let mut value = rulebook();
-        value["rules"][0]["edit_budget"] = json!("cross_file");
+        value["rules"][0]["when_flagged"] = json!({"edit_budget": "cross_file"});
         value["rules"][0]["sweep_scope"] = json!("cross_file");
         assert_eq!(
             error(&value),
-            "rules[0] (rule.no-dbg): names both `edit_budget` and `sweep_scope`, its old name; keep `edit_budget`"
+            "rules[0] (rule.no-dbg): states when_flagged.edit_budget twice, as `when_flagged.edit_budget` and `sweep_scope`; keep `when_flagged.edit_budget`"
         );
+        let mut value = rulebook();
+        value["rules"][0]["when_flagged"] = json!({"priority": 3});
+        assert_eq!(
+            error(&value),
+            "rules[0] (rule.no-dbg): states when_flagged.priority twice, as `when_flagged.priority` and `sweep_priority`; keep `when_flagged.priority`"
+        );
+    }
+
+    #[test]
+    fn rulebook_defaults_round_trip_and_are_left_out_when_empty() {
+        use crate::domain::{AgentReach, EditBudget, Origin};
+        let mut value = rulebook();
+        value["defaults"] = json!({"when_flagged": {"agents_may": "confirm_first", "priority": 3}});
+        let book = read(&value).expect("defaults read");
+        assert_eq!(book.defaults.agents_may, Some(AgentReach::ConfirmFirst));
+        assert_eq!(book.defaults.edit_budget, None);
+        let resolved = book.when_flagged(&book.rules[0].rule);
+        assert_eq!(resolved.agents_may, AgentReach::ConfirmFirst);
+        assert_eq!(resolved.from.agents_may, Origin::Defaults);
+        assert_eq!(resolved.priority, 1, "the rule's own priority wins");
+        assert_eq!(resolved.edit_budget, EditBudget::FlaggedLinesOnly);
+        assert_eq!(resolved.from.edit_budget, Origin::BuiltIn);
+        let text = render(&book).expect("render");
+        assert!(
+            text.contains("\"defaults\": {\n    \"when_flagged\": {"),
+            "{text}"
+        );
+        assert_eq!(parse(&text, Revision::Uncommitted).expect("again"), book);
+        let mut empty = rulebook();
+        empty["defaults"] = json!({"when_flagged": {}});
+        assert!(!render(&read(&empty).expect("empty defaults read"))
+            .expect("render")
+            .contains("defaults"));
+        let mut wrong = rulebook();
+        wrong["defaults"] = json!({"when_flagged": {"batch": "by-file"}});
+        assert!(error(&wrong).contains("batch"), "{}", error(&wrong));
+        let mut wrong = rulebook();
+        wrong["defaults"] = json!({"when_flagged": {"priority": 9}});
+        assert!(error(&wrong).contains("priority"), "{}", error(&wrong));
     }
 
     #[test]
@@ -1414,10 +1518,11 @@ mod tests {
     #[test]
     fn an_entry_is_found_as_the_file_holds_it() {
         let book = read(&rulebook()).expect("valid");
-        assert_eq!(
-            entry(&book, "rule.no-dbg"),
-            Some(rulebook()["rules"][0].clone())
-        );
+        let mut written = rulebook()["rules"][0].clone();
+        let rule = written.as_object_mut().expect("rule");
+        rule.remove("sweep_priority");
+        rule.insert("when_flagged".into(), json!({"priority": 1}));
+        assert_eq!(entry(&book, "rule.no-dbg"), Some(written));
         assert_eq!(entry(&book, "mission"), Some(rulebook()["mission"].clone()));
         assert_eq!(entry(&book, "rule.absent"), None);
         let rebuilt =

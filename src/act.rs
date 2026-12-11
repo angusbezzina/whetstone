@@ -1,4 +1,4 @@
-//! `wh act`: act on a sweep's `findings.json` in a GitHub repository, as
+//! `wh act`: act on a scan's `findings.json` in a GitHub repository, as
 //! Messo does inside Virgil. The reusable Action (`action.yml`) runs it after
 //! the sweep. Each finding is worked by its class:
 //!
@@ -264,7 +264,7 @@ impl Forge for Gh {
     }
 }
 
-/// Read a findings file: a JSON array (what `wh check --sweep` prints) or an
+/// Read a findings file: a JSON array (what `wh check --scan` prints) or an
 /// object with a `findings` array.
 pub fn load_findings(path: &Path) -> Result<Vec<Finding>, String> {
     let text = std::fs::read_to_string(path)
@@ -305,10 +305,10 @@ fn explain(root: &Path, finding: &Finding, findings_path: &Path) -> String {
 
 fn body(finding: &Finding, explained: &str) -> String {
     let intro = match (finding.class.as_str(), finding.fix.is_some()) {
-        ("confirm_first", _) => "Whetstone's sweep found a breach of an accepted rule. The rule says to ask a person first: approve a fix by assigning this issue to an agent, or close it to dismiss the finding (it stays quiet until the flagged code changes).",
-        ("discuss", _) => "Whetstone's sweep found a breach of an accepted rule that is for discussion. Decide here whether to fix the code, change the rule (`wh change`), or close this issue to dismiss the finding until the flagged code changes.",
-        (_, true) => "Whetstone's sweep found a breach of an accepted rule, and the rule's own tool produced this fix. Review it, mark it ready, or close it to dismiss the finding.",
-        (_, false) => "Whetstone's sweep found a breach of an accepted rule that an agent may fix. This draft has no change yet: an agent completes it from the rule and the explanation below, runs `wh check`, and marks it ready.",
+        ("confirm_first", _) => "Whetstone's scan found a breach of an accepted rule. The rule says to ask a person first: approve a fix by assigning this issue to an agent, or close it to dismiss the finding (it stays quiet until the flagged code changes).",
+        ("discuss", _) => "Whetstone's scan found a breach of an accepted rule that is for discussion. Decide here whether to fix the code, change the rule (`wh change`), or close this issue to dismiss the finding until the flagged code changes.",
+        (_, true) => "Whetstone's scan found a breach of an accepted rule, and the rule's own tool produced this fix. Review it, mark it ready, or close it to dismiss the finding.",
+        (_, false) => "Whetstone's scan found a breach of an accepted rule that an agent may fix. This draft has no change yet: an agent completes it from the rule and the explanation below, runs `wh check`, and marks it ready.",
     };
     let mut lines = vec![
         intro.to_string(),

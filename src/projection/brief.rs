@@ -128,12 +128,15 @@ pub struct BriefRule {
     pub rationale: String,
     pub strength: &'static str,
     pub tolerated: Option<u32>,
-    /// How far an agent's fix may edit, when the rule names it.
+    /// How far an agent's fix may edit, when the rule or the rulebook's
+    /// defaults name it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edit_budget: Option<&'static str>,
     /// `edit_budget` under the name a host read before it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sweep_scope: Option<&'static str>,
+    /// What happens to the rule's flags, resolved.
+    pub when_flagged: super::page::WhenFlaggedView,
     pub validation: &'static str,
     pub proof: ProofState,
     pub mechanism: String,
@@ -631,6 +634,9 @@ fn brief_rule(
     let rule = &entry.rule;
     let proof = crate::proof::read(layout, &entry.id, rule, entry.digest.as_str());
     let (mechanism, command) = crate::gates::mechanism_label(rule);
+    let resolved = book.when_flagged(rule);
+    let named_budget = (resolved.from.edit_budget != crate::domain::Origin::BuiltIn)
+        .then(|| resolved.edit_budget.label());
     BriefRule {
         id: entry.id.as_str().to_string(),
         digest: entry.digest.as_str().to_string(),
@@ -638,8 +644,9 @@ fn brief_rule(
         rationale: rule.rationale.clone(),
         strength: rule.strength.label(),
         tolerated: rule.tolerated,
-        edit_budget: rule.edit_budget.map(crate::domain::EditBudget::label),
-        sweep_scope: rule.edit_budget.map(crate::domain::EditBudget::label),
+        edit_budget: named_budget,
+        sweep_scope: named_budget,
+        when_flagged: super::page::when_flagged(rule, &resolved),
         validation: if rule.enforcer.is_rubric() {
             "soft"
         } else {

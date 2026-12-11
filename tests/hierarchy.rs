@@ -516,7 +516,10 @@ fn a_proven_rule_may_take_the_merge_class_and_its_findings_carry_it() {
     let repo = Repo::new(&book(vec![should_dbg_rule()]), &dbg_lines(1));
     let widened = person_sets_agents_may(&repo, "rule.no-dbg", "merge");
     assert_eq!(widened["state"], "success", "{widened}");
-    assert_eq!(repo.rulebook()["rules"][0]["agents_may"], "merge");
+    assert_eq!(
+        repo.rulebook()["rules"][0]["when_flagged"]["agents_may"],
+        "merge"
+    );
 
     let sweep = repo.wh(&["check", "--sweep"]);
     let findings: Value =
@@ -526,7 +529,7 @@ fn a_proven_rule_may_take_the_merge_class_and_its_findings_carry_it() {
 
     // An agent may keep or narrow the class, never widen to it.
     let mut narrow = repo.rulebook();
-    narrow["rules"][0]["agents_may"] = json!("discuss");
+    narrow["rules"][0]["when_flagged"]["agents_may"] = json!("discuss");
     repo.write_book(&narrow);
     let agent = repo.wh(&[
         "change",

@@ -88,7 +88,7 @@ fn map_rule(rule: &mut Rule, maps: &[(String, String)]) {
     if let Some(exclude) = &mut rule.exclude {
         map_all(exclude);
     }
-    for unsure in &mut rule.sweep_unsure {
+    for unsure in &mut rule.when_flagged.unsure {
         map_all(&mut unsure.paths);
         map_all(&mut unsure.exclude);
     }
@@ -471,10 +471,11 @@ pub(super) fn import(
         // an agent importing a pack strips wider edit budgets to the default.
         if request.actor != ActorKind::Person
             && rule
+                .when_flagged
                 .edit_budget
                 .is_some_and(|budget| budget.reach() > crate::domain::EditBudget::default().reach())
         {
-            rule.edit_budget = None;
+            rule.when_flagged.edit_budget = None;
         }
         map_rule(&mut rule, &maps);
         rule.rationale = with_provenance(&rule.rationale, &provenance, &pack.source);
@@ -610,7 +611,7 @@ pub(super) fn import(
             continue;
         }
         // The same enforcer over the same files is one check under two ids:
-        // drafting it would run it twice at every gate and double a sweep's
+        // drafting it would run it twice at every gate and double a scan's
         // findings. A script the pack carries is judged by the text it
         // carries.
         let reads_rule_id = |script: &str| match pack.files.iter().find(|file| file.path == script)

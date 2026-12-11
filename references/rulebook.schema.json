@@ -34,6 +34,31 @@
       "$ref": "#/properties/purpose",
       "description": "The purpose's old name, still read; the writer writes `purpose`. A file holds one or the other."
     },
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when_flagged": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "agents_may": {
+              "$ref": "#/$defs/when_flagged/properties/agents_may",
+              "description": "What a rule that names no `when_flagged.agents_may` takes. A rubric rule never takes merge from it: a merge default gives it draft_pr."
+            },
+            "edit_budget": {
+              "$ref": "#/$defs/when_flagged/properties/edit_budget",
+              "description": "What a rule that names no `when_flagged.edit_budget` takes; a rubric rule never takes it."
+            },
+            "priority": {
+              "$ref": "#/$defs/when_flagged/properties/priority",
+              "description": "What a rule that names no `when_flagged.priority` takes."
+            }
+          }
+        }
+      },
+      "description": "What a rule inherits when it does not say what happens to its flags itself: a rule's own value, then this, then the built-in one (discuss, flagged_lines_only, 2). Left out when empty. A `wh` released before `when_flagged` refuses a rulebook that has it or a rule's `when_flagged`."
+    },
     "campaigns": {
       "type": "array",
       "items": {
@@ -266,66 +291,63 @@
             "type": "string",
             "minLength": 1
           },
-          "description": "Repository paths or globs the rule never applies to, whatever `paths` says, in every mode (staged, base, sweep, tree). Absent means [\"**/generated/**\"]; an empty list excludes nothing, so a rule that wants generated code says `\"exclude\": []`."
+          "description": "Repository paths or globs the rule never applies to, whatever `paths` says, in every mode (staged, base, scan, tree). Absent means [\"**/generated/**\"]; an empty list excludes nothing, so a rule that wants generated code says `\"exclude\": []`."
         },
         "mode": {
           "enum": [
             "tree",
             "change"
           ],
-          "description": "`tree` (the default, left out of the file): every check runs the rule. `change`: only a check against a base runs it (pre-push, `wh check --ci --base`); a sweep counts its flags and files no finding."
+          "description": "`tree` (the default, left out of the file): every check runs the rule. `change`: only a check against a base runs it (pre-push, `wh check --ci --base`); a scan counts its flags and files no finding."
+        },
+        "when_flagged": {
+          "$ref": "#/$defs/when_flagged"
         },
         "batch": {
-          "enum": [
-            "by-file",
-            "by-crate"
-          ],
-          "description": "How a sweep groups the rule's flags: one finding per file, or per crate or package (the nearest directory above the file with a Cargo.toml or package.json). Absent means one finding per flag."
+          "$ref": "#/$defs/when_flagged/properties/batch",
+          "description": "`when_flagged.batch` under the flat name 0.27 and 0.28 wrote, still read; the writer writes `when_flagged.batch`. A rule states each value once."
         },
         "agents_may": {
-          "enum": [
-            "discuss",
-            "confirm_first",
-            "draft_pr",
-            "merge"
-          ],
-          "description": "What an agent may do with the rule's flags, narrowest first; absent means discuss. discuss: post the flag and ask, never fix it. confirm_first: fix it once a person approves the plan. draft_pr: open the fix as a draft pull request. merge: open the fix and hand it to the host's merge gate with no person, when the host's own guards pass; only a rule its examples prove takes it, never a rubric rule. Only a person widens it."
+          "$ref": "#/$defs/when_flagged/properties/agents_may",
+          "description": "`when_flagged.agents_may` under the flat name 0.28 wrote, still read; the writer writes `when_flagged.agents_may`. A rule states each value once."
         },
         "sweep": {
-          "$ref": "#/$defs/rule/properties/agents_may",
-          "description": "The old name of `agents_may`, still read; the writer writes `agents_may`. A rule holds one or the other."
+          "$ref": "#/$defs/when_flagged/properties/agents_may",
+          "description": "`when_flagged.agents_may` under the flat name 0.27 wrote, still read; the writer writes `when_flagged.agents_may`. A rule states each value once."
         },
         "sweep_priority": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 4,
-          "description": "How urgent the rule's sweep findings are, 0 (most) to 4; absent means 2."
+          "$ref": "#/$defs/when_flagged/properties/priority",
+          "description": "`when_flagged.priority` under the flat name 0.27 and 0.28 wrote, still read; the writer writes `when_flagged.priority`. A rule states each value once."
         },
         "edit_budget": {
-          "enum": [
-            "flagged_lines_only",
-            "same_file_mechanical",
-            "delete_symbol",
-            "cross_file"
-          ],
-          "description": "How far an agent's fix of the rule's flags may edit, narrowest first; absent means flagged_lines_only. Only a person widens it; invalid on a rubric rule. Whetstone only carries the declaration; enforcing the budget stays in the host."
+          "$ref": "#/$defs/when_flagged/properties/edit_budget",
+          "description": "`when_flagged.edit_budget` under the flat name 0.28 wrote, still read; the writer writes `when_flagged.edit_budget`. A rule states each value once."
         },
         "sweep_scope": {
-          "$ref": "#/$defs/rule/properties/edit_budget",
-          "description": "The old name of `edit_budget`, still read; the writer writes `edit_budget`. A rule holds one or the other."
+          "$ref": "#/$defs/when_flagged/properties/edit_budget",
+          "description": "`when_flagged.edit_budget` under the flat name 0.27 wrote, still read; the writer writes `when_flagged.edit_budget`. A rule states each value once."
         },
         "sweep_unsure": {
-          "type": "array",
-          "maxItems": 16,
-          "items": {
-            "$ref": "#/$defs/sweep_unsure"
-          },
-          "description": "Where the rule's own flags are doubtful; a flag covered here is reported unsure."
+          "$ref": "#/$defs/when_flagged/properties/unsure",
+          "description": "`when_flagged.unsure` under the flat name 0.27 and 0.28 wrote, still read; the writer writes `when_flagged.unsure`. A rule states each value once."
         }
       },
-      "description": "A rule. A rubric rule (enforcer kind `rubric`) is should, holds no examples, batch, edit_budget or sweep_unsure, and is judged by a host.",
+      "description": "A rule. A rubric rule (enforcer kind `rubric`) is should, holds no examples, and takes no `when_flagged.batch`, `edit_budget` or `unsure`; it is judged by a host.",
       "not": {
         "anyOf": [
+          {
+            "required": [
+              "batch",
+              "when_flagged"
+            ],
+            "properties": {
+              "when_flagged": {
+                "required": [
+                  "batch"
+                ]
+              }
+            }
+          },
           {
             "required": [
               "agents_may",
@@ -334,14 +356,138 @@
           },
           {
             "required": [
+              "agents_may",
+              "when_flagged"
+            ],
+            "properties": {
+              "when_flagged": {
+                "required": [
+                  "agents_may"
+                ]
+              }
+            }
+          },
+          {
+            "required": [
+              "sweep",
+              "when_flagged"
+            ],
+            "properties": {
+              "when_flagged": {
+                "required": [
+                  "agents_may"
+                ]
+              }
+            }
+          },
+          {
+            "required": [
+              "sweep_priority",
+              "when_flagged"
+            ],
+            "properties": {
+              "when_flagged": {
+                "required": [
+                  "priority"
+                ]
+              }
+            }
+          },
+          {
+            "required": [
               "edit_budget",
               "sweep_scope"
             ]
+          },
+          {
+            "required": [
+              "edit_budget",
+              "when_flagged"
+            ],
+            "properties": {
+              "when_flagged": {
+                "required": [
+                  "edit_budget"
+                ]
+              }
+            }
+          },
+          {
+            "required": [
+              "sweep_scope",
+              "when_flagged"
+            ],
+            "properties": {
+              "when_flagged": {
+                "required": [
+                  "edit_budget"
+                ]
+              }
+            }
+          },
+          {
+            "required": [
+              "sweep_unsure",
+              "when_flagged"
+            ],
+            "properties": {
+              "when_flagged": {
+                "required": [
+                  "unsure"
+                ]
+              }
+            }
           }
         ]
       }
     },
-    "sweep_unsure": {
+    "when_flagged": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agents_may": {
+          "enum": [
+            "discuss",
+            "confirm_first",
+            "draft_pr",
+            "merge"
+          ],
+          "description": "What an agent may do with the rule's flags, narrowest first. discuss: post the flag and ask, never fix it. confirm_first: fix it once a person approves the plan. draft_pr: open the fix as a draft pull request. merge: open the fix and hand it to the host's merge gate with no person, when the host's own guards pass; only a rule its examples prove takes it, never a rubric rule. Absent means the rulebook's `defaults.when_flagged.agents_may`, else discuss. Only a person widens it."
+        },
+        "edit_budget": {
+          "enum": [
+            "flagged_lines_only",
+            "same_file_mechanical",
+            "delete_symbol",
+            "cross_file"
+          ],
+          "description": "How far an agent's fix of the rule's flags may edit, narrowest first. Absent means the rulebook's default, else flagged_lines_only; a rubric rule takes neither its own nor the default. Only a person widens it. Whetstone only carries the declaration; enforcing the budget stays in the host."
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4,
+          "description": "How urgent the rule's scan findings are, 0 (most) to 4. Absent means the rulebook's default, else 2."
+        },
+        "batch": {
+          "enum": [
+            "by-file",
+            "by-crate"
+          ],
+          "description": "How a scan groups the rule's flags: one finding per file, or per crate or package (the nearest directory above the file with a Cargo.toml or package.json). Absent means one finding per flag."
+        },
+        "unsure": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/unsure"
+          },
+          "description": "Where the rule's own flags are doubtful; a flag covered here is reported unsure."
+        }
+      },
+      "description": "What happens when the rule flags something. Each member is left out when the rule does not name it, and the block when it names none."
+    },
+    "unsure": {
       "type": "object",
       "additionalProperties": false,
       "required": [

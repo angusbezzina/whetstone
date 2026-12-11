@@ -118,7 +118,7 @@ fn a_rules_sweep_fields_are_set_through_change_into_the_rulebook() {
     let rule = |strength: &str, class: Option<&str>| {
         let mut definition = print_rule(strength);
         if let Some(class) = class {
-            definition["agents_may"] = json!(class);
+            definition["when_flagged"] = json!({"agents_may": class});
         }
         definition
     };
@@ -137,7 +137,7 @@ fn a_rules_sweep_fields_are_set_through_change_into_the_rulebook() {
         "{widened}"
     );
     let mut definition = rule("should", Some("draft_pr"));
-    definition["sweep_priority"] = json!(0);
+    definition["when_flagged"]["priority"] = json!(0);
     let by_person = CommandService.execute(ServiceRequest::Change(ChangeRequest {
         project_dir: root.to_path_buf(),
         actor: ActorKind::Person,
@@ -202,26 +202,26 @@ fn a_rules_sweep_fields_are_set_through_change_into_the_rulebook() {
         book["rules"]
             .as_array()
             .and_then(|rules| rules.iter().find(|rule| rule["id"] == id).cloned())
-            .map(|rule| rule[field].clone())
+            .map(|rule| rule.pointer(field).cloned().unwrap_or(Value::Null))
     };
     assert_eq!(
-        field_of("rule.print-should", "agents_may"),
+        field_of("rule.print-should", "/when_flagged/agents_may"),
         Some(json!("draft_pr"))
     );
     assert_eq!(
-        field_of("rule.print-should", "sweep_priority"),
+        field_of("rule.print-should", "/when_flagged/priority"),
         Some(json!(0))
     );
     assert_eq!(
-        field_of("rule.print-doubtful", "agents_may"),
+        field_of("rule.print-doubtful", "/when_flagged"),
         Some(Value::Null)
     );
     assert_eq!(
-        field_of("rule.print-must", "sweep_priority"),
+        field_of("rule.print-must", "/when_flagged"),
         Some(Value::Null)
     );
     assert_eq!(
-        field_of("rule.print-bad", "id"),
+        field_of("rule.print-bad", "/id"),
         None,
         "a refused rule is never written"
     );
@@ -265,7 +265,7 @@ fn the_flags_set_and_edit_what_agents_may_do_and_the_sweep_fields_one_by_one() {
             "python",
             "--agents-may",
             "discuss",
-            "--sweep-priority",
+            "--priority",
             "1",
             "--unsure-path",
             "scripts/**",
@@ -282,9 +282,10 @@ fn the_flags_set_and_edit_what_agents_may_do_and_the_sweep_fields_one_by_one() {
         book["rules"][0].clone()
     };
     let rule = read();
-    assert_eq!(rule["agents_may"], "discuss", "{rule}");
-    assert_eq!(rule["sweep_priority"], 1);
-    assert_eq!(rule["sweep_unsure"][0]["paths"], json!(["scripts/**"]));
+    let flagged = &rule["when_flagged"];
+    assert_eq!(flagged["agents_may"], "discuss", "{rule}");
+    assert_eq!(flagged["priority"], 1);
+    assert_eq!(flagged["unsure"][0]["paths"], json!(["scripts/**"]));
     // A person widens it with the same fields the flags send; nothing else moves.
     let widened = CommandService.execute(ServiceRequest::Change(ChangeRequest {
         project_dir: root.to_path_buf(),
@@ -298,8 +299,36 @@ fn the_flags_set_and_edit_what_agents_may_do_and_the_sweep_fields_one_by_one() {
     }));
     assert_eq!(widened.state, ServiceState::Success, "{}", widened.summary);
     let mut expected = rule.clone();
-    expected["agents_may"] = json!("draft_pr");
+    expected["when_flagged"]["agents_may"] = json!("draft_pr");
     assert_eq!(read(), expected);
+    // `default` drops the rule's own value, and the block goes with its last
+    // member.
+    for flag in ["--agents-may", "--priority"] {
+        let cleared = CommandService.execute(ServiceRequest::Change(ChangeRequest {
+            project_dir: root.to_path_buf(),
+            actor: ActorKind::Person,
+            kind: Some(ChangeKind::Rule),
+            record_id: Some("rule.print".into()),
+            rule: Some(Box::new(
+                serde_json::from_value(
+                    json!({flag.trim_start_matches("--").replace('-', "_"): "default"}),
+                )
+                .expect("fields"),
+            )),
+            ..ChangeRequest::default()
+        }));
+        assert_eq!(cleared.state, ServiceState::Success, "{}", cleared.summary);
+    }
+    let cleared = read();
+    assert!(
+        cleared["when_flagged"].get("agents_may").is_none(),
+        "{cleared}"
+    );
+    assert!(
+        cleared["when_flagged"].get("priority").is_none(),
+        "{cleared}"
+    );
+    assert_eq!(cleared["when_flagged"]["unsure"], flagged["unsure"]);
 }
 
 #[test]
@@ -639,10 +668,13 @@ fn the_old_names_still_read_from_flags_requests_and_the_file_and_the_writer_writ
         "the equivalent command says the new flags: {flagged}"
     );
     let written = rule_in_file("rule.print");
-    assert_eq!(written["agents_may"], "discuss", "{written}");
-    assert_eq!(written["edit_budget"], "flagged_lines_only", "{written}");
+    assert_eq!(
+        written["when_flagged"],
+        json!({"agents_may": "discuss", "edit_budget": "flagged_lines_only"}),
+        "{written}"
+    );
     assert!(
-        written.get("sweep").is_none() && written.get("sweep_scope").is_none(),
+        written.get("sweep").is_none() && written.get("agents_may").is_none(),
         "{written}"
     );
 
@@ -665,8 +697,14 @@ fn the_old_names_still_read_from_flags_requests_and_the_file_and_the_writer_writ
         by_person.summary
     );
     let written = rule_in_file("rule.print");
-    assert_eq!(written["agents_may"], "draft_pr", "{written}");
-    assert_eq!(written["edit_budget"], "delete_symbol", "{written}");
+    assert_eq!(
+        written["when_flagged"]["agents_may"], "draft_pr",
+        "{written}"
+    );
+    assert_eq!(
+        written["when_flagged"]["edit_budget"], "delete_symbol",
+        "{written}"
+    );
     let definition = json!({
         "type": "rule",
         "strength": "should",
@@ -686,16 +724,35 @@ fn the_old_names_still_read_from_flags_requests_and_the_file_and_the_writer_writ
     );
     assert_eq!(defined["state"], "success", "{defined}");
     let written = rule_in_file("rule.no-bare-open");
-    assert_eq!(written["agents_may"], "discuss", "{written}");
-    assert_eq!(written["edit_budget"], "flagged_lines_only", "{written}");
+    assert_eq!(
+        written["when_flagged"]["agents_may"], "discuss",
+        "{written}"
+    );
+    assert_eq!(
+        written["when_flagged"]["edit_budget"], "flagged_lines_only",
+        "{written}"
+    );
 
-    // A file that says the old names reads the same, and the next change
-    // writes the new names.
-    let text = std::fs::read_to_string(root.join("whetstone/rulebook.json")).expect("rulebook");
-    let old = text
-        .replace("\"agents_may\":", "\"sweep\":")
-        .replace("\"edit_budget\":", "\"sweep_scope\":");
-    assert_ne!(old, text);
+    // A file that says the flat names 0.27 wrote reads the same, and the
+    // next change writes the block.
+    let mut old = rulebook();
+    for rule in old["rules"].as_array_mut().expect("rules") {
+        let rule = rule.as_object_mut().expect("rule");
+        if let Some(Value::Object(block)) = rule.remove("when_flagged") {
+            for (member, value) in block {
+                let name = match member.as_str() {
+                    "agents_may" => "sweep",
+                    "edit_budget" => "sweep_scope",
+                    "priority" => "sweep_priority",
+                    "unsure" => "sweep_unsure",
+                    other => other,
+                };
+                rule.insert(name.to_string(), value);
+            }
+        }
+    }
+    let old = serde_json::to_string_pretty(&old).expect("JSON");
+    assert!(old.contains("\"sweep\":") && !old.contains("when_flagged"));
     std::fs::write(root.join("whetstone/rulebook.json"), &old).expect("write");
     let dash = wh(root, &["dash", "--json"]);
     assert_eq!(dash["state"], "success", "{dash}");
@@ -719,14 +776,22 @@ fn the_old_names_still_read_from_flags_requests_and_the_file_and_the_writer_writ
     );
     assert_eq!(rule_view["sweep"]["class"], "draft_pr");
     assert_eq!(rule_view["sweep"]["scope"], "delete_symbol");
-    // What is fed back to `wh change --definition` carries only the new names.
+    assert_eq!(rule_view["when_flagged"]["agents_may"], "draft_pr");
+    assert_eq!(rule_view["when_flagged"]["edit_budget"], "delete_symbol");
+    assert_eq!(
+        rule_view["when_flagged"]["from"],
+        json!({"agents_may": "rule", "edit_budget": "rule", "priority": "built_in"})
+    );
+    // What is fed back to `wh change --definition` carries only the block.
     let definition = &rule_view["edit"]["definition"];
-    assert_eq!(definition["agents_may"], "draft_pr", "{definition}");
-    assert_eq!(definition["edit_budget"], "delete_symbol", "{definition}");
-    assert!(
-        definition.get("sweep").is_none() && definition.get("sweep_scope").is_none(),
+    assert_eq!(
+        definition["when_flagged"],
+        json!({"agents_may": "draft_pr", "edit_budget": "delete_symbol"}),
         "{definition}"
     );
+    for flat in ["sweep", "sweep_scope", "agents_may", "edit_budget", "batch"] {
+        assert!(definition.get(flat).is_none(), "{flat}: {definition}");
+    }
     let explained = wh(root, &["explain", "rule.print", "--json"]);
     assert_eq!(
         explained["data"]["rule"]["agents_may"],
@@ -765,7 +830,218 @@ fn the_old_names_still_read_from_flags_requests_and_the_file_and_the_writer_writ
         "{rewritten}"
     );
     let written = rule_in_file("rule.print");
-    assert_eq!(written["agents_may"], "draft_pr", "{written}");
-    assert_eq!(written["edit_budget"], "delete_symbol", "{written}");
-    assert_eq!(written["sweep_priority"], 3, "{written}");
+    assert_eq!(
+        written["when_flagged"],
+        json!({"agents_may": "draft_pr", "edit_budget": "delete_symbol", "priority": 3}),
+        "{written}"
+    );
+    let untouched = rule_in_file("rule.no-bare-open");
+    assert_eq!(
+        untouched["when_flagged"]["agents_may"], "discuss",
+        "the first change rewrites every rule's flat fields: {untouched}"
+    );
+}
+
+#[test]
+fn rulebook_defaults_are_set_and_cleared_through_change_and_no_agent_widens_through_them() {
+    let temp = repository();
+    let root = temp.path();
+    let mission = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "mission",
+            "--content",
+            "Ship.",
+        ],
+    );
+    assert_eq!(mission["state"], "success", "{mission}");
+    let help = run(root, &["change", "--help"]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help.contains("defaults") && help.contains("--priority"),
+        "{help}"
+    );
+    assert!(!help.contains("--sweep-priority"), "{help}");
+    let rulebook = || -> Value {
+        serde_json::from_slice(
+            &std::fs::read(root.join("whetstone/rulebook.json")).expect("rulebook"),
+        )
+        .expect("JSON")
+    };
+    let defaults = |args: &[&str]| {
+        let mut all = vec!["change", "--json", "--kind", "defaults"];
+        all.extend_from_slice(args);
+        wh(root, &all)
+    };
+
+    // Nothing to set, or a field defaults do not hold, is refused.
+    for args in [&[][..], &["--batch", "by-file"][..]] {
+        let refused = defaults(args);
+        assert_ne!(refused["state"], "success", "{refused}");
+    }
+    // An agent may set a value no wider than the built-in one.
+    let set = defaults(&["--priority", "3", "--agents-may", "discuss"]);
+    assert_eq!(set["state"], "success", "{set}");
+    assert_eq!(
+        rulebook()["defaults"],
+        json!({"when_flagged": {"agents_may": "discuss", "priority": 3}})
+    );
+    assert!(
+        set["data"]["command"]
+            .as_str()
+            .is_some_and(|command| command.contains("--kind defaults")),
+        "{set}"
+    );
+    // It cannot widen what every rule inherits.
+    let widened = defaults(&["--agents-may", "draft_pr"]);
+    assert_ne!(widened["state"], "success", "{widened}");
+    assert!(
+        widened["blocking_questions"]
+            .to_string()
+            .contains("cannot widen"),
+        "{widened}"
+    );
+    let widened = defaults(&["--edit-budget", "cross_file"]);
+    assert_ne!(widened["state"], "success", "{widened}");
+
+    // A person can; then a rule that inherits draft_pr shows it.
+    let by_person = CommandService.execute(ServiceRequest::Change(ChangeRequest {
+        project_dir: root.to_path_buf(),
+        actor: ActorKind::Person,
+        kind: Some(ChangeKind::Defaults),
+        rule: Some(Box::new(
+            serde_json::from_value(
+                json!({"agents_may": "draft_pr", "edit_budget": "same_file_mechanical"}),
+            )
+            .expect("fields"),
+        )),
+        ..ChangeRequest::default()
+    }));
+    assert_eq!(
+        by_person.state,
+        ServiceState::Success,
+        "{}",
+        by_person.summary
+    );
+    let drafted = draft_rule(
+        root,
+        "rule.print",
+        "Prefer logging to print.",
+        print_rule("should"),
+    );
+    assert_eq!(drafted["state"], "success", "{drafted}");
+    let explained = wh(root, &["explain", "rule.print", "--json"]);
+    let flagged = &explained["data"]["rule"]["when_flagged"];
+    assert_eq!(flagged["agents_may"], "draft_pr", "{flagged}");
+    assert_eq!(flagged["edit_budget"], "same_file_mechanical", "{flagged}");
+    assert_eq!(flagged["priority"], 3, "{flagged}");
+    assert_eq!(
+        flagged["from"],
+        json!({"agents_may": "defaults", "edit_budget": "defaults", "priority": "defaults"})
+    );
+    assert_eq!(explained["data"]["rule"]["agents_may"]["class"], "draft_pr");
+    let dash = wh(root, &["dash", "--json"]);
+    assert_eq!(
+        dash["data"]["current"]["defaults"]["when_flagged"]["from"],
+        json!({"agents_may": "defaults", "edit_budget": "defaults", "priority": "defaults"})
+    );
+
+    // An agent narrows the rule; clearing its own value back to the wider
+    // default is widening, so only a person does it.
+    let narrowed = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--agents-may",
+            "discuss",
+        ],
+    );
+    assert_eq!(narrowed["state"], "success", "{narrowed}");
+    let cleared = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--agents-may",
+            "default",
+        ],
+    );
+    assert_ne!(cleared["state"], "success", "{cleared}");
+    assert!(
+        cleared["blocking_questions"]
+            .to_string()
+            .contains("cannot widen"),
+        "{cleared}"
+    );
+    // Clearing a priority widens nothing.
+    let own = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--priority",
+            "0",
+        ],
+    );
+    assert_eq!(own["state"], "success", "{own}");
+    let cleared = wh(
+        root,
+        &[
+            "change",
+            "--json",
+            "--kind",
+            "rule",
+            "--record-id",
+            "rule.print",
+            "--priority",
+            "default",
+        ],
+    );
+    assert_eq!(cleared["state"], "success", "{cleared}");
+    let rule = rulebook()["rules"][0].clone();
+    assert_eq!(
+        rule["when_flagged"],
+        json!({"agents_may": "discuss"}),
+        "{rule}"
+    );
+
+    // `default` on the defaults falls back to the built-in value, and the
+    // block goes with its last member.
+    let by_person = CommandService.execute(ServiceRequest::Change(ChangeRequest {
+        project_dir: root.to_path_buf(),
+        actor: ActorKind::Person,
+        kind: Some(ChangeKind::Defaults),
+        rule: Some(Box::new(
+            serde_json::from_value(json!({
+                "agents_may": "default",
+                "edit_budget": "default",
+                "priority": "default"
+            }))
+            .expect("fields"),
+        )),
+        ..ChangeRequest::default()
+    }));
+    assert_eq!(
+        by_person.state,
+        ServiceState::Success,
+        "{}",
+        by_person.summary
+    );
+    assert!(rulebook().get("defaults").is_none(), "{}", rulebook());
 }

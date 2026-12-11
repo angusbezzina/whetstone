@@ -18,8 +18,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
+use crate::domain::Origin;
 use crate::projection::diff::EntryChange;
-use crate::projection::page::RuleView;
+use crate::projection::page::{RuleView, WhenFlaggedView};
 use crate::proof::ProofState;
 
 use super::anim::{render_gate_pass_stages, render_stone_logo, ticker_slice};
@@ -371,6 +372,7 @@ fn subpage_breadcrumbs(app: &App) -> Vec<String> {
         }
         Page::Changelog => vec!["Changelog".into()],
         Page::Retired => vec!["Retired".into()],
+        Page::Defaults => vec!["Defaults".into()],
     }
 }
 
@@ -386,6 +388,7 @@ fn draw_page_body(frame: &mut Frame, area: Rect, app: &App) {
         Page::Rule { id, .. } => render_rule_page(app, id, width),
         Page::Changelog => (render_changelog_page(app, width), None),
         Page::Retired => (render_retired_page(app, width), None),
+        Page::Defaults => render_defaults_page(app, width),
         Page::Script { .. } => (render_script_page(app), None),
     };
 
@@ -606,7 +609,7 @@ fn render_home_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usiz
                     });
                 }
             }
-            PageTarget::Campaign(_) => {}
+            PageTarget::Campaign(_) | PageTarget::Default(_) => {}
         }
     }
 
@@ -642,6 +645,7 @@ fn section_name_for_home(target: &PageTarget, multi_cat: bool) -> &'static str {
         }
         PageTarget::Retired(_) => "Retired",
         PageTarget::Campaign(_) => "Campaigns",
+        PageTarget::Default(_) => "Defaults",
     }
 }
 
@@ -1190,34 +1194,14 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
         );
     } else {
         if r.strength != "must" {
-            let batch_part = match r.sweep.batch.or(r.batch) {
-                Some("by-file") => " · one finding per file",
-                Some("by-crate") => " · one finding per crate",
-                _ => "",
-            };
-            let mut value = wrap_styled(
-                &[
-                    (r.agents_may.label.to_string(), theme.fg()),
-                    (format!("({})", r.agents_may.class), theme.dim()),
-                ],
-                value_w,
+            push_row(
+                &mut lines,
+                "When flagged",
+                Some(RuleRow::AgentsMay),
+                when_flagged_value(&r.when_flagged, value_w, theme),
             );
-            value.extend(wrap_styled(
-                &[
-                    (r.agents_may.edit_budget_label.to_string(), theme.fg()),
-                    (
-                        format!(
-                            "({}) · Priority P{}{batch_part}",
-                            r.agents_may.edit_budget, r.sweep.priority
-                        ),
-                        theme.dim(),
-                    ),
-                ],
-                value_w,
-            ));
-            push_row(&mut lines, "Agents may", Some(RuleRow::AgentsMay), value);
         }
-        for (idx, unsure) in r.sweep.unsure.iter().enumerate() {
+        for (idx, unsure) in r.when_flagged.unsure.iter().enumerate() {
             let target = if !unsure.paths.is_empty() {
                 unsure.paths.join(", ")
             } else if let Some(pattern) = &unsure.matching {
@@ -1455,18 +1439,23 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
             Span::styled(r.mode, theme.fg()),
         ]));
         if r.rubric.is_none() && r.strength == "must" {
+            let flagged = &r.when_flagged;
+            let tag = |own: bool| if own { "" } else { " · default" };
             push_wrapped_styled_prefix(
                 &mut lines,
                 &format!(
-                    "{} ({}) · {} · P{}",
-                    r.agents_may.label,
-                    r.agents_may.class,
-                    r.agents_may.edit_budget,
-                    r.sweep.priority
+                    "{} ({}){} · {}{} · P{}{}",
+                    flagged.agents_may_label,
+                    flagged.agents_may,
+                    tag(flagged.from.agents_may.is_own()),
+                    flagged.edit_budget,
+                    tag(flagged.from.edit_budget.is_own()),
+                    flagged.priority,
+                    tag(flagged.from.priority.is_own()),
                 ),
                 value_w,
                 Span::styled(
-                    format!("  {}", pad_right("Agents may", LABEL_W)),
+                    format!("  {}", pad_right("When flagged", LABEL_W)),
                     theme.dim(),
                 ),
                 Span::raw(hang_pad.clone()),
@@ -1686,6 +1675,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             h.push(("M", "Campaigns"));
         }
         h.push(("C", "Changelog"));
+        h.push(("T", "Defaults"));
         if app.page.pending.is_some() {
             h.push(("P", "Pending"));
         }
@@ -1693,6 +1683,16 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             h.push(("E", "Edit Mission"));
             h.push(("N", "New"));
         }
+        h.push(("?", "Help"));
+        h.push(("Q", "Quit"));
+        h
+    } else if matches!(app.current, Page::Defaults) {
+        let mut h = vec![("←", "Back")];
+        if app.editable() {
+            h.push(("↑↓", "Select"));
+            h.push(("Enter", "Edit"));
+        }
+        h.push(("H", "Home"));
         h.push(("?", "Help"));
         h.push(("Q", "Quit"));
         h
@@ -3195,7 +3195,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
         (
             "Views & Checks",
             &[
-                ("M / C", "Open Campaigns or Changelog"),
+                ("M / C / T", "Open Campaigns, Changelog or Defaults"),
                 ("P / !", "Review pending drafts or open Issues modal"),
                 ("/", "Filter the current list"),
                 ("D", "Toggle metadata, history, and CLI commands"),
@@ -3218,7 +3218,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, app: &App, scroll: u16) {
                 ("S / V", "Change rule strength or link to a principle"),
                 (
                     "W",
-                    "Set what agents may do: class, edit budget, priority, batch",
+                    "Set what happens when a rule flags: agents may, edit budget, priority, batch, or use the default",
                 ),
                 ("Ctrl+O", "Open raw JSON in $EDITOR from any inline editor"),
                 (
@@ -3474,6 +3474,152 @@ fn styled_lines(text: &str, width: usize, style: Style) -> Vec<Vec<Span<'static>
 /// `width`, each word keeping its part's style. A ` · ` clause wraps whole
 /// (`· Priority P2`) when it fits a line, and a clause that starts a wrapped
 /// line drops its `·`.
+/// The rule page's When flagged value. A value the rule does not set
+/// itself is dim and tagged `default`; when it sets none of the three the
+/// row is one line.
+fn when_flagged_value(
+    flagged: &WhenFlaggedView,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Vec<Span<'static>>> {
+    let style = |own: bool| if own { theme.fg() } else { theme.dim() };
+    let tag = |own: bool| (!own).then(|| ("· default".to_string(), theme.dim()));
+    let batch = match flagged.batch {
+        Some("by-file") => Some(("· one finding per file".to_string(), theme.dim())),
+        Some("by-crate") => Some(("· one finding per crate".to_string(), theme.dim())),
+        _ => None,
+    };
+    let from = &flagged.from;
+    let (class_own, budget_own, priority_own) = (
+        from.agents_may.is_own(),
+        from.edit_budget.is_own(),
+        from.priority.is_own(),
+    );
+    if !class_own && !budget_own && !priority_own {
+        let mut parts = vec![(flagged.agents_may_label.to_string(), theme.dim())];
+        parts.extend(tag(false));
+        parts.extend(batch);
+        return wrap_styled(&parts, width);
+    }
+    let mut first = vec![
+        (flagged.agents_may_label.to_string(), style(class_own)),
+        (format!("({})", flagged.agents_may), theme.dim()),
+    ];
+    first.extend(tag(class_own));
+    let mut second = vec![
+        (flagged.edit_budget_label.to_string(), style(budget_own)),
+        (format!("({})", flagged.edit_budget), theme.dim()),
+    ];
+    second.extend(tag(budget_own));
+    second.push((
+        format!("· Priority P{}", flagged.priority),
+        style(priority_own),
+    ));
+    second.extend(tag(priority_own));
+    second.extend(batch);
+    let mut lines = wrap_styled(&first, width);
+    lines.extend(wrap_styled(&second, width));
+    lines
+}
+
+fn render_defaults_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
+    const LABEL_W: usize = 14;
+    let theme = &app.theme;
+    let prose_w = width.saturating_sub(4).clamp(20, MAX_PROSE_WIDTH);
+    let value_w = width.saturating_sub(2 + LABEL_W + 2).max(16);
+    let defaults = &app.page.defaults.when_flagged;
+    let mut lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled("When flagged", theme.bold()),
+        ]),
+    ];
+    push_wrapped(
+        &mut lines,
+        "What a rule inherits when it does not say what happens to its flags itself.",
+        prose_w,
+        "  ",
+        "  ",
+        theme.dim(),
+    );
+    lines.push(Line::from(""));
+    let tag =
+        |from: Origin| (from == Origin::BuiltIn).then(|| ("· built-in".to_string(), theme.dim()));
+    let style = |from: Origin| {
+        if from == Origin::BuiltIn {
+            theme.dim()
+        } else {
+            theme.fg()
+        }
+    };
+    let rows = [
+        (
+            "Agents may",
+            vec![
+                (
+                    defaults.agents_may_label.to_string(),
+                    style(defaults.from.agents_may),
+                ),
+                (format!("({})", defaults.agents_may), theme.dim()),
+            ],
+            tag(defaults.from.agents_may),
+        ),
+        (
+            "Edit budget",
+            vec![
+                (
+                    defaults.edit_budget_label.to_string(),
+                    style(defaults.from.edit_budget),
+                ),
+                (format!("({})", defaults.edit_budget), theme.dim()),
+            ],
+            tag(defaults.from.edit_budget),
+        ),
+        (
+            "Priority",
+            vec![(
+                format!("P{}", defaults.priority),
+                style(defaults.from.priority),
+            )],
+            tag(defaults.from.priority),
+        ),
+    ];
+    let selectable = app.editable();
+    let mut selected_line = None;
+    for (idx, (label, mut parts, tagged)) in rows.into_iter().enumerate() {
+        parts.extend(tagged);
+        let is_sel = selectable && idx == app.cursor;
+        if is_sel {
+            selected_line = Some(lines.len());
+        }
+        for (line_idx, value) in wrap_styled(&parts, value_w).into_iter().enumerate() {
+            let mut spans = if line_idx == 0 {
+                vec![
+                    if is_sel {
+                        Span::styled("› ", theme.selected_cursor())
+                    } else {
+                        Span::raw("  ")
+                    },
+                    Span::styled(
+                        pad_right(label, LABEL_W),
+                        if is_sel {
+                            theme.selected()
+                        } else {
+                            theme.dim()
+                        },
+                    ),
+                ]
+            } else {
+                vec![Span::raw(" ".repeat(2 + LABEL_W))]
+            };
+            spans.extend(value);
+            lines.push(Line::from(spans));
+        }
+    }
+    (lines, selected_line)
+}
+
 fn wrap_styled(parts: &[(String, Style)], width: usize) -> Vec<Vec<Span<'static>>> {
     let width = width.max(8);
     let mut out: Vec<Vec<Span<'static>>> = Vec::new();
@@ -3487,7 +3633,7 @@ fn wrap_styled(parts: &[(String, Style)], width: usize) -> Vec<Vec<Span<'static>
             } else {
                 format!("· {clause}")
             };
-            if idx > 0 && clause.chars().count() <= width {
+            if (idx > 0 || clause.starts_with("· ")) && clause.chars().count() <= width {
                 units.push(clause);
             } else {
                 units.extend(clause.split_whitespace().map(str::to_string));

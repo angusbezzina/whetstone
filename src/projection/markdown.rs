@@ -366,17 +366,31 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
         scope_parts.push(format!("Campaign: `{campaign}`"));
     }
     if rule.validation != "soft" {
-        let budget = rule.agents_may.edit_budget;
+        let flagged = &rule.when_flagged;
+        let tag = |from: crate::domain::Origin| match from {
+            crate::domain::Origin::Rule => "",
+            crate::domain::Origin::Defaults => " (default)",
+            crate::domain::Origin::BuiltIn => " (built-in)",
+        };
         if rule.strength != "must" {
             scope_parts.push(format!(
-                "Agents may: `{}` · Edit budget: `{budget}` · Priority: P{}",
-                rule.agents_may.class, rule.sweep.priority
+                "When flagged: agents may `{}`{} · Edit budget: `{}`{} · Priority: P{}{}",
+                flagged.agents_may,
+                tag(flagged.from.agents_may),
+                flagged.edit_budget,
+                tag(flagged.from.edit_budget),
+                flagged.priority,
+                tag(flagged.from.priority),
             ));
-        } else if budget != crate::domain::EditBudget::default().label() {
-            scope_parts.push(format!("Edit budget: `{budget}`"));
+        } else if flagged.edit_budget != crate::domain::EditBudget::default().label() {
+            scope_parts.push(format!(
+                "When flagged: edit budget `{}`{}",
+                flagged.edit_budget,
+                tag(flagged.from.edit_budget)
+            ));
         }
-        if !rule.sweep.unsure.is_empty() {
-            scope_parts.push(format!("Unsure: {} clause(s)", rule.sweep.unsure.len()));
+        if !flagged.unsure.is_empty() {
+            scope_parts.push(format!("Unsure: {} clause(s)", flagged.unsure.len()));
         }
     } else if let Some(count) = rule.files_in_scope {
         let note = if count == 0 {
@@ -391,8 +405,8 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
     }
     let _ = writeln!(out, "  - Gates: {stages}");
     let _ = writeln!(out, "  - Scope: {}", scope_parts.join(" · "));
-    if !rule.sweep.unsure.is_empty() {
-        for unsure in &rule.sweep.unsure {
+    if !rule.when_flagged.unsure.is_empty() {
+        for unsure in &rule.when_flagged.unsure {
             let target = if !unsure.paths.is_empty() {
                 unsure.paths.join(", ")
             } else if let Some(pattern) = &unsure.matching {

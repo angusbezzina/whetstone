@@ -9,6 +9,56 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Added
+
+- **Rulebook defaults for what happens when a rule flags.** A rulebook may
+  hold `defaults.when_flagged` with `agents_may`, `edit_budget` and
+  `priority`. A rule that names none of its own inherits the default, and
+  failing that the built-in value (`discuss`, `flagged_lines_only`, `2`). A
+  rubric never inherits `merge` (a `merge` default gives it `draft_pr`) or
+  an edit budget. Set them with `wh change --kind defaults --agents-may
+  <class> --edit-budget <budget> --priority <0-4>`, through the usual draft
+  and accept; only a person widens them. The value `default` clears one,
+  on the defaults or on a rule (`wh change --kind rule --record-id <id>
+  --agents-may default`).
+- **A Defaults page in `wh dash`.** `T` on Home opens what a rule inherits,
+  with Whetstone's built-in values dim and tagged `built-in`; Enter on a row
+  edits it. Every When flagged picker opens with `Use default`.
+- `findings.json` carries `agentsMay` and `editBudget` beside `class` and
+  `sweepScope`, which keep their meaning. Each rule in `data.current` and
+  `wh explain <rule id>`'s `data.rule` carries `when_flagged`: each value as
+  it resolves and `from` (`rule`, `defaults` or `built_in`). `data.current`
+  and `wh explain purpose` carry the rulebook's `defaults`.
+
+### Changed
+
+- **One `when_flagged` block per rule.** `agents_may`, `edit_budget`,
+  `priority` (was `sweep_priority`), `batch` and `unsure` (was
+  `sweep_unsure`) sit together under `when_flagged`, written only when a
+  rule names one of them. A value stated both ways is refused, naming both.
+  `edit.definition` carries the block.
+- **A sweep is now a scan.** `wh check --scan` emits findings; `--sweep`
+  still works, unlisted. The CI scaffold's job is `whetstone/scan` and runs
+  `wh check --scan`. A script still reads `WH_MODE=sweep` in a scan, and a
+  scan's `data.selection.mode` is still `sweep`, so scripts and hosts that
+  compare against it keep working.
+- **When flagged, in `wh dash`.** The rule grid's Agents may row is now
+  When flagged; a value the rule inherits is dim and tagged `· default`,
+  and when it inherits all three the row is one line. `--sweep-priority` is
+  now `--priority`; the old flag still works, unlisted.
+
+### Adopting
+
+- The flat names (`agents_may`, `sweep`, `edit_budget`, `sweep_scope`,
+  `sweep_priority`, `batch`, `sweep_unsure`) and `--sweep` still read. The
+  first `wh change` rewrites every rule's flat fields into `when_flagged`.
+- An older `wh` cannot read a rewritten rulebook: bump every pinned version
+  (CI scaffold, hooks, teammates) before the first change.
+- A reader of the rulebook outside `wh` reads `when_flagged.agents_may` (and
+  the block's other members), not the flat names.
+- A rule digest changes when its flat fields are rewritten into the block.
+  A rule pack sealed with the flat names still verifies.
+
 ## [0.28.0] - 2026-12-10
 
 ### Added
