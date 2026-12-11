@@ -9,6 +9,8 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-11
+
 ### Added
 
 - **Rulebook defaults for what happens when a rule flags.** A rulebook may
