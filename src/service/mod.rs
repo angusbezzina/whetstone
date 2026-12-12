@@ -545,6 +545,8 @@ pub struct CheckRequest {
     pub rules: Vec<String>,
     pub gate_mode: GateMode,
     pub timeout_seconds: Option<u64>,
+    /// How many rules run at once; `None` is one per core, at most eight.
+    pub jobs: Option<usize>,
     /// Report the selection and exact commands without executing anything.
     pub dry_run: bool,
     /// The required CI check: enforce the committed rulebook only, refusing

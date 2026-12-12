@@ -331,6 +331,10 @@ enum Command {
         /// Per-rule time bound in seconds (default 900).
         #[arg(long)]
         timeout: Option<u64>,
+        /// How many rules run at once (default: one per core, at most 8).
+        /// `--jobs 1` runs them one after another.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
+        jobs: Option<u16>,
         /// Show which rules and exact commands would run; execute nothing.
         #[arg(long)]
         dry_run: bool,
@@ -723,6 +727,7 @@ pub fn run() -> i32 {
             scan,
             format,
             timeout,
+            jobs,
             dry_run,
             ci,
             hook,
@@ -758,6 +763,7 @@ pub fn run() -> i32 {
                     GateMode::All
                 },
                 timeout_seconds: timeout,
+                jobs: jobs.map(usize::from),
                 dry_run,
                 ci,
                 base,

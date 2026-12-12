@@ -72,6 +72,48 @@ pub fn evidence_root(layout: &ProjectLayout) -> PathBuf {
     layout.state_root().join("evidence")
 }
 
+/// How many check runs keep their evidence: the newest, by last change.
+pub const EVIDENCE_RUNS_KEPT: usize = 200;
+
+/// A run changed more recently than this may still be in progress in
+/// another check, so it is never removed, however many runs there are: the
+/// longest a rule may run is an hour.
+pub const EVIDENCE_IN_PROGRESS: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// Removes the evidence of all but the newest `keep` runs under `root`,
+/// sparing `current` and any run changed within `in_progress`. Evidence is
+/// never a record, so a run's directory is kept only while someone might
+/// still follow the path a check printed. Returns how many runs it removed;
+/// a run it cannot read or remove is left as it is.
+pub fn prune_evidence(root: &Path, current: &str, keep: usize, in_progress: Duration) -> usize {
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut runs = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| {
+            let changed = entry.metadata().and_then(|meta| meta.modified()).ok()?;
+            Some((changed, entry.path()))
+        })
+        .collect::<Vec<_>>();
+    runs.sort_by_key(|run| std::cmp::Reverse(run.0));
+    let mut removed = 0;
+    for (changed, path) in runs.into_iter().skip(keep) {
+        let recent = now
+            .duration_since(changed)
+            .map_or(true, |age| age < in_progress);
+        if recent || path.file_name().is_some_and(|name| name == current) {
+            continue;
+        }
+        if fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
@@ -1058,6 +1100,68 @@ fn run_ast_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run_changed(root: &Path, name: &str, age: Duration) {
+        let path = root.join(name);
+        fs::create_dir_all(&path).expect("run dir");
+        fs::write(path.join("rule_x.log"), "evidence").expect("evidence");
+        let when = std::time::SystemTime::now() - age;
+        fs::File::open(&path)
+            .and_then(|dir| dir.set_modified(when))
+            .expect("set modified");
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_runs_the_current_one_and_any_in_progress() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        let hour = Duration::from_secs(60 * 60);
+        run_changed(root, "newest", hour * 3);
+        run_changed(root, "second", hour * 4);
+        run_changed(root, "old", hour * 30);
+        run_changed(root, "older", hour * 40);
+        run_changed(root, "current", hour * 50);
+        run_changed(root, "running", Duration::from_secs(60));
+        // `running` is the newest by change time, so it is one of the two
+        // kept; `second` is past the limit and old enough to go.
+        let removed = prune_evidence(root, "current", 2, hour * 2);
+        let mut left = fs::read_dir(root)
+            .expect("root")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .into_string()
+                    .expect("name")
+            })
+            .collect::<Vec<_>>();
+        left.sort();
+        assert_eq!(left, ["current", "newest", "running"]);
+        assert_eq!(removed, 3);
+    }
+
+    #[test]
+    fn pruning_spares_every_run_changed_within_the_in_progress_window() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        for name in ["a", "b", "c"] {
+            run_changed(root, name, Duration::from_secs(5));
+        }
+        assert_eq!(
+            prune_evidence(root, "none", 0, Duration::from_secs(3600)),
+            0
+        );
+        assert_eq!(fs::read_dir(root).expect("root").count(), 3);
+    }
+
+    #[test]
+    fn pruning_a_missing_evidence_root_removes_nothing() {
+        let temp = tempfile::tempdir().expect("temp");
+        assert_eq!(
+            prune_evidence(&temp.path().join("absent"), "run", 0, Duration::ZERO),
+            0
+        );
+    }
 
     /// Pass, flag and unavailable for every enforcer kind `run_gate`
     /// dispatches.
