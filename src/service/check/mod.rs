@@ -97,6 +97,47 @@ pub(crate) fn rules_covering<'a>(
     covering
 }
 
+/// How many rules a check runs at once when the request names no number:
+/// one per available core, at most eight, since most rules start a process
+/// and some of those start their own workers.
+fn default_jobs() -> usize {
+    std::thread::available_parallelism().map_or(1, |cores| cores.get().min(8))
+}
+
+/// Runs `run` over every item on up to `jobs` threads and returns the
+/// results in the items' order, so the report reads the same however many
+/// threads ran it.
+fn run_in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    jobs: usize,
+    run: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let jobs = jobs.clamp(1, items.len().max(1));
+    if jobs == 1 {
+        return items.iter().map(run).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots = std::sync::Mutex::new((0..items.len()).map(|_| None).collect::<Vec<Option<R>>>());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(item) = items.get(index) else { break };
+                let result = run(item);
+                slots
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = Some(result);
+            });
+        }
+    });
+    slots
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .into_iter()
+        .map(|slot| slot.expect("every item ran"))
+        .collect()
+}
+
 fn invalid(summary: &str) -> ServiceResponse {
     unknown_response("check", "invalid-request".into(), summary.into())
 }
@@ -311,7 +352,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             ),
         };
         let tree_files: &FileSet = repo_files.as_ref().unwrap_or(&files);
-        for selected in &selection.rules {
+        let run_rule = |selected: &SelectedRule| {
             let tolerated = selected
                 .rule
                 .tolerated
@@ -360,9 +401,22 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                     outcome.suppression_delta = Some(current as i64 - before as i64);
                 }
             }
-            results.push(gate_result(selected, &rulebook.revision, &outcome, &run_id));
+            (
+                gate_result(selected, &rulebook.revision, &outcome, &run_id),
+                outcome,
+            )
+        };
+        let jobs = request.jobs.unwrap_or_else(default_jobs);
+        for (result, outcome) in run_in_parallel(&selection.rules, jobs, run_rule) {
+            results.push(result);
             outcomes.push(outcome);
         }
+        crate::gates::prune_evidence(
+            &crate::gates::evidence_root(layout),
+            &run_id,
+            crate::gates::EVIDENCE_RUNS_KEPT,
+            crate::gates::EVIDENCE_IN_PROGRESS,
+        );
     }
     let scan_findings = (request.gate_mode == GateMode::Scan).then(|| {
         let mut scan = findings::findings(&project, &rulebook, &selection.rules, &outcomes);
@@ -1093,4 +1147,48 @@ fn pushed_mismatch(project: &Path, pushed: &str) -> Option<String> {
         );
     }
     None
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::run_in_parallel;
+
+    #[test]
+    fn results_come_back_in_the_items_order_whatever_the_job_count() {
+        let items = (0..40u64).collect::<Vec<_>>();
+        for jobs in [1, 3, 8, 64] {
+            let results = run_in_parallel(&items, jobs, |item| {
+                // Later items finish first, so completion order differs from
+                // item order.
+                std::thread::sleep(std::time::Duration::from_millis(40 - item));
+                item * 2
+            });
+            assert_eq!(
+                results,
+                items.iter().map(|item| item * 2).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn rules_run_at_once_up_to_the_job_count() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let running = AtomicUsize::new(0);
+        let most = AtomicUsize::new(0);
+        let items = vec![(); 12];
+        run_in_parallel(&items, 4, |_| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            running.fetch_sub(1, Ordering::SeqCst);
+        });
+        assert!(most.load(Ordering::SeqCst) <= 4);
+        assert!(most.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn no_items_runs_nothing() {
+        let results = run_in_parallel(&Vec::<u8>::new(), 8, |_| 1);
+        assert!(results.is_empty());
+    }
 }

@@ -9,6 +9,18 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Changed
+
+- **`wh check` runs rules at once.** A check runs up to one rule per core,
+  at most eight, and reports them in the same order as before, so its output
+  does not depend on how many ran together. `wh check --jobs <n>` sets the
+  number; `--jobs 1` runs them one after another. A check's wall time falls
+  from the sum of its rules to about its slowest rule.
+- **Evidence no longer grows without bound.** After a check, the evidence
+  of all but the newest 200 runs under `.git/whetstone/` is removed. A run
+  changed in the last two hours is never removed, since another check may
+  still be writing it.
+
 ## [0.29.0] - 2026-12-11
 
 ### Added
