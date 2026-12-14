@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 /// Where file contents come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,9 +24,9 @@ pub enum Source {
 #[derive(Debug, Clone, Default)]
 pub struct FileSet {
     pub source: Source,
-    /// Each path with its contents, or `None` when they are read from `root`
-    /// on demand.
-    files: BTreeMap<String, Option<Vec<u8>>>,
+    /// Each path with its cached contents, loaded from `root` at most once on
+    /// demand for working-tree files.
+    files: BTreeMap<String, OnceLock<Option<Vec<u8>>>>,
     root: PathBuf,
     /// Paths deleted by the change (present at the base, gone now).
     pub deleted: Vec<String>,
@@ -98,7 +99,10 @@ impl FileSet {
             if size > MAX_FILE_BYTES {
                 continue;
             }
-            files.insert(name, Some(git(project_root, &["cat-file", "blob", &spec])?));
+            files.insert(
+                name,
+                OnceLock::from(Some(git(project_root, &["cat-file", "blob", &spec])?)),
+            );
         }
         Ok(Self {
             source: Source::Staged,
@@ -115,7 +119,7 @@ impl FileSet {
         for path in paths {
             match std::fs::symlink_metadata(project_root.join(path)) {
                 Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_FILE_BYTES => {
-                    files.insert(path.clone(), None);
+                    files.insert(path.clone(), OnceLock::new());
                 }
                 Ok(_) => {}
                 Err(_) => deleted.push(path.clone()),
@@ -149,7 +153,7 @@ impl FileSet {
             source,
             files: files
                 .into_iter()
-                .map(|(path, bytes)| (path, Some(bytes)))
+                .map(|(path, bytes)| (path, OnceLock::from(Some(bytes))))
                 .collect(),
             root: PathBuf::new(),
             deleted: Vec::new(),
@@ -160,16 +164,17 @@ impl FileSet {
         self.files.keys().map(String::as_str)
     }
 
-    /// The contents of `path`, read from disk for a working-tree file; `None`
-    /// when the path is not in the set or the file can no longer be read.
+    /// The contents of `path`, read from disk at most once for a working-tree
+    /// file and cached for subsequent callers; `None` when the path is not in
+    /// the set or the file cannot be read within `MAX_FILE_BYTES`.
     pub fn contents(&self, path: &str) -> Option<Cow<'_, [u8]>> {
-        match self.files.get(path)? {
-            Some(bytes) => Some(Cow::Borrowed(bytes)),
-            None => std::fs::read(self.root.join(path))
+        let slot = self.files.get(path)?;
+        let bytes = slot.get_or_init(|| {
+            std::fs::read(self.root.join(path))
                 .ok()
                 .filter(|bytes| bytes.len() as u64 <= MAX_FILE_BYTES)
-                .map(Cow::Owned),
-        }
+        });
+        bytes.as_deref().map(Cow::Borrowed)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -178,5 +183,32 @@ impl FileSet {
 
     pub fn len(&self) -> usize {
         self.files.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn working_tree_contents_are_read_once_and_cached() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("src/lib.rs");
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+        std::fs::write(&file, b"fn first() {}\n").expect("write v1");
+
+        let files = FileSet::working(temp.path(), &["src/lib.rs".to_string()]);
+        assert_eq!(
+            files.contents("src/lib.rs").as_deref(),
+            Some(&b"fn first() {}\n"[..])
+        );
+
+        // Overwrite on disk; cached read must still return the first read without
+        // hitting the filesystem again.
+        std::fs::write(&file, b"fn second() {}\n").expect("write v2");
+        assert_eq!(
+            files.contents("src/lib.rs").as_deref(),
+            Some(&b"fn first() {}\n"[..])
+        );
     }
 }

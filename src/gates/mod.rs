@@ -1041,14 +1041,44 @@ fn in_scope(
     (kept, dropped)
 }
 
+/// Finish an AST gate from a precomputed [`ast::AstRun`] (produced by the
+/// shared multi-rule AST pass) so evidence, summaries and shortening match
+/// [`run_gate`] identically.
+pub fn finish_ast_gate(
+    context: &GateContext<'_>,
+    id: &RecordId,
+    rule: &Rule,
+    query: &str,
+    language: Option<&str>,
+    result: Result<ast::AstRun, String>,
+) -> GateOutcome {
+    let outcome = build_ast_outcome(context, GateOutcome::new(id, rule), query, language, result);
+    if context.mode == RunMode::Scan {
+        outcome
+    } else {
+        outcome.shortened()
+    }
+}
+
 fn run_ast_gate(
     context: &GateContext<'_>,
-    mut outcome: GateOutcome,
+    outcome: GateOutcome,
     rule: &Rule,
     query: &str,
     language: Option<&str>,
 ) -> GateOutcome {
-    match ast::run_query(context.files, query, language, |path| rule.applies_to(path)) {
+    let result = ast::run_query(context.files, query, language, |path| rule.applies_to(path));
+    build_ast_outcome(context, outcome, query, language, result)
+}
+
+fn build_ast_outcome(
+    context: &GateContext<'_>,
+    mut outcome: GateOutcome,
+    query: &str,
+    language: Option<&str>,
+    result: Result<ast::AstRun, String>,
+) -> GateOutcome {
+    match result {
         Err(error) => {
             outcome = outcome.unknown(format!("The AST query is not usable: {error}"));
         }

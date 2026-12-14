@@ -314,7 +314,64 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             ),
         };
         let tree_files: &FileSet = repo_files.as_ref().unwrap_or(&files);
-        let run_rule = |selected: &SelectedRule| {
+        let jobs = request.jobs.unwrap_or_else(default_jobs);
+        // Evaluate AST rules in a shared per-file pass so each source file is
+        // read and tree-sitter-parsed at most once per language, grouped by
+        // the FileSet each rule reads (changed files vs whole tree for
+        // tolerate rules).
+        let precomputed_ast: Vec<std::sync::Mutex<Option<(Result<crate::gates::ast::AstRun, String>, u64)>>> =
+            (0..selection.rules.len())
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
+        let mut primary_ast_indices = Vec::new();
+        let mut tree_ast_indices = Vec::new();
+        for (idx, selected) in selection.rules.iter().enumerate() {
+            if matches!(selected.rule.enforcer, Enforcer::Ast { .. }) {
+                let uses_tree = repo_files.is_some()
+                    && selected.rule.strength == Strength::Tolerate
+                    && selected.rule.tolerated.is_some();
+                if uses_tree {
+                    tree_ast_indices.push(idx);
+                } else {
+                    primary_ast_indices.push(idx);
+                }
+            }
+        }
+        for (ast_files, indices) in [(&files, &primary_ast_indices), (tree_files, &tree_ast_indices)] {
+            if indices.is_empty() {
+                continue;
+            }
+            let started = std::time::Instant::now();
+            let predicates: Vec<_> = indices
+                .iter()
+                .map(|&idx| {
+                    let rule = &selection.rules[idx].rule;
+                    move |path: &str| rule.applies_to(path)
+                })
+                .collect();
+            let specs: Vec<_> = indices
+                .iter()
+                .enumerate()
+                .map(|(pos, &idx)| match &selection.rules[idx].rule.enforcer {
+                    Enforcer::Ast { query, language } => crate::gates::ast::AstQuerySpec {
+                        query,
+                        language: language.as_deref(),
+                        applies: &predicates[pos],
+                    },
+                    _ => unreachable!("filtered to AST rules"),
+                })
+                .collect();
+            let runs = crate::gates::ast::run_queries(ast_files, &specs, jobs);
+            let elapsed = started.elapsed().as_millis() as u64;
+            for (&idx, run) in indices.iter().zip(runs) {
+                *precomputed_ast[idx]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((run, elapsed));
+            }
+        }
+        let indexed_rules: Vec<(usize, &SelectedRule)> =
+            selection.rules.iter().enumerate().collect();
+        let run_rule = |&(idx, selected): &(usize, &SelectedRule)| {
             let tolerated = selected
                 .rule
                 .tolerated
@@ -341,8 +398,28 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                 base: request.base.as_deref(),
             };
             let started = std::time::Instant::now();
-            let mut outcome = crate::gates::run_gate(&context, &selected.id, &selected.rule);
-            let elapsed = started.elapsed().as_millis() as u64;
+            let precomputed = precomputed_ast[idx]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            let (mut outcome, extra_elapsed) = match (&selected.rule.enforcer, precomputed) {
+                (Enforcer::Ast { query, language }, Some((ast_run, batch_ms))) => (
+                    crate::gates::finish_ast_gate(
+                        &context,
+                        &selected.id,
+                        &selected.rule,
+                        query,
+                        language.as_deref(),
+                        ast_run,
+                    ),
+                    batch_ms,
+                ),
+                _ => (
+                    crate::gates::run_gate(&context, &selected.id, &selected.rule),
+                    0,
+                ),
+            };
+            let elapsed = started.elapsed().as_millis() as u64 + extra_elapsed;
             if let Some(tolerated) = tolerated {
                 outcome = outcome.tolerated(tolerated, request.gate_mode == GateMode::Scan);
             }
@@ -368,8 +445,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                 outcome,
             )
         };
-        let jobs = request.jobs.unwrap_or_else(default_jobs);
-        for (result, outcome) in run_in_parallel(&selection.rules, jobs, run_rule) {
+        for (result, outcome) in run_in_parallel(&indexed_rules, jobs, run_rule) {
             results.push(result);
             outcomes.push(outcome);
         }
