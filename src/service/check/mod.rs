@@ -432,7 +432,8 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         // read and tree-sitter-parsed at most once per language, grouped by
         // the FileSet each rule reads (changed files vs whole tree for
         // tolerate rules).
-        let precomputed_ast: Vec<std::sync::Mutex<Option<(Result<crate::gates::ast::AstRun, String>, u64)>>> =
+        type PrecomputedAst = (Result<crate::gates::ast::AstRun, String>, u64);
+        let precomputed_ast: Vec<std::sync::Mutex<Option<PrecomputedAst>>> =
             (0..selection.rules.len())
                 .map(|_| std::sync::Mutex::new(None))
                 .collect();
@@ -450,7 +451,10 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                 }
             }
         }
-        for (ast_files, indices) in [(&files, &primary_ast_indices), (tree_files, &tree_ast_indices)] {
+        for (ast_files, indices) in [
+            (&files, &primary_ast_indices),
+            (tree_files, &tree_ast_indices),
+        ] {
             if indices.is_empty() {
                 continue;
             }
@@ -1399,7 +1403,10 @@ mod parallel_tests {
             ("rule.z-slow", 140),
         ];
         let ids = rules.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        let valid_ids = ids.iter().map(|id| (*id).to_string()).collect::<BTreeSet<_>>();
+        let valid_ids = ids
+            .iter()
+            .map(|id| (*id).to_string())
+            .collect::<BTreeSet<_>>();
 
         // Run 1: empty cache -> dispatches in rulebook order, records durations.
         let hints_1 = read_rule_timings(&cache_path);
@@ -1413,10 +1420,7 @@ mod parallel_tests {
             std::thread::sleep(Duration::from_millis(delay));
             (id, t0.elapsed().as_millis() as u64)
         });
-        assert_eq!(
-            results_1.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-            ids
-        );
+        assert_eq!(results_1.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
         // On run 1, the slow rule at the end was not in the first batch of 2.
         let first_batch_1 = started_1.into_inner().expect("lock");
         assert!(!first_batch_1[..2].contains(&"rule.z-slow"));

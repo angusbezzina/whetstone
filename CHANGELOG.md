@@ -9,6 +9,12 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Added
+
+- **`wh check --exclude-rule <id>`.** Repeatable flag to omit named rules
+  from a check without listing every remaining rule; rejects unknown IDs and
+  overlap with `--rule`. The `--rule` filter limit is raised from 64 to 1024.
+
 ### Changed
 
 - **`wh check` runs rules at once.** A check runs up to one rule per core,
@@ -16,10 +22,30 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
   does not depend on how many ran together. `wh check --jobs <n>` sets the
   number; `--jobs 1` runs them one after another. A check's wall time falls
   from the sum of its rules to about its slowest rule.
+- **Slowest rules dispatch first (LPT).** Prior per-rule timings are cached
+  atomically under `.git/whetstone/` and used to start slow rules first on
+  subsequent parallel checks while keeping output strictly in rulebook order.
+- **`wh check --fixtures` and CI touched-rule fixtures run in parallel.**
+  Rule fixtures and independent command examples share the `--jobs` budget,
+  write fixture evidence atomically, and preserve exact rule and example
+  ordering.
+- **Single-pass AST parsing and cached file reads.** Working-tree reads in
+  `FileSet` are cached per check, and selected AST rules share a parallel
+  per-file pass that parses each in-scope file at most once per language.
+- **Fewer repository walks and batched base-revision suppression reads.**
+  `wh check` builds the repository `FileSet` at most once per run (reused by
+  selection, gates, suppressions and retire candidates) and shares one
+  `git ls-tree` + `git cat-file --batch` pass across all in-scope lint rules
+  when checking against `--base`.
 - **Evidence no longer grows without bound.** After a check, the evidence
   of all but the newest 200 runs under `.git/whetstone/` is removed. A run
   changed in the last two hours is never removed, since another check may
   still be writing it.
+
+### Fixed
+
+- Removed a needless closure borrow in `src/service/change.rs` flagged by
+  Clippy under newer Rust toolchains.
 
 ## [0.29.0] - 2026-12-11
 

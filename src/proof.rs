@@ -579,14 +579,12 @@ fn command_example(
     let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
     let run_id = format!(
         "fixture-{}",
-        &hex(
-            format!(
-                "{}\0{index}\0{}\0{nanos}\0{seq}",
-                id.as_str(),
-                std::process::id()
-            )
-            .as_bytes()
-        )[..12]
+        &hex(format!(
+            "{}\0{index}\0{}\0{nanos}\0{seq}",
+            id.as_str(),
+            std::process::id()
+        )
+        .as_bytes())[..12]
     );
     let scratch = layout.state_root().join("fixtures").join(&run_id);
     let tree = scratch.join("tree");
