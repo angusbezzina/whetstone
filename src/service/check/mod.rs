@@ -6,9 +6,10 @@
 //! every flag of the rules below must as a finding. Every enforcer is
 //! mechanical and runs through `crate::gates`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -97,7 +98,79 @@ pub(crate) fn rules_covering<'a>(
     covering
 }
 
-use crate::execution::{default_jobs, run_in_parallel};
+use crate::execution::{default_jobs, run_in_parallel_ordered};
+
+const RULE_TIMINGS_FILE: &str = "rule-timings.json";
+static TIMINGS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct RuleTimingsCache {
+    version: u8,
+    durations_ms: BTreeMap<String, u64>,
+}
+
+fn rule_timings_path(layout: &ProjectLayout) -> PathBuf {
+    layout.state_root().join(RULE_TIMINGS_FILE)
+}
+
+/// Read prior per-rule `duration_ms` hints for LPT scheduling. Missing or
+/// corrupt cache files degrade silently to an empty map and never block a check.
+fn read_rule_timings(path: &Path) -> BTreeMap<String, u64> {
+    let Ok(bytes) = fs::read(path) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_slice::<RuleTimingsCache>(&bytes)
+        .map(|cache| cache.durations_ms)
+        .unwrap_or_default()
+}
+
+/// Atomically merge new per-rule durations into the timing hint cache, pruning
+/// stale rule IDs not present in `valid_ids`. I/O errors are ignored so caching
+/// never fails a check.
+fn write_rule_timings(
+    path: &Path,
+    measured: impl IntoIterator<Item = (String, u64)>,
+    valid_ids: &BTreeSet<String>,
+) {
+    let mut durations = read_rule_timings(path);
+    for (id, ms) in measured {
+        durations.insert(id, ms);
+    }
+    durations.retain(|id, _| valid_ids.contains(id));
+    let cache = RuleTimingsCache {
+        version: 1,
+        durations_ms: durations,
+    };
+    let Ok(bytes) = serde_json::to_vec(&cache) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let seq = TIMINGS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(
+        ".{RULE_TIMINGS_FILE}.{}.{seq}.tmp",
+        std::process::id()
+    ));
+    if fs::write(&tmp, &bytes).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return;
+    }
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// Longest-Processing-Time-First (LPT) dispatch order: rules with larger prior
+/// `duration_ms` hints start first so slow stragglers overlap with fast rules;
+/// ties and unknown rules preserve rulebook order.
+fn lpt_dispatch_order(ids: &[&str], hints: &BTreeMap<String, u64>) -> Vec<usize> {
+    let mut order = (0..ids.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&idx| (std::cmp::Reverse(hints.get(ids[idx]).copied()), idx));
+    order
+}
 
 fn invalid(summary: &str) -> ServiceResponse {
     unknown_response("check", "invalid-request".into(), summary.into())
@@ -445,10 +518,31 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                 outcome,
             )
         };
-        for (result, outcome) in run_in_parallel(&indexed_rules, jobs, run_rule) {
+        let timings_path = rule_timings_path(layout);
+        let dispatch_order = if jobs > 1 {
+            let hints = read_rule_timings(&timings_path);
+            let rule_ids = selection
+                .rules
+                .iter()
+                .map(|selected| selected.id.as_str())
+                .collect::<Vec<_>>();
+            lpt_dispatch_order(&rule_ids, &hints)
+        } else {
+            (0..indexed_rules.len()).collect()
+        };
+        for (result, outcome) in
+            run_in_parallel_ordered(&indexed_rules, &dispatch_order, jobs, run_rule)
+        {
             results.push(result);
             outcomes.push(outcome);
         }
+        write_rule_timings(
+            &timings_path,
+            outcomes
+                .iter()
+                .map(|outcome| (outcome.id.clone(), outcome.duration_ms)),
+            &selection.rule_ids,
+        );
         crate::gates::prune_evidence(
             &crate::gates::evidence_root(layout),
             &run_id,
@@ -1190,7 +1284,14 @@ fn pushed_mismatch(project: &Path, pushed: &str) -> Option<String> {
 
 #[cfg(test)]
 mod parallel_tests {
-    use super::run_in_parallel;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use crate::execution::{run_in_parallel, run_in_parallel_ordered};
+
+    use super::{lpt_dispatch_order, read_rule_timings, write_rule_timings};
 
     #[test]
     fn results_come_back_in_the_items_order_whatever_the_job_count() {
@@ -1199,7 +1300,7 @@ mod parallel_tests {
             let results = run_in_parallel(&items, jobs, |item| {
                 // Later items finish first, so completion order differs from
                 // item order.
-                std::thread::sleep(std::time::Duration::from_millis(40 - item));
+                std::thread::sleep(Duration::from_millis(40 - item));
                 item * 2
             });
             assert_eq!(
@@ -1211,14 +1312,13 @@ mod parallel_tests {
 
     #[test]
     fn rules_run_at_once_up_to_the_job_count() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let running = AtomicUsize::new(0);
         let most = AtomicUsize::new(0);
         let items = vec![(); 12];
         run_in_parallel(&items, 4, |_| {
             let now = running.fetch_add(1, Ordering::SeqCst) + 1;
             most.fetch_max(now, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(30));
             running.fetch_sub(1, Ordering::SeqCst);
         });
         assert!(most.load(Ordering::SeqCst) <= 4);
@@ -1229,5 +1329,111 @@ mod parallel_tests {
     fn no_items_runs_nothing() {
         let results = run_in_parallel(&Vec::<u8>::new(), 8, |_| 1);
         assert!(results.is_empty());
+    }
+
+    #[test]
+    fn lpt_dispatch_order_puts_slowest_known_rules_first_and_keeps_unknown_order() {
+        let ids = ["rule.a", "rule.b", "rule.c", "rule.d", "rule.e"];
+        let hints = BTreeMap::from([
+            ("rule.b".to_string(), 50),
+            ("rule.d".to_string(), 500),
+            ("rule.e".to_string(), 50),
+        ]);
+        // d (500) first, then b & e (50, tie broken by rulebook order), then
+        // unknown a & c in rulebook order.
+        assert_eq!(lpt_dispatch_order(&ids, &hints), vec![3, 1, 4, 0, 2]);
+    }
+
+    #[test]
+    fn lpt_starts_slow_last_rule_first_on_second_run_and_keeps_rulebook_output_order() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cache_path = temp.path().join("rule-timings.json");
+        let rules: [(&str, u64); 4] = [
+            ("rule.a", 25),
+            ("rule.b", 25),
+            ("rule.c", 25),
+            ("rule.z-slow", 140),
+        ];
+        let ids = rules.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        let valid_ids = ids.iter().map(|id| (*id).to_string()).collect::<BTreeSet<_>>();
+
+        // Run 1: empty cache -> dispatches in rulebook order, records durations.
+        let hints_1 = read_rule_timings(&cache_path);
+        assert!(hints_1.is_empty());
+        let order_1 = lpt_dispatch_order(&ids, &hints_1);
+        assert_eq!(order_1, vec![0, 1, 2, 3]);
+        let started_1 = Mutex::new(Vec::new());
+        let results_1 = run_in_parallel_ordered(&rules, &order_1, 2, |&(id, delay)| {
+            started_1.lock().expect("lock").push(id);
+            let t0 = std::time::Instant::now();
+            std::thread::sleep(Duration::from_millis(delay));
+            (id, t0.elapsed().as_millis() as u64)
+        });
+        assert_eq!(
+            results_1.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            ids
+        );
+        // On run 1, the slow rule at the end was not in the first batch of 2.
+        let first_batch_1 = started_1.into_inner().expect("lock");
+        assert!(!first_batch_1[..2].contains(&"rule.z-slow"));
+
+        write_rule_timings(
+            &cache_path,
+            results_1.iter().map(|&(id, ms)| (id.to_string(), ms)),
+            &valid_ids,
+        );
+
+        // Run 2: cache populated -> slow last rule is scheduled at position 0,
+        // starts in the first batch alongside fast rules, and finishes faster
+        // while outputs stay strictly in rulebook order.
+        let hints_2 = read_rule_timings(&cache_path);
+        let order_2 = lpt_dispatch_order(&ids, &hints_2);
+        assert_eq!(order_2[0], 3, "slowest rule must dispatch first");
+        let started_2 = Mutex::new(Vec::new());
+        let finished_2 = Mutex::new(Vec::new());
+        let results_2 = run_in_parallel_ordered(&rules, &order_2, 2, |&(id, delay)| {
+            started_2.lock().expect("lock").push(id);
+            std::thread::sleep(Duration::from_millis(delay));
+            finished_2.lock().expect("lock").push(id);
+            id
+        });
+        assert_eq!(results_2, ids);
+        let first_batch_2 = started_2.into_inner().expect("lock");
+        assert!(
+            first_batch_2[..2].contains(&"rule.z-slow"),
+            "expected rule.z-slow in initial batch, got {first_batch_2:?}"
+        );
+        let completed_2 = finished_2.into_inner().expect("lock");
+        // All three fast rules complete on worker 2 while rule.z-slow runs on
+        // worker 1, proving overlap that reduces makespan to ~max(slow).
+        assert_eq!(completed_2.last(), Some(&"rule.z-slow"));
+    }
+
+    #[test]
+    fn timing_cache_tolerates_missing_or_corrupt_file_and_prunes_stale_rules() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("rule-timings.json");
+
+        assert!(read_rule_timings(&path).is_empty());
+
+        std::fs::write(&path, "{not valid json").expect("corrupt write");
+        assert!(read_rule_timings(&path).is_empty());
+
+        let keep = BTreeSet::from(["rule.keep".to_string()]);
+        write_rule_timings(
+            &path,
+            [
+                ("rule.keep".to_string(), 120),
+                ("rule.stale".to_string(), 999),
+            ],
+            &keep,
+        );
+        let loaded = read_rule_timings(&path);
+        assert_eq!(loaded, BTreeMap::from([("rule.keep".to_string(), 120)]));
+
+        for entry in std::fs::read_dir(temp.path()).expect("dir").flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(!name.ends_with(".tmp"), "stray temp file: {name}");
+        }
     }
 }
