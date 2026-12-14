@@ -9,6 +9,8 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-14
+
 ### Added
 
 - **`wh check --exclude-rule <id>`.** Repeatable flag to omit named rules
