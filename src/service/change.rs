@@ -1347,7 +1347,7 @@ fn duplicate_made(root: &Path, after: &Rulebook) -> Option<(String, String)> {
         .collect::<Vec<_>>()
     };
     let before = rulebook::load(root).ok();
-    let held = before.as_ref().map(&pairs).unwrap_or_default();
+    let held = before.as_ref().map(pairs).unwrap_or_default();
     // A rule the change leaves exactly as it was is the one holding the
     // check; the other is the one the change drafts or edits.
     let unchanged = |id: &str| {
