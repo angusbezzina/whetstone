@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -157,36 +158,162 @@ pub fn runs_a_command(rule: &Rule) -> bool {
         && rule.examples.iter().any(|example| runnable(rule, example))
 }
 
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// Run every fixture of `rule`: AST examples in memory, command examples in
 /// a scratch directory. A command rule's report is kept as evidence.
 pub fn run(layout: &ProjectLayout, id: &RecordId, rule: &Rule, digest: &str) -> FixtureReport {
-    match &rule.enforcer {
-        Enforcer::Rubric { .. } => judged(id.as_str(), rule),
-        Enforcer::Ast { query, language } => {
-            run_ast_examples(id.as_str(), rule, query, language.as_deref())
-        }
-        _ => {
-            let runs = rule
-                .examples
-                .iter()
-                .enumerate()
-                .filter(|(_, example)| runnable(rule, example))
-                .map(|(index, example)| command_example(layout, id, rule, index, example))
-                .collect::<Vec<_>>();
-            let mut report = summarise(id.as_str(), rule, runs);
-            if runs_a_command(rule) {
-                let path = evidence_path(layout, rule, digest);
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                report.evidence = Some(path.display().to_string());
-                if let Ok(text) = serde_json::to_vec_pretty(&report) {
-                    let _ = std::fs::write(&path, text);
+    run_with_jobs(layout, id, rule, digest, crate::execution::default_jobs())
+}
+
+/// Run every fixture of `rule` with at most `jobs` concurrent command examples.
+pub fn run_with_jobs(
+    layout: &ProjectLayout,
+    id: &RecordId,
+    rule: &Rule,
+    digest: &str,
+    jobs: usize,
+) -> FixtureReport {
+    run_many(layout, &[(id, rule, digest)], jobs)
+        .into_iter()
+        .next()
+        .expect("one rule produces one report")
+}
+
+/// Run the fixtures of every rule in `rules` under a single `jobs` concurrency
+/// budget, parallelizing both across rules and across independent command
+/// examples while returning reports strictly in `rules` order (and examples in
+/// each rule's example index order).
+pub fn run_many(
+    layout: &ProjectLayout,
+    rules: &[(&RecordId, &Rule, &str)],
+    jobs: usize,
+) -> Vec<FixtureReport> {
+    if rules.is_empty() {
+        return Vec::new();
+    }
+    enum WorkUnit<'a> {
+        Ast {
+            rule_idx: usize,
+            query: &'a str,
+            language: Option<&'a str>,
+        },
+        CommandExample {
+            rule_idx: usize,
+            example_idx: usize,
+            example: &'a RuleExample,
+        },
+    }
+    enum WorkOutput {
+        Report(usize, FixtureReport),
+        Example(usize, ExampleRun),
+    }
+
+    let mut reports: Vec<Option<FixtureReport>> = vec![None; rules.len()];
+    let mut command_examples: Vec<Vec<ExampleRun>> = vec![Vec::new(); rules.len()];
+    let mut units = Vec::new();
+
+    for (rule_idx, (id, rule, _)) in rules.iter().enumerate() {
+        match &rule.enforcer {
+            Enforcer::Rubric { .. } => {
+                reports[rule_idx] = Some(judged(id.as_str(), rule));
+            }
+            Enforcer::Ast { query, language } => {
+                units.push(WorkUnit::Ast {
+                    rule_idx,
+                    query,
+                    language: language.as_deref(),
+                });
+            }
+            _ => {
+                for (example_idx, example) in rule.examples.iter().enumerate() {
+                    if runnable(rule, example) {
+                        units.push(WorkUnit::CommandExample {
+                            rule_idx,
+                            example_idx,
+                            example,
+                        });
+                    }
                 }
             }
-            report
         }
     }
+
+    let outputs = crate::execution::run_in_parallel(&units, jobs, |unit| match unit {
+        WorkUnit::Ast {
+            rule_idx,
+            query,
+            language,
+        } => {
+            let (id, rule, _) = rules[*rule_idx];
+            WorkOutput::Report(
+                *rule_idx,
+                run_ast_examples(id.as_str(), rule, query, *language),
+            )
+        }
+        WorkUnit::CommandExample {
+            rule_idx,
+            example_idx,
+            example,
+        } => {
+            let (id, rule, _) = rules[*rule_idx];
+            WorkOutput::Example(
+                *rule_idx,
+                command_example(layout, id, rule, *example_idx, example),
+            )
+        }
+    });
+
+    for output in outputs {
+        match output {
+            WorkOutput::Report(rule_idx, report) => reports[rule_idx] = Some(report),
+            WorkOutput::Example(rule_idx, example_run) => {
+                command_examples[rule_idx].push(example_run);
+            }
+        }
+    }
+
+    for (rule_idx, (id, rule, digest)) in rules.iter().enumerate() {
+        if reports[rule_idx].is_some() {
+            continue;
+        }
+        let runs = std::mem::take(&mut command_examples[rule_idx]);
+        let mut report = summarise(id.as_str(), rule, runs);
+        if runs_a_command(rule) {
+            let path = evidence_path(layout, rule, digest);
+            report.evidence = Some(path.display().to_string());
+            if let Ok(text) = serde_json::to_vec_pretty(&report) {
+                let _ = write_atomic(&path, &text);
+            }
+        }
+        reports[rule_idx] = Some(report);
+    }
+
+    reports
+        .into_iter()
+        .map(|report| report.expect("every rule produced a report"))
+        .collect()
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("fixture");
+    let tmp = path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    if let Err(error) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// What a read shows, spawning nothing: AST fixtures run in memory; a
@@ -449,9 +576,17 @@ fn command_example(
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
+    let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
     let run_id = format!(
         "fixture-{}",
-        &hex(format!("{}\0{index}\0{}\0{nanos}", id.as_str(), std::process::id()).as_bytes())[..12]
+        &hex(
+            format!(
+                "{}\0{index}\0{}\0{nanos}\0{seq}",
+                id.as_str(),
+                std::process::id()
+            )
+            .as_bytes()
+        )[..12]
     );
     let scratch = layout.state_root().join("fixtures").join(&run_id);
     let tree = scratch.join("tree");
@@ -880,5 +1015,163 @@ mod tests {
             ]),
         );
         assert_eq!(run_ast("rule.case", &rule).state, ProofState::Proven);
+    }
+
+    #[cfg(unix)]
+    fn init_git_repo() -> (tempfile::TempDir, ProjectLayout) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(temp.path())
+            .args(["init", "--quiet"])
+            .status()
+            .expect("git init");
+        assert!(status.success(), "git init failed");
+        let layout = ProjectLayout::resolve(temp.path()).expect("layout");
+        (temp, layout)
+    }
+
+    #[cfg(unix)]
+    fn command_rule(command: &str, examples: serde_json::Value) -> Rule {
+        serde_json::from_value(json!({
+            "schema": "whetstone.rule.v2",
+            "statement": "A command rule.",
+            "rationale": "Because.",
+            "strength": "must",
+            "enforcer": {"kind": "validator", "command": command},
+            "examples": examples,
+            "source": {"kind": "owner"},
+        }))
+        .expect("rule")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parallel_fixture_runs_match_serial_ordering_and_respect_jobs_bound() {
+        let (temp, layout) = init_git_repo();
+        let root = temp.path();
+        let tracker = root.join(".tracker");
+        let active_dir = tracker.join("active");
+        let counts_log = tracker.join("counts.log");
+        std::fs::create_dir_all(&active_dir).expect("active dir");
+        std::fs::create_dir_all(root.join("whetstone/checks")).expect("checks dir");
+
+        // Script records concurrent execution count, sleeps per input delay, and
+        // fails iff the file contains "BAD".
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+target=$(head -n 1 "$WH_PATHS")
+delay=$(head -n 1 "$target")
+marker="{active}/$$"
+: > "$marker"
+count=$(ls -1 "{active}" | wc -l | tr -d ' ')
+printf '%s\n' "$count" >> "{log}"
+sleep "$delay"
+rm -f "$marker"
+if grep -q "BAD" "$target"; then
+    printf '%s:1: bad token\n' "$target"
+    exit 1
+fi
+exit 0
+"#,
+            active = active_dir.display(),
+            log = counts_log.display(),
+        );
+        std::fs::write(root.join("whetstone/checks/check.sh"), script).expect("write script");
+
+        let mut owned_rules = Vec::new();
+        for idx in 0..4usize {
+            let id = RecordId::new(format!("rule.cmd-{idx}")).expect("id");
+            // Earlier rules sleep longer so later ones finish first under parallelism.
+            let delay = format!("0.0{}", 9 - idx * 2);
+            let rule = command_rule(
+                "sh whetstone/checks/check.sh",
+                json!([
+                    {"input": format!("{delay}\nBAD\n"), "expected": "flag", "reason": "Flags.", "path": format!("src/f{idx}_bad.txt")},
+                    {"input": format!("{delay}\nOK\n"), "expected": "pass", "reason": "Passes.", "path": format!("src/f{idx}_ok.txt")},
+                ]),
+            );
+            let digest = format!("sha256:{idx:064x}");
+            owned_rules.push((id, rule, digest));
+        }
+
+        let specs = owned_rules
+            .iter()
+            .map(|(id, rule, digest)| (id, rule, digest.as_str()))
+            .collect::<Vec<_>>();
+
+        let serial = run_many(&layout, &specs, 1);
+        let _ = std::fs::remove_file(&counts_log);
+
+        let parallel = run_many(&layout, &specs, 3);
+
+        // Strip elapsed seconds from pass summaries before comparing exact output shape.
+        let normalize = |reports: &[FixtureReport]| {
+            reports
+                .iter()
+                .map(|r| {
+                    let examples = r
+                        .examples
+                        .iter()
+                        .map(|e| {
+                            (
+                                e.index,
+                                e.expected,
+                                e.actual,
+                                e.holds,
+                                e.path.clone(),
+                                e.location.clone(),
+                                e.matched.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    (
+                        r.rule.clone(),
+                        r.state,
+                        r.summary.clone(),
+                        r.counts.clone(),
+                        examples,
+                        r.evidence.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(normalize(&parallel), normalize(&serial));
+        for report in &parallel {
+            assert_eq!(report.state, ProofState::Proven);
+            assert_eq!(report.examples.len(), 2);
+            assert_eq!(report.examples[0].index, 0);
+            assert_eq!(report.examples[1].index, 1);
+            let evidence = report.evidence.as_deref().expect("evidence path");
+            let parsed: FixtureReport =
+                serde_json::from_slice(&std::fs::read(evidence).expect("read evidence"))
+                    .expect("valid json evidence");
+            assert_eq!(parsed.rule, report.rule);
+        }
+
+        // Verify no stray .tmp files were left in the fixtures evidence dir.
+        let fixtures_dir = layout.state_root().join("fixtures");
+        for entry in std::fs::read_dir(&fixtures_dir)
+            .expect("fixtures dir")
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(!name.ends_with(".tmp"), "stray temp file: {name}");
+        }
+
+        // Verify concurrency reached >= 2 and never exceeded jobs (3).
+        let recorded = std::fs::read_to_string(&counts_log)
+            .expect("counts log")
+            .lines()
+            .filter_map(|line| line.trim().parse::<usize>().ok())
+            .collect::<Vec<_>>();
+        let peak = recorded.iter().copied().max().unwrap_or(0);
+        assert!(peak >= 2, "expected concurrent fixture runs, peak={peak}");
+        assert!(
+            peak <= 3,
+            "concurrency exceeded jobs bound (3), peak={peak}"
+        );
     }
 }

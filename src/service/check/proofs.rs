@@ -31,23 +31,21 @@ pub(crate) struct FixtureGate {
     pub(crate) fixtures: FixtureReport,
 }
 
-/// The fixtures of `rules`, run now.
+/// The fixtures of `rules`, run now with at most `jobs` concurrent work items.
 pub(crate) fn run(
     layout: &ProjectLayout,
     rulebook_line: &dyn Fn(&str) -> usize,
     rules: &[&SelectedRule],
+    jobs: usize,
 ) -> Vec<FixtureGate> {
-    rules
+    let specs = rules
         .iter()
-        .map(|selected| {
-            let report = proof::run(
-                layout,
-                &selected.id,
-                &selected.rule,
-                selected.digest.as_str(),
-            );
-            gate(selected, report, rulebook_line)
-        })
+        .map(|selected| (&selected.id, &selected.rule, selected.digest.as_str()))
+        .collect::<Vec<_>>();
+    proof::run_many(layout, &specs, jobs)
+        .into_iter()
+        .zip(rules.iter())
+        .map(|(report, selected)| gate(selected, report, rulebook_line))
         .collect()
 }
 
@@ -113,10 +111,11 @@ pub(crate) fn fixtures_response(
     layout: &ProjectLayout,
     rulebook: &Rulebook,
     rules: &[SelectedRule],
+    jobs: usize,
 ) -> ServiceResponse {
     let started = Instant::now();
     let finder = line_finder(layout.project_root());
-    let gates = run(layout, &finder, &rules.iter().collect::<Vec<_>>());
+    let gates = run(layout, &finder, &rules.iter().collect::<Vec<_>>(), jobs);
     let seconds = started.elapsed().as_secs_f64();
     let state = state(&gates, true);
     let proven = gates.iter().filter(|gate| gate.proof.is_proven()).count();

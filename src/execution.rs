@@ -32,6 +32,71 @@ pub(crate) struct RunResult {
     pub(crate) timed_out: bool,
 }
 
+/// How many tasks a check runs at once when the request names no number:
+/// one per available core, at most eight, since most rules start a process
+/// and some of those start their own workers.
+pub(crate) fn default_jobs() -> usize {
+    thread::available_parallelism().map_or(1, |cores| cores.get().min(8))
+}
+
+/// Runs `run` over every item on up to `jobs` threads and returns the
+/// results in the items' order, so the report reads the same however many
+/// threads ran it.
+pub(crate) fn run_in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    jobs: usize,
+    run: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let order = (0..items.len()).collect::<Vec<_>>();
+    run_in_parallel_ordered(items, &order, jobs, run)
+}
+
+/// Runs `run` over every item in `order` dispatch order (a permutation of
+/// `0..items.len()`) on up to `jobs` threads, returning results strictly in
+/// `items` order (`0..items.len()`).
+pub(crate) fn run_in_parallel_ordered<T: Sync, R: Send>(
+    items: &[T],
+    order: &[usize],
+    jobs: usize,
+    run: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    debug_assert_eq!(order.len(), items.len());
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let jobs = jobs.clamp(1, items.len());
+    if jobs == 1 {
+        let mut slots = (0..items.len()).map(|_| None).collect::<Vec<Option<R>>>();
+        for &index in order {
+            slots[index] = Some(run(&items[index]));
+        }
+        return slots
+            .into_iter()
+            .map(|slot| slot.expect("every item ran"))
+            .collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots = std::sync::Mutex::new((0..items.len()).map(|_| None).collect::<Vec<Option<R>>>());
+    thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| loop {
+                let pos = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&index) = order.get(pos) else { break };
+                let result = run(&items[index]);
+                slots
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = Some(result);
+            });
+        }
+    });
+    slots
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .into_iter()
+        .map(|slot| slot.expect("every item ran"))
+        .collect()
+}
+
 /// Run a literal argv (no shell) with a cleared environment, a process
 /// group, a wall-clock bound and bounded output capture.
 pub(crate) fn run_bounded(

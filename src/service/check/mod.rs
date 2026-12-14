@@ -97,46 +97,7 @@ pub(crate) fn rules_covering<'a>(
     covering
 }
 
-/// How many rules a check runs at once when the request names no number:
-/// one per available core, at most eight, since most rules start a process
-/// and some of those start their own workers.
-fn default_jobs() -> usize {
-    std::thread::available_parallelism().map_or(1, |cores| cores.get().min(8))
-}
-
-/// Runs `run` over every item on up to `jobs` threads and returns the
-/// results in the items' order, so the report reads the same however many
-/// threads ran it.
-fn run_in_parallel<T: Sync, R: Send>(
-    items: &[T],
-    jobs: usize,
-    run: impl Fn(&T) -> R + Sync,
-) -> Vec<R> {
-    let jobs = jobs.clamp(1, items.len().max(1));
-    if jobs == 1 {
-        return items.iter().map(run).collect();
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots = std::sync::Mutex::new((0..items.len()).map(|_| None).collect::<Vec<Option<R>>>());
-    std::thread::scope(|scope| {
-        for _ in 0..jobs {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(item) = items.get(index) else { break };
-                let result = run(item);
-                slots
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = Some(result);
-            });
-        }
-    });
-    slots
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .into_iter()
-        .map(|slot| slot.expect("every item ran"))
-        .collect()
-}
+use crate::execution::{default_jobs, run_in_parallel};
 
 fn invalid(summary: &str) -> ServiceResponse {
     unknown_response("check", "invalid-request".into(), summary.into())
@@ -286,7 +247,8 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                 "No rule is selected, so no fixture ran, which is not a pass.".into(),
             );
         }
-        return proofs::fixtures_response(request_id, layout, &rulebook, &proving);
+        let jobs = request.jobs.unwrap_or_else(default_jobs);
+        return proofs::fixtures_response(request_id, layout, &rulebook, &proving, jobs);
     }
     let snapshot = match compute_check_snapshot(&project, &request.rules) {
         Ok(snapshot) => snapshot,
@@ -561,7 +523,8 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
     if let (Some(layout), true) = (layout.as_ref(), request.ci) {
         let started = std::time::Instant::now();
         let finder = proofs::line_finder(&project);
-        let gates = proofs::run(layout, &finder, &to_prove);
+        let jobs = request.jobs.unwrap_or_else(default_jobs);
+        let gates = proofs::run(layout, &finder, &to_prove, jobs);
         proofs::fold(&mut response, gates, started.elapsed().as_secs_f64());
     }
     response
