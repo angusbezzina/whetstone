@@ -305,6 +305,9 @@ enum Command {
         /// Run only this rule (repeatable).
         #[arg(long = "rule")]
         rules: Vec<String>,
+        /// Skip this rule (repeatable).
+        #[arg(long = "exclude-rule", value_name = "RULE")]
+        exclude_rules: Vec<String>,
         /// Run the rules that apply to what changed.
         #[arg(long, conflicts_with_all = ["scan", "staged"])]
         changed: bool,
@@ -721,6 +724,7 @@ pub fn run() -> i32 {
             project_dir,
             request_id,
             rules,
+            exclude_rules,
             changed,
             base,
             staged,
@@ -753,6 +757,7 @@ pub fn run() -> i32 {
                 project_dir,
                 request_id,
                 rules,
+                exclude_rules,
                 gate_mode: if staged || hook == Some(CheckHookArg::PreCommit) {
                     GateMode::Staged
                 } else if scan {

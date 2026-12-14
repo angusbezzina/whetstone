@@ -16,6 +16,7 @@ use super::check::SnapshotBinding;
 pub(crate) fn compute_check_snapshot(
     project: &Path,
     rules: &[String],
+    exclude_rules: &[String],
 ) -> Result<SnapshotBinding, String> {
     let code_tree = super::check::code_tree_digest(project, &[PathBuf::from(".")])
         .map_err(|error| format!("The code snapshot could not be bound safely: {error}"))?;
@@ -25,10 +26,18 @@ pub(crate) fn compute_check_snapshot(
         .map_err(|error| format!("The policy snapshot could not be bound safely: {error}"))?;
     let checker_bundle = checker_bundle_digest()
         .map_err(|error| format!("The compiled checker could not be content-bound: {error}"))?;
-    let scope = digest_json(&json!({
-        "project": project.to_string_lossy(),
-        "rules": rules,
-    }));
+    let scope = if exclude_rules.is_empty() {
+        digest_json(&json!({
+            "project": project.to_string_lossy(),
+            "rules": rules,
+        }))
+    } else {
+        digest_json(&json!({
+            "project": project.to_string_lossy(),
+            "rules": rules,
+            "exclude_rules": exclude_rules,
+        }))
+    };
     let environment = digest_json(&json!({
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,

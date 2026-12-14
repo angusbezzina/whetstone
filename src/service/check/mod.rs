@@ -172,23 +172,37 @@ fn lpt_dispatch_order(ids: &[&str], hints: &BTreeMap<String, u64>) -> Vec<usize>
     order
 }
 
+const MAX_RULE_FILTERS: usize = 1024;
+
 fn invalid(summary: &str) -> ServiceResponse {
     unknown_response("check", "invalid-request".into(), summary.into())
 }
 
 pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
-    if request.rules.len() > 64 {
-        return invalid("A check accepts at most 64 rule filters.");
+    if request.rules.len() > MAX_RULE_FILTERS || request.exclude_rules.len() > MAX_RULE_FILTERS {
+        return invalid(&format!(
+            "A check accepts at most {MAX_RULE_FILTERS} rule filters."
+        ));
     }
     if request
         .rules
         .iter()
+        .chain(request.exclude_rules.iter())
         .any(|rule| rule.is_empty() || rule.len() > 256)
         || request
             .timeout_seconds
             .is_some_and(|seconds| seconds == 0 || seconds > 3_600)
     {
         return invalid("A check input exceeds its bound or contains an invalid rule or timeout.");
+    }
+    if let Some(overlap) = request
+        .exclude_rules
+        .iter()
+        .find(|excluded| request.rules.iter().any(|included| included == *excluded))
+    {
+        return invalid(&format!(
+            "{overlap} cannot be passed to both --rule and --exclude-rule."
+        ));
     }
     // CI sends the all-zero sha for a branch's first push: no base.
     if request
@@ -245,7 +259,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             return unknown_response("check", request_id, reason);
         }
     }
-    let files = match request.gate_mode {
+    let staged_files = match request.gate_mode {
         GateMode::Staged => match FileSet::staged(&project) {
             Ok(files) => files,
             Err(error) => {
@@ -258,16 +272,17 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         },
         _ => FileSet::default(),
     };
-    let selection = match select_rules(&rulebook, &project, &request, &files) {
+    let mut cached_repo_files: Option<FileSet> = None;
+    let selection = match select_rules(
+        &rulebook,
+        &project,
+        &request,
+        &staged_files,
+        &mut cached_repo_files,
+    ) {
         Ok(selection) => selection,
         Err(summary) => return unknown_response("check", request_id, summary),
     };
-    let files = match request.gate_mode {
-        GateMode::Staged => files,
-        GateMode::Changed => FileSet::working(&project, &selection.changed_paths),
-        _ => FileSet::repository(&project).unwrap_or_default(),
-    }
-    .retain(|path| !crate::wire::is_generated(path));
     // CI proves the rules a change touched: their fixtures run beside the
     // code's gates.
     let to_prove = match (request.fixtures, request.ci, request.base.as_deref()) {
@@ -323,7 +338,31 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         let jobs = request.jobs.unwrap_or_else(default_jobs);
         return proofs::fixtures_response(request_id, layout, &rulebook, &proving, jobs);
     }
-    let snapshot = match compute_check_snapshot(&project, &request.rules) {
+    // Build the working FileSet and at most one repository FileSet for the
+    // entire check (reused by gates, coverage, suppressions and retire).
+    let files = match request.gate_mode {
+        GateMode::Staged => staged_files.retain(|path| !crate::wire::is_generated(path)),
+        GateMode::Changed => FileSet::working(&project, &selection.changed_paths)
+            .retain(|path| !crate::wire::is_generated(path)),
+        GateMode::All | GateMode::Scan => cached_repo_files.take().unwrap_or_else(|| {
+            FileSet::repository(&project)
+                .unwrap_or_default()
+                .retain(|path| !crate::wire::is_generated(path))
+        }),
+    };
+    let repo_files = match request.gate_mode {
+        GateMode::All | GateMode::Scan => None,
+        _ if !selection.rules.is_empty() || request.gate_mode == GateMode::Changed => {
+            Some(cached_repo_files.take().unwrap_or_else(|| {
+                FileSet::repository(&project)
+                    .unwrap_or_default()
+                    .retain(|path| !crate::wire::is_generated(path))
+            }))
+        }
+        _ => None,
+    };
+    let tree_files: &FileSet = repo_files.as_ref().unwrap_or(&files);
+    let snapshot = match compute_check_snapshot(&project, &request.rules, &request.exclude_rules) {
         Ok(snapshot) => snapshot,
         Err(error) => return unknown_response("check", request_id, error),
     };
@@ -375,19 +414,20 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             GateMode::Changed => crate::gates::RunMode::Changed,
             GateMode::All => crate::gates::RunMode::All,
         };
-        // Walk the repository file list once to compute accurate per-gate
-        // `files_in_scope`, lint `suppression_count`, and tolerate counts with
-        // zero redundant filesystem walks.
-        let repo_files = match request.gate_mode {
-            GateMode::All | GateMode::Scan => None,
-            _ => Some(
-                FileSet::repository(&project)
-                    .unwrap_or_default()
-                    .retain(|path| !crate::wire::is_generated(path)),
-            ),
-        };
-        let tree_files: &FileSet = repo_files.as_ref().unwrap_or(&files);
         let jobs = request.jobs.unwrap_or_else(default_jobs);
+        // Batch base-revision suppression counts in a single git ls-tree +
+        // git cat-file --batch pass across all in-scope lint rules.
+        let base_suppressions: Vec<Option<usize>> = match request.base.as_deref() {
+            Some(base) => {
+                let rule_refs = selection
+                    .rules
+                    .iter()
+                    .map(|selected| &selected.rule)
+                    .collect::<Vec<_>>();
+                crate::suppressions::counts_at_revision(&project, base, &rule_refs)
+            }
+            None => vec![None; selection.rules.len()],
+        };
         // Evaluate AST rules in a shared per-file pass so each source file is
         // read and tree-sitter-parsed at most once per language, grouped by
         // the FileSet each rule reads (changed files vs whole tree for
@@ -504,14 +544,10 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
                 .unwrap_or_else(|| outcome.failures.len() + outcome.omitted);
             outcome.suppression_count =
                 crate::suppressions::count_in_fileset(&selected.rule, tree_files);
-            if let (Some(current), Some(base)) =
-                (outcome.suppression_count, request.base.as_deref())
+            if let (Some(current), Some(before)) =
+                (outcome.suppression_count, base_suppressions[idx])
             {
-                if let Some(before) =
-                    crate::suppressions::count_at_revision(&project, base, &selected.rule)
-                {
-                    outcome.suppression_delta = Some(current as i64 - before as i64);
-                }
+                outcome.suppression_delta = Some(current as i64 - before as i64);
             }
             (
                 gate_result(selected, &rulebook.revision, &outcome, &run_id),
@@ -637,7 +673,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
     // never enter findings.json.
     let retire_candidates = coverage
         .is_some()
-        .then(|| crate::retire::for_repository(&project, &rulebook));
+        .then(|| crate::retire::in_files(&project, &rulebook, tree_files));
     if let Some(sentence) = retire_candidates
         .as_deref()
         .and_then(crate::retire::sentence)
@@ -973,7 +1009,7 @@ fn attach_findings(response: &mut ServiceResponse, scan: Option<&findings::Scan>
 }
 
 fn selection_json(request: &CheckRequest, selection: &Selection) -> Value {
-    json!({
+    let mut object = json!({
         // A scan's mode keeps the name hosts already compare against.
         "mode": match request.gate_mode {
             GateMode::Scan => "sweep".to_string(),
@@ -984,7 +1020,11 @@ fn selection_json(request: &CheckRequest, selection: &Selection) -> Value {
         "in_scope": selection.in_scope,
         "changed_paths": selection.changed_paths,
         "base": request.base,
-    })
+    });
+    if !request.exclude_rules.is_empty() {
+        object["excluded_rules"] = json!(request.exclude_rules);
+    }
+    object
 }
 
 fn next_actions(state: ServiceState, outcomes: &[GateOutcome]) -> Vec<String> {
@@ -1096,10 +1136,10 @@ pub(crate) fn select_rules(
     project: &Path,
     request: &CheckRequest,
     staged: &FileSet,
+    cached_repo_files: &mut Option<FileSet>,
 ) -> Result<Selection, String> {
     let mut entries = rulebook.rules.iter().collect::<Vec<_>>();
     entries.sort_by(|left, right| left.id.cmp(&right.id));
-    let mut repository = None::<Vec<String>>;
     let mut selection = Selection {
         rule_ids: entries
             .iter()
@@ -1111,12 +1151,18 @@ pub(crate) fn select_rules(
         if let Some(name) = request
             .rules
             .iter()
+            .chain(request.exclude_rules.iter())
             .find(|name| !selection.rule_ids.contains(name.as_str()))
         {
             return Err(format!("{name} is not a rule in {RULEBOOK_PATH}."));
         }
     }
     let named = request.rules.iter().cloned().collect::<BTreeSet<_>>();
+    let excluded = request
+        .exclude_rules
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
     let mut wanted: Option<BTreeSet<String>> = (!named.is_empty()).then_some(named);
     match request.gate_mode {
         GateMode::Staged => {
@@ -1137,6 +1183,7 @@ pub(crate) fn select_rules(
                 .iter()
                 .filter(|entry| {
                     entry.rule.strength == Strength::Tolerate
+                        && !excluded.contains(entry.id.as_str())
                         && wanted
                             .as_ref()
                             .map_or(true, |named| named.contains(entry.id.as_str()))
@@ -1164,6 +1211,9 @@ pub(crate) fn select_rules(
             .collect();
     }
     for entry in entries {
+        if excluded.contains(entry.id.as_str()) {
+            continue;
+        }
         if wanted
             .as_ref()
             .is_some_and(|wanted| !wanted.contains(entry.id.as_str()))
@@ -1181,21 +1231,15 @@ pub(crate) fn select_rules(
                     .filter(|path| covers(&entry.rule, path))
                     .cloned()
                     .collect::<Vec<_>>(),
-                GateMode::All | GateMode::Scan => repository
+                GateMode::All | GateMode::Scan => cached_repo_files
                     .get_or_insert_with(|| {
                         FileSet::repository(project)
-                            .map(|files| {
-                                files
-                                    .paths()
-                                    .filter(|path| !crate::wire::is_generated(path))
-                                    .map(str::to_owned)
-                                    .collect()
-                            })
                             .unwrap_or_default()
+                            .retain(|path| !crate::wire::is_generated(path))
                     })
-                    .iter()
+                    .paths()
                     .filter(|path| entry.rule.applies_to(path))
-                    .cloned()
+                    .map(str::to_owned)
                     .collect::<Vec<_>>(),
             };
             matched_paths.sort();
@@ -1435,5 +1479,174 @@ mod parallel_tests {
             let name = entry.file_name().to_string_lossy().into_owned();
             assert!(!name.ends_with(".tmp"), "stray temp file: {name}");
         }
+    }
+
+    #[test]
+    fn exclude_rule_omits_named_rules_and_rejects_overlap_and_unknown_ids() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["init", "--quiet"])
+            .status()
+            .expect("git init");
+        assert!(status.success());
+
+        std::fs::create_dir_all(root.join("whetstone")).expect("whetstone dir");
+        std::fs::create_dir_all(root.join("src")).expect("src dir");
+        std::fs::write(root.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib.rs");
+
+        // Build a rulebook with 3 rules (2 AST + 1 rubric) so we also verify
+        // rubric repository caching + exclusion.
+        let rulebook = serde_json::json!({
+            "schema": "whetstone.rulebook.v1",
+            "purpose": {
+                "statement": "Test repo.",
+                "rationale": "Test."
+            },
+            "principles": [],
+            "rules": [
+                {
+                    "id": "rule.a",
+                    "statement": "No dbg.",
+                    "rationale": "Test.",
+                    "strength": "must",
+                    "enforcer": {"kind": "ast", "language": "rust", "query": "((macro_invocation macro: (identifier) @n) @match (#eq? @n \"dbg\"))"},
+                    "source": {"kind": "owner"}
+                },
+                {
+                    "id": "rule.b",
+                    "statement": "No todo.",
+                    "rationale": "Test.",
+                    "strength": "must",
+                    "enforcer": {"kind": "ast", "language": "rust", "query": "((macro_invocation macro: (identifier) @n) @match (#eq? @n \"todo\"))"},
+                    "source": {"kind": "owner"}
+                },
+                {
+                    "id": "rule.c",
+                    "statement": "Rubric.",
+                    "rationale": "Test.",
+                    "strength": "should",
+                    "enforcer": {
+                        "kind": "rubric",
+                        "scope": "diff",
+                        "criteria": [
+                            {
+                                "question": "One?",
+                                "unsure": "Not sure.",
+                                "examples": [
+                                    {"input": "bad", "expected": "flag", "reason": "No."},
+                                    {"input": "good", "expected": "pass", "reason": "Yes."}
+                                ]
+                            },
+                            {
+                                "question": "Two?",
+                                "unsure": "Not sure.",
+                                "examples": [
+                                    {"input": "bad", "expected": "flag", "reason": "No."},
+                                    {"input": "good", "expected": "pass", "reason": "Yes."}
+                                ]
+                            },
+                            {
+                                "question": "Three?",
+                                "unsure": "Not sure.",
+                                "examples": [
+                                    {"input": "bad", "expected": "flag", "reason": "No."},
+                                    {"input": "good", "expected": "pass", "reason": "Yes."}
+                                ]
+                            }
+                        ]
+                    },
+                    "source": {"kind": "owner"}
+                }
+            ]
+        });
+        std::fs::write(
+            root.join("whetstone/rulebook.json"),
+            serde_json::to_vec_pretty(&rulebook).expect("json"),
+        )
+        .expect("write rulebook");
+
+        // Excluding rule.b runs only rule.a (deterministic order).
+        let excluded = super::check(crate::service::CheckRequest {
+            project_dir: root.to_path_buf(),
+            exclude_rules: vec!["rule.b".into()],
+            dry_run: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            excluded.state,
+            crate::service::ServiceState::NeedsDecision,
+            "summary: {}",
+            excluded.summary
+        );
+        let selected: Vec<&str> = excluded.data["selection"]["rules"]
+            .as_array()
+            .expect("rules array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(selected, vec!["rule.a"]);
+        assert_eq!(
+            excluded.data["selection"]["excluded_rules"],
+            serde_json::json!(["rule.b"])
+        );
+
+        // Live execution excluding rule.b runs rule.a and succeeds cleanly.
+        let live = super::check(crate::service::CheckRequest {
+            project_dir: root.to_path_buf(),
+            exclude_rules: vec!["rule.b".into(), "rule.c".into()],
+            ..Default::default()
+        });
+        assert_eq!(
+            live.state,
+            crate::service::ServiceState::Success,
+            "summary: {}",
+            live.summary
+        );
+        let gates = live.data["gates"].as_array().expect("gates array");
+        assert_eq!(gates.len(), 1);
+        assert_eq!(gates[0]["id"], "rule.a");
+        assert!(live.data.get("judgement").is_none());
+
+        // Overlap between --rule and --exclude-rule is rejected.
+        let overlap = super::check(crate::service::CheckRequest {
+            project_dir: root.to_path_buf(),
+            rules: vec!["rule.a".into()],
+            exclude_rules: vec!["rule.a".into()],
+            dry_run: true,
+            ..Default::default()
+        });
+        assert_eq!(overlap.state, crate::service::ServiceState::Unknown);
+        assert!(
+            overlap.summary.contains("both --rule and --exclude-rule"),
+            "unexpected summary: {}",
+            overlap.summary
+        );
+
+        // Unknown rule id in --exclude-rule is rejected.
+        let unknown = super::check(crate::service::CheckRequest {
+            project_dir: root.to_path_buf(),
+            exclude_rules: vec!["rule.does-not-exist".into()],
+            dry_run: true,
+            ..Default::default()
+        });
+        assert_eq!(unknown.state, crate::service::ServiceState::Unknown);
+        assert!(
+            unknown.summary.contains("rule.does-not-exist"),
+            "unexpected summary: {}",
+            unknown.summary
+        );
+
+        // More than 64 --rule filters are accepted (lifted cap).
+        let many_rules: Vec<String> = (0..70).map(|_| "rule.a".to_string()).collect();
+        let lifted = super::check(crate::service::CheckRequest {
+            project_dir: root.to_path_buf(),
+            rules: many_rules,
+            dry_run: true,
+            ..Default::default()
+        });
+        assert_eq!(lifted.state, crate::service::ServiceState::NeedsDecision);
     }
 }

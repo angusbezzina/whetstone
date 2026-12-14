@@ -543,6 +543,8 @@ pub struct CheckRequest {
     pub project_dir: PathBuf,
     pub request_id: Option<String>,
     pub rules: Vec<String>,
+    /// Rules to omit from this check (cannot overlap with `rules`).
+    pub exclude_rules: Vec<String>,
     pub gate_mode: GateMode,
     pub timeout_seconds: Option<u64>,
     /// How many rules run at once; `None` is one per core, at most eight.

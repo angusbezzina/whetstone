@@ -53,34 +53,83 @@ pub fn count_in_repo(project_root: &Path, rule: &Rule) -> Option<usize> {
 /// Count exact-code inline suppressions for `rule` at a committed Git revision
 /// without touching the working tree (reads blobs via `git cat-file --batch`).
 pub fn count_at_revision(project_root: &Path, rev: &str, rule: &Rule) -> Option<usize> {
-    let Enforcer::Lint { code, .. } = &rule.enforcer else {
-        return None;
-    };
-    let code = code.trim();
-    if code.is_empty() {
-        return Some(0);
+    counts_at_revision(project_root, rev, &[rule])
+        .into_iter()
+        .next()
+        .flatten()
+}
+
+fn is_scannable_extension(path: &str) -> bool {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs" | "py" | "pyi" | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
+    )
+}
+
+/// Count exact-code inline suppressions for each rule in `rules` at a
+/// committed Git revision, sharing a single `git ls-tree` and a single
+/// `git cat-file --batch` pass across all in-scope `Enforcer::Lint` rules.
+/// Returns `None` for non-lint rules or when `rev` cannot be read.
+pub fn counts_at_revision(project_root: &Path, rev: &str, rules: &[&Rule]) -> Vec<Option<usize>> {
+    let mut results = vec![None; rules.len()];
+    let mut active: Vec<(usize, &Rule, &str)> = Vec::new();
+    for (idx, &rule) in rules.iter().enumerate() {
+        let Enforcer::Lint { code, .. } = &rule.enforcer else {
+            continue;
+        };
+        let code = code.trim();
+        if code.is_empty() {
+            results[idx] = Some(0);
+        } else {
+            active.push((idx, rule, code));
+        }
     }
-    let listed = Command::new("git")
+    if active.is_empty() {
+        return results;
+    }
+    let Ok(listed) = Command::new("git")
         .arg("-C")
         .arg(project_root)
         .args(["ls-tree", "-r", "--name-only", "-z", rev])
         .env("GIT_OPTIONAL_LOCKS", "0")
         .output()
-        .ok()?;
+    else {
+        return results;
+    };
     if !listed.status.success() {
-        return None;
+        return results;
     }
-    let paths: Vec<String> = listed
+    let mut paths: Vec<(String, Vec<usize>)> = Vec::new();
+    for entry in listed
         .stdout
         .split(|b| *b == 0)
         .filter(|entry| !entry.is_empty())
-        .map(|entry| String::from_utf8_lossy(entry).into_owned())
-        .filter(|path| !crate::wire::is_generated(path) && crate::coverage::in_scope(rule, path))
-        .collect();
-    if paths.is_empty() {
-        return Some(0);
+    {
+        let path = String::from_utf8_lossy(entry).into_owned();
+        if crate::wire::is_generated(&path) || !is_scannable_extension(&path) {
+            continue;
+        }
+        let matching: Vec<usize> = active
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, rule, _))| crate::coverage::in_scope(rule, &path))
+            .map(|(active_idx, _)| active_idx)
+            .collect();
+        if !matching.is_empty() {
+            paths.push((path, matching));
+        }
     }
-    let mut child = Command::new("git")
+    if paths.is_empty() {
+        for (idx, _, _) in active {
+            results[idx] = Some(0);
+        }
+        return results;
+    }
+    let Ok(mut child) = Command::new("git")
         .arg("-C")
         .arg(project_root)
         .args(["cat-file", "--batch"])
@@ -89,26 +138,44 @@ pub fn count_at_revision(project_root: &Path, rev: &str, rule: &Rule) -> Option<
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        for path in &paths {
-            let _ = writeln!(stdin, "{rev}:{path}");
-        }
+    else {
+        return results;
+    };
+    let batch_input: String = paths
+        .iter()
+        .map(|(path, _)| format!("{rev}:{path}\n"))
+        .collect();
+    let writer = child.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(batch_input.as_bytes());
+        })
+    });
+    let output = child.wait_with_output();
+    if let Some(handle) = writer {
+        let _ = handle.join();
     }
-    let output = child.wait_with_output().ok()?;
+    let Ok(output) = output else {
+        return results;
+    };
     if !output.status.success() {
-        return None;
+        return results;
     }
     let blobs = parse_cat_file_batch(&output.stdout, paths.len());
-    let mut total = 0usize;
-    for (path, blob) in paths.iter().zip(blobs) {
+    let mut totals = vec![0usize; active.len()];
+    for ((path, matching), blob) in paths.iter().zip(blobs) {
         if let Some(bytes) = blob {
             if let Ok(text) = std::str::from_utf8(&bytes) {
-                total += count_in_text(path, text, code);
+                for &active_idx in matching {
+                    let (_, _, code) = active[active_idx];
+                    totals[active_idx] += count_in_text(path, text, code);
+                }
             }
         }
     }
-    Some(total)
+    for (active_idx, (rule_idx, _, _)) in active.into_iter().enumerate() {
+        results[rule_idx] = Some(totals[active_idx]);
+    }
+    results
 }
 
 fn parse_cat_file_batch(raw: &[u8], expected: usize) -> Vec<Option<Vec<u8>>> {
@@ -552,6 +619,74 @@ const msg = "// eslint-disable-next-line no-explicit-any";
         assert_eq!(
             count_in_text("web/app.ts", src, "lint/suspicious/noExplicitAny"),
             1
+        );
+    }
+
+    #[test]
+    fn batched_counts_at_revision_match_individual_reads_across_multiple_lint_rules() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .expect("git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "--quiet"]);
+        std::fs::create_dir_all(root.join("src")).expect("src");
+        std::fs::create_dir_all(root.join("py")).expect("py");
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "#[allow(dead_code)]\n#[expect(unused_variables)]\nfn f() {}\n",
+        )
+        .expect("rs");
+        std::fs::write(root.join("py/app.py"), "import os  # noqa: F401\n").expect("py");
+        std::fs::write(root.join("README.md"), "#[allow(dead_code)]\n").expect("md");
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "initial"]);
+
+        let lint_rule = |tool: &str, code: &str, paths: &[&str]| -> Rule {
+            serde_json::from_value(serde_json::json!({
+                "schema": "whetstone.rule.v2",
+                "statement": "Lint.",
+                "rationale": "Because.",
+                "strength": "must",
+                "enforcer": {"kind": "lint", "tool": tool, "code": code},
+                "paths": paths,
+                "source": {"kind": "owner"},
+            }))
+            .expect("rule")
+        };
+        let non_lint: Rule = serde_json::from_value(serde_json::json!({
+            "schema": "whetstone.rule.v2",
+            "statement": "Test.",
+            "rationale": "Because.",
+            "strength": "must",
+            "enforcer": {"kind": "test", "command": "true"},
+            "source": {"kind": "owner"},
+        }))
+        .expect("rule");
+
+        let r_dead = lint_rule("cargo clippy", "dead_code", &["src/**"]);
+        let r_unused = lint_rule("cargo clippy", "unused_variables", &["src/**"]);
+        let r_py = lint_rule("ruff check", "F401", &["py/**"]);
+        let rules = [&r_dead, &non_lint, &r_unused, &r_py];
+
+        let batched = counts_at_revision(root, "HEAD", &rules);
+        assert_eq!(batched, vec![Some(1), None, Some(1), Some(1)]);
+        for (rule, count) in rules.iter().zip(&batched) {
+            assert_eq!(count_at_revision(root, "HEAD", rule), *count);
+        }
+        assert_eq!(
+            counts_at_revision(root, "does-not-exist", &rules),
+            vec![None, None, None, None]
         );
     }
 }
