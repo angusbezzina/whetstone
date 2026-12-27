@@ -26,3 +26,6 @@ target/
 .ruff_cache/
 whetstone/.personal/
 whetstone/.state/
+
+# Installed third-party skills: links into .agents/, restored by `npx skills install`
+/skills/divide-and-conquer

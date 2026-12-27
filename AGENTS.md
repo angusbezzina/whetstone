@@ -162,6 +162,11 @@ If local Beads state is broken, start with `bd doctor` and the
 non-destructive `bd bootstrap`. Never put task ids in code, comments, tests,
 commit messages or pull request text.
 
+To cut a plan into tasks that each merge as one pull request, use the
+`divide-and-conquer` skill. `skills-lock.json` pins it; `npx skills install`
+restores it into the untracked `.agents/skills/`. It is a tool for working on
+this repository, not part of the product, so it is not under `skills/`.
+
 ## Design work
 
 Interactive `wh dash` (and `wh init` guided setup) is a Rust TUI in

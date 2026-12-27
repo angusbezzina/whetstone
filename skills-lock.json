@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "divide-and-conquer": {
+      "commit": "f33cdaaf433d564f72c10d17764102a37110885b",
+      "computedHash": "a757ff574bb6f9ccc79afc4ee6b84ba66586fa5ec649fd86ed7ab98cec123806",
+      "skillPath": "skills/divide-and-conquer/SKILL.md",
+      "source": "gpu-cli/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
