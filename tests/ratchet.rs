@@ -1,5 +1,6 @@
 //! Tolerated counts only fall: a check says when fewer breaks were found
-//! than a rule holds, and `wh change --ratchet` lowers the count to them.
+//! than a rule holds, `wh change --ratchet` lowers the count to them, and the
+//! trajectory marks a rise that bypassed `wh change`.
 
 #![cfg(unix)]
 
@@ -146,6 +147,21 @@ impl Repo {
             .find(|rule| rule["id"] == id)
             .cloned()
             .unwrap_or_else(|| panic!("{id} is not in the rulebook"))
+    }
+
+    fn history(&self, id: &str) -> Value {
+        self.wh(&["explain", id])["data"]["trajectory"]["tolerate_history"].clone()
+    }
+}
+
+/// The first value under `key`, however deep.
+fn find<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(object) => object
+            .get(key)
+            .or_else(|| object.values().find_map(|inner| find(inner, key))),
+        Value::Array(items) => items.iter().find_map(|inner| find(inner, key)),
+        _ => None,
     }
 }
 
@@ -409,4 +425,83 @@ fn a_ratchet_says_what_it_cannot_do() {
             "{other:?}: {output:?}"
         );
     }
+}
+
+#[test]
+fn the_trajectory_marks_only_the_commit_that_raised_a_count() {
+    let repo = Repo::new(vec![tolerate("dbg", 5)]);
+    for (count, message) in [(3, "lower"), (8, "raise by hand"), (1, "lower again")] {
+        repo.write_rules(vec![tolerate("dbg", count)]);
+        repo.commit(message);
+    }
+    let history = repo.history("rule.no-dbg");
+    let marks = history
+        .as_array()
+        .expect("history")
+        .iter()
+        .map(|point| (point["count"].as_u64(), point.get("rose").cloned()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        marks,
+        [
+            (Some(5), None),
+            (Some(3), None),
+            (Some(8), Some(json!(true))),
+            (Some(1), None),
+        ],
+        "{history:#}"
+    );
+    // The map carries the same history.
+    let map = repo.wh(&["dash"]);
+    let shown = find(&map["data"]["current"], "tolerate_history");
+    assert_eq!(shown, Some(&history), "{map:#}");
+
+    // Taking the strength away and giving it back is a decision wh change
+    // takes, not a raised count.
+    let mut should = tolerate("dbg", 0);
+    should["strength"] = json!("should");
+    should.as_object_mut().expect("rule").remove("tolerated");
+    repo.write_rules(vec![should]);
+    repo.commit("should");
+    repo.write_rules(vec![tolerate("dbg", 4)]);
+    repo.commit("tolerate again");
+    let history = repo.history("rule.no-dbg");
+    assert_eq!(history[4]["count"], 4, "{history:#}");
+    assert_eq!(history[4].get("rose"), None, "{history:#}");
+}
+
+#[test]
+fn a_branch_from_before_a_count_fell_raised_nothing() {
+    let commit_on = |repo: &Repo, date: &str, message: &str| {
+        repo.git(&["add", "-A"]);
+        let output = Command::new("git")
+            .args(["commit", "--quiet", "-m", message])
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date)
+            .current_dir(&repo.root)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "{output:?}");
+    };
+    let repo = Repo::new(vec![tolerate("dbg", 5), tolerate("todo", 9)]);
+    repo.git(&["checkout", "--quiet", "-b", "side"]);
+    repo.git(&["checkout", "--quiet", "main"]);
+    repo.write_rules(vec![tolerate("dbg", 3), tolerate("todo", 9)]);
+    commit_on(&repo, "2090-01-01T00:00:00Z", "lower on main");
+    repo.git(&["checkout", "--quiet", "side"]);
+    repo.write_rules(vec![tolerate("dbg", 5), tolerate("todo", 8)]);
+    commit_on(&repo, "2090-01-02T00:00:00Z", "another rule on the branch");
+    repo.git(&["checkout", "--quiet", "main"]);
+    repo.git(&["merge", "--quiet", "--no-commit", "-s", "ours", "side"]);
+    repo.write_rules(vec![tolerate("dbg", 3), tolerate("todo", 8)]);
+    commit_on(&repo, "2090-01-03T00:00:00Z", "merge");
+    let history = repo.history("rule.no-dbg");
+    let counts = history
+        .as_array()
+        .expect("history")
+        .iter()
+        .map(|point| point["count"].as_u64().expect("count"))
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [5, 3, 5, 3], "{history:#}");
+    assert!(!history.to_string().contains("rose"), "{history:#}");
 }

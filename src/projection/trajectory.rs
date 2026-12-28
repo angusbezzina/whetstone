@@ -19,6 +19,10 @@ pub struct ToleratePoint {
     pub count: u32,
     pub at: String,
     pub commit: String,
+    /// True when this commit raised the count, which `wh change` refuses: the
+    /// commit bypassed it. Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rose: bool,
 }
 
 /// One strength transition in a rule's Git history (e.g., `should -> must`).
@@ -85,6 +89,9 @@ impl RuleTrajectory {
         let mut prev_tolerated: Option<u32> = None;
         let mut prev_exclude: Option<Value> = None;
         let mut prev_unsure: Option<Value> = None;
+        // The count the previous readable revision held for the rule: none
+        // when it was not a tolerate rule there, or not in the rulebook.
+        let mut held: Option<u32> = None;
 
         // Walk oldest -> newest across committed snapshots.
         for (commit, version) in log.iter().zip(versions.iter()).rev() {
@@ -92,6 +99,7 @@ impl RuleTrajectory {
                 continue;
             };
             let Some(rule_val) = find_rule(book, rule_id) else {
+                held = None;
                 continue;
             };
             let short = commit.commit[..commit.commit.len().min(12)].to_string();
@@ -116,6 +124,7 @@ impl RuleTrajectory {
                             count,
                             at: commit.date.clone(),
                             commit: short.clone(),
+                            rose: false,
                         });
                     }
                 }
@@ -133,6 +142,7 @@ impl RuleTrajectory {
                                 count: 0,
                                 at: commit.date.clone(),
                                 commit: short.clone(),
+                                rose: false,
                             });
                         }
                     }
@@ -144,6 +154,7 @@ impl RuleTrajectory {
                                 count,
                                 at: commit.date.clone(),
                                 commit: short.clone(),
+                                rose: held.is_some_and(|held| count > held),
                             });
                         }
                     }
@@ -155,6 +166,7 @@ impl RuleTrajectory {
                 }
             }
 
+            held = json_tolerated(rule_val);
             prev_strength = Some(curr_strength);
             prev_tolerated = curr_tolerated;
             prev_exclude = Some(curr_exclude);
@@ -178,6 +190,27 @@ impl RuleTrajectory {
                 added_post_creation,
                 cited_examples,
             },
+        }
+    }
+
+    /// Keep `rose` only where a parent of the commit held a lower count. The
+    /// log lists the commits of merged branches one after another, so a
+    /// commit made on a branch from before a count fell follows the fall
+    /// without having raised anything.
+    pub fn confirm_rises(&mut self, rule_id: &str, project_root: &std::path::Path) {
+        for point in self.tolerate_history.iter_mut().filter(|point| point.rose) {
+            let parents = [1, 2].map(|parent| format!("{}^{parent}", point.commit));
+            let texts = crate::service::rulebook_texts(
+                project_root,
+                &parents.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+            .unwrap_or_default();
+            point.rose = texts
+                .into_iter()
+                .flatten()
+                .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+                .filter_map(|book| json_tolerated(find_rule(&book, rule_id)?))
+                .any(|held| held < point.count);
         }
     }
 
@@ -283,6 +316,14 @@ fn find_rule<'a>(book: &'a Value, id: &str) -> Option<&'a Value> {
         .as_array()?
         .iter()
         .find(|rule| rule.get("id").and_then(Value::as_str) == Some(id))
+}
+
+/// The count a tolerate rule holds in a committed rulebook.
+fn json_tolerated(rule: &Value) -> Option<u32> {
+    (rule["strength"] == "tolerate")
+        .then(|| rule["tolerated"].as_u64())
+        .flatten()
+        .map(|count| count as u32)
 }
 
 fn json_example_count(rule: &Value) -> usize {

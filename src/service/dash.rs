@@ -313,13 +313,16 @@ fn build_view(
         (Some(book), Some(coverage)) => crate::retire::from_coverage(root, book, coverage, &files),
         _ => Vec::new(),
     };
-    let trajectories = match (book, log) {
+    let mut trajectories = match (book, log) {
         (Some(book), Ok(log)) => {
             crate::projection::trajectory::compute_all(book, log, &versions, &files)
         }
         (Some(book), Err(_)) => crate::projection::trajectory::compute_all(book, &[], &[], &files),
         (None, _) => std::collections::BTreeMap::new(),
     };
+    for (id, trajectory) in &mut trajectories {
+        trajectory.confirm_rises(id, root);
+    }
     let view = page::page_view(
         book,
         page::PageInput {
