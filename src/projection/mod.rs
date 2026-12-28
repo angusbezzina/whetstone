@@ -7,10 +7,12 @@
 //! accepted.
 
 pub mod brief;
+pub mod decisions;
 pub mod diff;
 pub mod markdown;
 pub mod pack;
 pub mod page;
+pub mod rubric;
 pub mod trajectory;
 
 use serde::Serialize;
@@ -128,13 +130,17 @@ pub(crate) fn examples(rule: &Rule) -> Vec<Value> {
     rule.examples
         .iter()
         .map(|example| {
-            json!({
+            let mut value = json!({
                 "input": example.input,
                 "expected": example.expected,
                 "reason": example.reason,
                 "path": example.path,
                 "fixture": example.fixture,
-            })
+            });
+            if let Some(escaped) = &example.escaped {
+                value["escaped"] = json!(escaped);
+            }
+            value
         })
         .collect()
 }

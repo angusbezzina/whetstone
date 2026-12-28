@@ -8,11 +8,12 @@ use std::time::Instant;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::date::Date;
 use crate::domain::Strength;
 use crate::layout::ProjectLayout;
 use crate::proof::{self, FixtureReport, ProofState};
 use crate::rulebook::{Revision, Rulebook, RULEBOOK_PATH};
-use crate::service::{ServiceResponse, ServiceState};
+use crate::service::{CheckRequest, GateMode, ServiceResponse, ServiceState};
 
 use super::SelectedRule;
 
@@ -29,6 +30,13 @@ pub(crate) struct FixtureGate {
     /// Where the rule is written, for an annotation.
     pub(crate) location: String,
     pub(crate) fixtures: FixtureReport,
+    /// Whether an allowance lets the rule block unproven today.
+    #[serde(skip)]
+    allowed: bool,
+    /// Whether the rule lacks proof with no such allowance, which fails the
+    /// check by itself ([`attach_unproven`]).
+    #[serde(skip)]
+    owes_proof: bool,
 }
 
 /// The fixtures of `rules`, run now with at most `jobs` concurrent work items.
@@ -37,6 +45,7 @@ pub(crate) fn run(
     rulebook_line: &dyn Fn(&str) -> usize,
     rules: &[&SelectedRule],
     jobs: usize,
+    today: Date,
 ) -> Vec<FixtureGate> {
     let specs = rules
         .iter()
@@ -45,7 +54,7 @@ pub(crate) fn run(
     proof::run_many(layout, &specs, jobs)
         .into_iter()
         .zip(rules.iter())
-        .map(|(report, selected)| gate(selected, report, rulebook_line))
+        .map(|(report, selected)| gate(selected, report, rulebook_line, today))
         .collect()
 }
 
@@ -53,6 +62,7 @@ fn gate(
     selected: &SelectedRule,
     report: FixtureReport,
     rulebook_line: &dyn Fn(&str) -> usize,
+    today: Date,
 ) -> FixtureGate {
     let state = match report.state {
         ProofState::Proven => ServiceState::Success,
@@ -70,6 +80,8 @@ fn gate(
             rulebook_line(selected.id.as_str()).max(1)
         ),
         fixtures: report,
+        allowed: selected.rule.lacks_proof() && !selected.rule.owes_proof(today),
+        owes_proof: selected.rule.owes_proof(today),
     }
 }
 
@@ -86,16 +98,20 @@ pub(crate) fn line_finder(project: &Path) -> impl Fn(&str) -> usize {
 
 /// The state fixtures give a check: a must rule's failing fixture violates
 /// it, a must rule's unknown one makes it unknown; a should rule's never
-/// blocks. With `require_evidence` false (CI, which runs the fixtures of
-/// the rules a change touched), a rule with no runnable example is reported
-/// as unproven without changing the state.
+/// blocks. With `require_evidence` (`--fixtures`), a must rule with no
+/// runnable example violates it too, unless an allowance covers the rule;
+/// without (CI, which runs the fixtures of the rules a change touched), such
+/// a rule is reported as unproven without changing the state.
 pub(crate) fn state(gates: &[FixtureGate], require_evidence: bool) -> ServiceState {
     let must = gates
         .iter()
         .filter(|gate| gate.strength.blocks())
-        .filter(|gate| require_evidence || gate.proof != ProofState::NoEvidence)
+        .filter(|gate| gate.proof != ProofState::NoEvidence || (require_evidence && !gate.allowed))
         .collect::<Vec<_>>();
-    if must.iter().any(|gate| gate.state == ServiceState::Violated) {
+    if must.iter().any(|gate| {
+        gate.state == ServiceState::Violated
+            || (gate.strength == Strength::Must && gate.proof == ProofState::NoEvidence)
+    }) {
         ServiceState::Violated
     } else if must.iter().any(|gate| gate.state == ServiceState::Unknown) {
         ServiceState::Unknown
@@ -112,10 +128,17 @@ pub(crate) fn fixtures_response(
     rulebook: &Rulebook,
     rules: &[SelectedRule],
     jobs: usize,
+    today: Date,
 ) -> ServiceResponse {
     let started = Instant::now();
     let finder = line_finder(layout.project_root());
-    let gates = run(layout, &finder, &rules.iter().collect::<Vec<_>>(), jobs);
+    let gates = run(
+        layout,
+        &finder,
+        &rules.iter().collect::<Vec<_>>(),
+        jobs,
+        today,
+    );
     let seconds = started.elapsed().as_secs_f64();
     let state = state(&gates, true);
     let proven = gates.iter().filter(|gate| gate.proof.is_proven()).count();
@@ -135,11 +158,20 @@ pub(crate) fn fixtures_response(
     let mut response = ServiceResponse::new(request_id, "check", state, summary);
     response.permitted_actions = gates
         .iter()
-        .filter(|gate| !gate.proof.is_proven())
-        .map(|gate| {
+        .zip(rules)
+        .filter(|(gate, _)| !gate.proof.is_proven())
+        .map(|(gate, selected)| {
+            if selected.rule.enforcer.is_rubric() {
+                return format!(
+                    "nothing to run for {}: a host judges a rubric, and its criteria carry its examples (wh explain {})",
+                    gate.id, gate.id
+                );
+            }
             format!(
-                "give {} a flag and a pass example that hold (wh change --kind rule --record-id {} --definition ... --preview), then {}",
-                gate.id, gate.id, gate.fixtures.command
+                "give {} a flag and a pass example that hold ({} --preview), then {}",
+                gate.id,
+                proof::prove_command(&gate.id, &selected.rule),
+                gate.fixtures.command
             )
         })
         .collect();
@@ -244,6 +276,7 @@ pub(crate) fn fold(response: &mut ServiceResponse, gates: Vec<FixtureGate>, seco
     ));
     for gate in gates.iter().filter(|gate| !gate.proof.is_proven()) {
         let effect = match (gate.strength.blocks(), gate.state, gate.proof) {
+            (true, _, ProofState::NoEvidence) if gate.owes_proof => "fails the check",
             (true, _, ProofState::NoEvidence) => {
                 "is not proven (reported; it does not change the check)"
             }
@@ -264,6 +297,136 @@ pub(crate) fn fold(response: &mut ServiceResponse, gates: Vec<FixtureGate>, seco
         ));
     }
     response.data["fixtures"] = json!({"gates": gates, "seconds": seconds});
+}
+
+/// The start of the line that names the must rules lacking proof.
+const UNPROVEN: &str = "Unproven: ";
+
+/// That line of a check's summary, when it has one.
+pub(crate) fn unproven_line(response: &ServiceResponse) -> Option<&str> {
+    response
+        .summary
+        .lines()
+        .find(|line| line.starts_with(UNPROVEN))
+}
+
+/// Whether `--rule` and `--exclude-rule` leave the rule in the check.
+pub(super) fn asked_about(request: &CheckRequest, id: &str) -> bool {
+    let named = |ids: &[String]| ids.iter().any(|named| named == id);
+    (request.rules.is_empty() || named(&request.rules)) && !named(&request.exclude_rules)
+}
+
+/// Name the must rules that lack proof (`data.unproven_must` and one line),
+/// among those `--rule` and `--exclude-rule` leave and whether or not this
+/// check ran them. In CI and with `--fixtures`, one that no allowance covers
+/// today fails the check. A scan reports the rules below must, so it names
+/// none.
+pub(crate) fn attach_unproven(
+    response: &mut ServiceResponse,
+    rulebook: &Rulebook,
+    request: &CheckRequest,
+    today: Date,
+) {
+    if request.gate_mode == GateMode::Scan {
+        return;
+    }
+    let mut unproven = rulebook
+        .rules
+        .iter()
+        .filter(|entry| entry.rule.lacks_proof())
+        .filter(|entry| request.names(entry.id.as_str()))
+        .map(|entry| {
+            let id = entry.id.as_str();
+            (id, &entry.rule, proof::prove_command(id, &entry.rule))
+        })
+        .collect::<Vec<_>>();
+    unproven.sort_by_key(|(id, _, _)| *id);
+    let Some((_, _, first)) = unproven.first() else {
+        return;
+    };
+    let named = unproven
+        .iter()
+        .map(|(id, rule, _)| match &rule.proof_allowance {
+            None => (*id).to_string(),
+            Some(allowance) if allowance.expired(today) => {
+                format!("{id}, whose allowance ended {}", allowance.until)
+            }
+            Some(allowance) => format!("{id} until {}", allowance.until),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Some hold examples that only a reader can use.
+    let run = if unproven
+        .iter()
+        .any(|(_, rule, _)| !rule.examples.iter().all(|example| rule.can_run(example)))
+    {
+        " an enforcer can run"
+    } else {
+        ""
+    };
+    let line = format!(
+        "{UNPROVEN}{} with no flag and pass example{run} ({named}). Prove one: {first}",
+        if unproven.len() == 1 {
+            "1 must rule blocks".to_string()
+        } else {
+            format!("{} must rules block", unproven.len())
+        }
+    );
+    response.data["unproven_must"] = json!(unproven
+        .iter()
+        .map(|(id, rule, prove)| json!({
+            "id": id,
+            "allowance": rule.proof_allowance,
+            "expired": rule
+                .proof_allowance
+                .as_ref()
+                .is_some_and(|allowance| allowance.expired(today)),
+            "prove": prove,
+        }))
+        .collect::<Vec<_>>());
+    let owing = unproven
+        .iter()
+        .filter(|(_, rule, _)| rule.owes_proof(today))
+        .collect::<Vec<_>>();
+    if owing.is_empty() || !(request.ci || request.fixtures) {
+        response.summary.push_str(&format!("\n{line}"));
+        return;
+    }
+    if response.state != ServiceState::Violated {
+        // The first line says what decides the state; a line that said the
+        // check holds no longer does.
+        let rest = if response.state == ServiceState::Success {
+            response.permitted_actions.clear();
+            response
+                .summary
+                .split_once('\n')
+                .map_or("", |(_, rest)| rest)
+        } else {
+            response.summary.as_str()
+        };
+        response.summary = format!(
+            "{} must rule(s) block with neither proof nor a live allowance, which fails the check ({}).{}{rest}",
+            owing.len(),
+            ServiceState::Violated.label(),
+            if rest.is_empty() { "" } else { "\n" }
+        );
+        response.state = ServiceState::Violated;
+    }
+    response.summary.push_str(&format!("\n{line}"));
+    for (id, rule, prove) in owing {
+        let (why, or) = match &rule.proof_allowance {
+            Some(allowance) => (format!("its allowance ended {}", allowance.until), ""),
+            None => (
+                "it has no allowance".to_string(),
+                " Or let every such rule block unproven until a date: wh change --unproven-until <YYYY-MM-DD> --unproven-reason '<why>'",
+            ),
+        };
+        response.summary.push_str(&format!(
+            "\n{id} fails the check: it lacks {}, and {why}. Prove it: {prove}.{or}",
+            rule.missing_proof()
+        ));
+        response.permitted_actions.push(prove.clone());
+    }
 }
 
 /// What a dry run says about fixtures: the rules whose fixtures would run.

@@ -6,13 +6,49 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::date::Date;
 use crate::domain::{
-    Enforcer, ExampleVerdict, Rule, RuleExample, RuleSource, RuleSourceKind, Strength,
-    RULE_SCHEMA_V2,
+    Enforcer, ExampleVerdict, ProofAllowance, RecordId, Rule, RuleExample, RuleSource,
+    RuleSourceKind, Strength, DEFAULT_REVIEW_DAYS, RULE_SCHEMA_V2,
 };
 
 pub const PROVE_IT_WORKS: &str = "rule.prove-it-works";
 pub const NO_CONFLICT_MARKERS: &str = "rule.no-conflict-markers";
+
+/// Why a built-in rule whose command needs the repository's own project to
+/// run in may block before an example proves it.
+pub const UNPROVEN_REASON: &str = "a starter rule; prove it with a flag and a pass fixture";
+
+/// The allowance the starter `id` needs to be drafted here: none when its
+/// examples prove it, or when the date cannot be told.
+pub fn allowance(root: &Path, id: &str) -> Option<ProofAllowance> {
+    let days = crate::rulebook::load(root).map_or(DEFAULT_REVIEW_DAYS, |book| book.review_period());
+    let starter = starters(root).into_iter().find(|offer| offer.id == id)?;
+    let until = Date::today().ok()?.plus_days(days);
+    starter
+        .rule
+        .allowed_until(until, UNPROVEN_REASON)
+        .proof_allowance
+}
+
+/// The built-in rules drafted to block unproven, in one sentence; none when
+/// every one is proven.
+pub fn unproven_line<'a>(
+    drafted: impl Iterator<Item = (&'a RecordId, &'a Rule)>,
+) -> Option<String> {
+    let mut until = None;
+    let ids = drafted
+        .filter_map(|(id, rule)| {
+            until = Some(rule.proof_allowance.as_ref()?.until);
+            Some(id.as_str())
+        })
+        .collect::<Vec<_>>();
+    Some(format!(
+        "{} may block unproven until {} ({UNPROVEN_REASON}).",
+        ids.join(", "),
+        until?
+    ))
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Starter {
@@ -30,6 +66,7 @@ fn example(input: &str, expected: ExampleVerdict, reason: &str) -> RuleExample {
         reason: reason.into(),
         path: None,
         fixture: None,
+        escaped: None,
     }
 }
 
@@ -94,6 +131,9 @@ fn prove_it_works(root: &Path) -> Option<Starter> {
     let rule = Rule {
         schema: RULE_SCHEMA_V2.into(),
         tolerated: None,
+        proof_allowance: None,
+        review_by: None,
+        review_note: None,
         campaign: None,
         statement: "Prove it works before calling it done.".into(),
         rationale: "Work is finished when the real artifact has been run and checked, not when it compiles or an agent says so.".into(),
@@ -136,6 +176,9 @@ fn conflict_markers() -> Rule {
     Rule {
         schema: RULE_SCHEMA_V2.into(),
         tolerated: None,
+        proof_allowance: None,
+        review_by: None,
+        review_note: None,
         campaign: None,
         statement: "Never commit a leftover merge conflict marker.".into(),
         rationale: "A marker left from a merge breaks the file for everyone, and no linter for every language catches it.".into(),

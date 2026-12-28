@@ -8,9 +8,10 @@ use std::process::Command;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::date::Date;
 use crate::domain::{
-    Campaign, Category, FlagDefaults, Principle, PrincipleSource, Purpose, RecordId, Rule,
-    RuleSource, Strength, WhenFlagged, RULE_SCHEMA_V2,
+    Campaign, Category, Exclusion, FlagDefaults, Principle, PrincipleSource, ProofAllowance,
+    Purpose, RecordId, Rule, RuleSource, Strength, WhenFlagged, RULE_SCHEMA_V2,
 };
 use crate::layout::ProjectLayout;
 use crate::probe::ProbeReport;
@@ -21,8 +22,8 @@ use crate::rulebook::{
 };
 
 use super::{
-    bounded_input, bounded_request_id, project_error, unknown_response, ChangeDefinition,
-    ChangeKind, ChangeRequest, ServiceResponse, ServiceState,
+    bounded_input, bounded_request_id, project_error, unknown_response, AllowanceField,
+    ChangeDefinition, ChangeKind, ChangeRequest, ServiceResponse, ServiceState,
 };
 
 /// Every change answers with the `wh change` command line that makes it
@@ -67,9 +68,17 @@ fn respond(request: ChangeRequest) -> ServiceResponse {
         Ok(request_id) => request_id,
         Err(summary) => return unknown_response("change", "invalid-request-id".into(), summary),
     };
+    // A date the environment gives wrongly is reported whatever was asked.
+    let today = match Date::today() {
+        Ok(today) => today,
+        Err(error) => return unknown_response("change", request_id, error),
+    };
     let root = layout.project_root();
+    if let Some(question) = super::rubric::misused(&request) {
+        return ask(request_id, question);
+    }
     if request.accept {
-        return accept(root, request_id, &request);
+        return accept(root, request_id, &request, today);
     }
     if request.withdraw {
         return withdraw(root, request_id, &request);
@@ -79,6 +88,9 @@ fn respond(request: ChangeRequest) -> ServiceResponse {
     }
     if let Some(strict) = request.require_served {
         return require_served(root, request_id, strict, &request);
+    }
+    if request.ratchet {
+        return super::ratchet::ratchet(&layout, request_id, &request, today);
     }
     if let Some(target) = request.export_pack.as_deref() {
         return super::pack_export::export(&layout, request_id, target, &request);
@@ -98,12 +110,158 @@ fn respond(request: ChangeRequest) -> ServiceResponse {
     if let Some(name) = request.template.as_deref() {
         return template(root, request_id, name, &request, Vec::new());
     }
+    if allowance_alone(&request) {
+        return adopt_unproven(root, request_id, &request, today);
+    }
     if nothing_asked(&request) {
-        if let Some(response) = pending(&layout, request_id.clone()) {
+        if let Some(response) = pending(&layout, request_id.clone(), today) {
             return response;
         }
     }
     edit(root, request_id, &request)
+}
+
+/// Whether the request is a proof allowance and nothing else, naming no
+/// rule.
+fn allowance_alone(request: &ChangeRequest) -> bool {
+    request.rule.as_deref().is_some_and(|fields| {
+        fields.proof_allowance.is_some()
+            && super::RuleFields {
+                proof_allowance: None,
+                ..fields.clone()
+            }
+            .is_empty()
+    }) && nothing_asked(&ChangeRequest {
+        rule: None,
+        ..request.clone()
+    }) && request.rationale.is_none()
+        && request.source_prose.is_none()
+}
+
+/// The allowance a request gives the rules it writes, checked against
+/// `today`; clearing one is for a rule the request names.
+pub(super) fn given_allowance(
+    request: &ChangeRequest,
+    today: Date,
+) -> Result<Option<ProofAllowance>, String> {
+    match request
+        .rule
+        .as_deref()
+        .and_then(|fields| fields.proof_allowance.as_ref())
+    {
+        None => Ok(None),
+        Some(AllowanceField::Cleared(_)) => Err(
+            "--unproven-until none clears one rule's allowance: name the rule with --kind rule --record-id <id>."
+                .into(),
+        ),
+        Some(AllowanceField::Given(allowance)) if allowance.until <= today => Err(format!(
+            "--unproven-until {} is not in the future (today is {today}); give a later date.",
+            allowance.until
+        )),
+        Some(AllowanceField::Given(allowance)) => match allowance.validate() {
+            Ok(()) => Ok(Some(allowance.clone())),
+            Err(error) => Err(format!("The allowance is not valid: {error}.")),
+        },
+    }
+}
+
+/// `wh change --unproven-until <date> --unproven-reason <why>` with no rule
+/// named: that allowance on every must rule that lacks proof and has none.
+fn adopt_unproven(
+    root: &Path,
+    request_id: String,
+    request: &ChangeRequest,
+    today: Date,
+) -> ServiceResponse {
+    let allowance = match given_allowance(request, today) {
+        Ok(Some(allowance)) => allowance,
+        Ok(None) => {
+            return ask(
+                request_id,
+                "Give the allowance: --unproven-until <YYYY-MM-DD> --unproven-reason <why>.",
+            )
+        }
+        Err(question) => return ask(request_id, question),
+    };
+    let before = match rulebook::load(root) {
+        Ok(book) => book,
+        Err(error) => return rulebook_unreadable(request_id, &error),
+    };
+    let mut after = before.clone();
+    let mut adopted = Vec::new();
+    let mut ended = Vec::new();
+    for entry in &mut after.rules {
+        if !entry.rule.lacks_proof() {
+            continue;
+        }
+        if let Some(held) = &entry.rule.proof_allowance {
+            if held.expired(today) {
+                ended.push(entry.id.as_str().to_string());
+            }
+            continue;
+        }
+        let rule = Rule {
+            proof_allowance: Some(allowance.clone()),
+            ..entry.rule.clone()
+        };
+        if let Err(error) = rule.validate() {
+            return ask(request_id, format!("The allowance is not valid: {error}."));
+        }
+        match RuleEntry::new(entry.id.clone(), rule) {
+            Ok(rewritten) => *entry = rewritten,
+            Err(error) => return invalid_change(request_id, &error),
+        }
+        adopted.push(entry.id.as_str().to_string());
+    }
+    // An allowance that ended is renewed rule by rule, never in bulk.
+    let ended_note = if ended.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Left alone, because the allowance they hold has ended: {} (prove them, or renew each with --kind rule --record-id <id>).",
+            ended.join(", ")
+        )
+    };
+    let data = json!({
+        "adopted": adopted,
+        "allowance": allowance,
+        "changes": field_changes(Some(&before), &after),
+        "path": RULEBOOK_PATH,
+        "preview_only": request.preview,
+        "written": !request.preview && !adopted.is_empty(),
+    });
+    if adopted.is_empty() {
+        let mut response = ServiceResponse::new(
+            request_id,
+            "change",
+            ServiceState::Success,
+            format!(
+                "No must rule lacks both proof and an allowance; nothing was written.{ended_note}"
+            ),
+        );
+        response.data = data;
+        return response;
+    }
+    let named = format!(
+        "{} must rule(s) that lack proof may block unproven until {}: {}.{ended_note}",
+        adopted.len(),
+        allowance.until,
+        adopted.join(", ")
+    );
+    let (_, mut response, _) = match draft(
+        root,
+        request_id,
+        request.preview,
+        &after,
+        Probing::default(),
+        format!("Review the allowance before it is written to {RULEBOOK_PATH}: {named}"),
+        format!("{named} {RULEBOOK_PATH} holds it as a draft until you accept it, which commits the file."),
+    ) {
+        Ok(drafted) => drafted,
+        Err(response) => return *response,
+    };
+    set_data(&mut response, data);
+    response
 }
 
 /// `wh change --template <name> --param k=v`: the rule a template drafts,
@@ -306,6 +464,7 @@ fn from_diff(
                 reason: format!("What the reviewer corrected in {spec}."),
                 path: Some(hunk.path.clone()),
                 fixture: None,
+                escaped: None,
             });
         }
         if !hunk.after.trim().is_empty() {
@@ -315,6 +474,7 @@ fn from_diff(
                 reason: format!("The correction in {spec}."),
                 path: Some(hunk.path.clone()),
                 fixture: None,
+                escaped: None,
             });
         }
     }
@@ -375,7 +535,19 @@ fn from_diff(
                 );
             }
             let mut merged = fields.add_examples.take().unwrap_or_default();
-            merged.extend(examples.clone());
+            let escaped = match escaped_in(root, spec) {
+                Ok(escaped) => escaped,
+                Err(question) => return ask(request_id, question),
+            };
+            merged.extend(
+                examples
+                    .iter()
+                    .cloned()
+                    .map(|example| crate::domain::RuleExample {
+                        escaped: Some(escaped.clone()),
+                        ..example
+                    }),
+            );
             fields.add_examples = Some(merged);
         } else if fields.examples.is_none() && !is_rubric {
             fields.examples = Some(examples.clone());
@@ -516,9 +688,13 @@ fn append_criterion(
     if criterion == 0 || criterion > criteria {
         return ask(
             request_id,
-            format!("{id} has {criteria} criteria, numbered 1 to {criteria}; --append-criterion {criterion} names none of them (wh explain {id})."),
+            format!("{id} has {}, numbered 1 to {criteria}; --append-criterion {criterion} names none of them (wh explain {id}).", crate::retire::counted(criteria, "criterion", "criteria")),
         );
     }
+    let escaped = match escaped_in(root, spec) {
+        Ok(escaped) => escaped,
+        Err(question) => return ask(request_id, question),
+    };
     let mut appended = Vec::new();
     for hunk in hunks.iter().take(MAX_DIFF_HUNKS) {
         for (lines, expected, side) in [
@@ -540,8 +716,9 @@ fn append_criterion(
                     input: lines.clone(),
                     expected,
                     reason: format!("{reason} ({side}, {spec}, {})", hunk.path),
-                    path: None,
+                    path: Some(hunk.path.clone()),
                     fixture: None,
+                    escaped: Some(escaped.clone()),
                 },
             });
         }
@@ -765,6 +942,26 @@ fn diff_text(root: &Path, spec: &str) -> Result<String, String> {
         .map_err(|error| format!("{spec} is not a commit, a range or a patch file here: {error}"))
 }
 
+/// What an example a correction added says it escaped in: the full id of
+/// the commit `spec` names (a range's newest), or
+/// [`crate::domain::ESCAPED_IN_A_PATCH`] for a patch file.
+fn escaped_in(root: &Path, spec: &str) -> Result<String, String> {
+    if root.join(spec).is_file() {
+        return Ok(crate::domain::ESCAPED_IN_A_PATCH.into());
+    }
+    let newest = match spec.split_once("..") {
+        Some((_, end)) => end.trim_start_matches('.'),
+        None => spec,
+    };
+    let newest = if newest.is_empty() { "HEAD" } else { newest };
+    git(
+        root,
+        &["rev-parse", "--verify", &format!("{newest}^{{commit}}")],
+    )
+    .map(|id| id.trim().to_string())
+    .map_err(|error| format!("The commit {spec} names could not be read: {error}"))
+}
+
 /// One hunk: the file, the lines it took out and the lines it put in.
 struct Hunk {
     path: String,
@@ -831,7 +1028,7 @@ fn hunks(text: &str) -> Vec<Hunk> {
 }
 
 /// Whether the request names no change at all (`wh change` alone).
-fn nothing_asked(request: &ChangeRequest) -> bool {
+pub(super) fn nothing_asked(request: &ChangeRequest) -> bool {
     request.kind.is_none()
         && request.record_id.is_none()
         && request.content.is_none()
@@ -846,13 +1043,13 @@ fn nothing_asked(request: &ChangeRequest) -> bool {
 /// pending entries, their field-level before and after, the principle links
 /// they change, the commit message accepting would use, and the two
 /// commands that settle them. Without drafts, `None`.
-fn pending(layout: &ProjectLayout, request_id: String) -> Option<ServiceResponse> {
+fn pending(layout: &ProjectLayout, request_id: String, today: Date) -> Option<ServiceResponse> {
     let book = rulebook::load(layout.project_root()).ok()?;
     if book.revision != Revision::Uncommitted {
         return None;
     }
     let log = super::rulebook_log(layout.project_root());
-    let current = super::dash::current(layout, Some(&book), &log);
+    let current = super::dash::current(layout, Some(&book), &log, today);
     let pending = current
         .get("pending")
         .filter(|pending| !pending.is_null())?;
@@ -878,6 +1075,46 @@ fn pending(layout: &ProjectLayout, request_id: String) -> Option<ServiceResponse
 /// Without `--request-id`, the id is derived from what the change says, so
 /// two different changes never share one.
 fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String {
+    // Every field the parts below do not name, so that a field added later
+    // counts without being listed. A preview has the id of its write.
+    let rest = format!(
+        "{:?}",
+        ChangeRequest {
+            project_dir: Default::default(),
+            request_id: None,
+            actor: Default::default(),
+            agent_reason: None,
+            preview: false,
+            kind: None,
+            record_id: None,
+            content: None,
+            definition: None,
+            rationale: None,
+            accept: false,
+            withdraw: false,
+            retire: None,
+            allow_unvalidated: false,
+            from_text: None,
+            from_file: Vec::new(),
+            from_finding: None,
+            findings: None,
+            export_pack: None,
+            include_paths: false,
+            import_pack: None,
+            import_text: None,
+            only: Vec::new(),
+            keep_paths: Vec::new(),
+            with_files: Vec::new(),
+            pack_name: None,
+            pack_version: None,
+            map_paths: Vec::new(),
+            allow_commands: false,
+            start_at: None,
+            source_prose: None,
+            ..request.clone()
+        }
+    );
+    let nothing = format!("{:?}", ChangeRequest::default());
     let input = format!(
         "{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}",
         request.kind,
@@ -915,6 +1152,7 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
     ) + &[
         request.start_at.map(|start| format!("\0start-at {start}")),
         request.source_prose.as_ref().map(|spec| format!("\0source-prose {spec}")),
+        (rest != nothing).then(|| format!("\0{rest}")),
     ]
     .into_iter()
     .flatten()
@@ -925,7 +1163,7 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
     )
 }
 
-fn ask(request_id: String, question: impl Into<String>) -> ServiceResponse {
+pub(super) fn ask(request_id: String, question: impl Into<String>) -> ServiceResponse {
     let mut response = ServiceResponse::new(
         request_id,
         "change",
@@ -996,7 +1234,7 @@ pub(super) fn probe_changed(root: &Path, after: &Rulebook, known: &[Probed]) -> 
                     old.id == entry.id
                         && old.rule.enforcer == entry.rule.enforcer
                         && old.rule.paths == entry.rule.paths
-                        && old.rule.exclude == entry.rule.exclude
+                        && old.rule.exclusions() == entry.rule.exclusions()
                 })
             })
         })
@@ -1058,8 +1296,136 @@ fn unvalidated(request_id: String, probes: &[Probed]) -> ServiceResponse {
     response
 }
 
-/// Run the fixtures of every rule `after` adds or changes (its digest
-/// differs from the rulebook on disk): AST examples in memory, command
+/// Whether two versions of a rule differ in nothing but its proof
+/// allowance and its review date, which no example or enforcer reads.
+fn same_but_dates(old: &Rule, new: &Rule) -> bool {
+    *old == Rule {
+        proof_allowance: old.proof_allowance.clone(),
+        review_by: old.review_by,
+        review_note: old.review_note.clone(),
+        ..new.clone()
+    }
+}
+
+/// The rules `after` makes must with neither proof nor an allowance that
+/// holds on `today`: new ones, promoted ones and ones whose proof it takes
+/// away. A must rule the rulebook already holds without proof can be edited
+/// in every other way: the check names it until it is proven or allowed.
+fn unproven_must<'a>(root: &Path, after: &'a Rulebook, today: Date) -> Vec<&'a RuleEntry> {
+    let before = rulebook::load(root).ok();
+    after
+        .rules
+        .iter()
+        .filter(|entry| entry.rule.owes_proof(today))
+        .filter(|entry| {
+            !before.as_ref().is_some_and(|book| {
+                book.rules
+                    .iter()
+                    .any(|old| old.id == entry.id && old.rule.lacks_proof())
+            })
+        })
+        .collect()
+}
+
+/// Why a rule drafted among others is left out: it would block unproven.
+pub(super) const LACKS_PROOF: &str =
+    "a must rule needs a flag and a pass example its enforcer can run";
+
+/// A request as a command line that more example flags can follow.
+pub(super) struct Repeat {
+    command: String,
+    /// Whether the flags that follow add to examples the rule already has.
+    append: bool,
+}
+
+/// A change refused because it would leave rules must without proof, with
+/// what each lacks and the command that adds it: the same request again when
+/// flags can say it, else the rule's own. `undone` says what did not happen.
+fn blocks_unproven(
+    request_id: String,
+    root: &Path,
+    owing: &[&RuleEntry],
+    repeat: Option<&Repeat>,
+    undone: &str,
+) -> ServiceResponse {
+    const ALLOWANCE: &str = "--unproven-until <YYYY-MM-DD> --unproven-reason <why>";
+    let held = rulebook::load(root).ok();
+    let mut listed = Vec::new();
+    let mut allowances = Vec::new();
+    for entry in owing {
+        let id = entry.id.as_str();
+        let exists = held
+            .as_ref()
+            .is_some_and(|book| book.rules.iter().any(|old| old.id == entry.id));
+        let (prove, allow) = match repeat {
+            Some(repeat) => (
+                format!(
+                    "{} {}",
+                    repeat.command,
+                    crate::proof::example_flags(&entry.rule, repeat.append)
+                ),
+                format!("{} {ALLOWANCE}", repeat.command),
+            ),
+            None if exists => (
+                crate::proof::prove_command(id, &entry.rule),
+                format!("wh change --kind rule --record-id {id} {ALLOWANCE}"),
+            ),
+            None => (
+                format!(
+                    "repeat with a flag and a pass example in {id}'s definition (\"examples\")"
+                ),
+                format!("repeat with {ALLOWANCE}"),
+            ),
+        };
+        listed.push((id, &entry.rule, prove));
+        allowances.push(allow);
+    }
+    allowances.dedup();
+    let mut response = ServiceResponse::new(
+        request_id,
+        "change",
+        ServiceState::NeedsInput,
+        format!(
+            "{}; {undone}. Prove {pronoun}, or let {pronoun} block unproven until a date with {ALLOWANCE}.",
+            listed
+                .iter()
+                .map(|(id, rule, _)| format!("{id} would block without {}", rule.missing_proof()))
+                .collect::<Vec<_>>()
+                .join(", "),
+            pronoun = if listed.len() == 1 { "it" } else { "them" },
+        ),
+    );
+    response.blocking_questions = listed
+        .iter()
+        .map(|(id, rule, prove)| {
+            format!(
+                "{id} is must and lacks {}. Prove it: {prove}",
+                rule.missing_proof()
+            )
+        })
+        .collect();
+    response.permitted_actions = listed
+        .iter()
+        .map(|(_, _, prove)| prove.clone())
+        .chain(allowances)
+        .collect();
+    response.data = json!({
+        "written": false,
+        "unproven_must": listed
+            .iter()
+            .map(|(id, rule, prove)| json!({
+                "id": id,
+                "allowance": rule.proof_allowance,
+                "expired": rule.proof_allowance.is_some(),
+                "prove": prove,
+            }))
+            .collect::<Vec<_>>(),
+    });
+    response
+}
+
+/// Run the fixtures of every rule `after` adds or changes (beyond its proof
+/// allowance and review date): AST examples in memory, command
 /// fixtures in a scratch directory.
 pub(super) fn fixtures_changed(root: &Path, after: &Rulebook) -> Vec<FixtureReport> {
     let before = rulebook::load(root).ok();
@@ -1073,7 +1439,7 @@ pub(super) fn fixtures_changed(root: &Path, after: &Rulebook) -> Vec<FixtureRepo
             !before.as_ref().is_some_and(|book| {
                 book.rules
                     .iter()
-                    .any(|old| old.id == entry.id && old.digest == entry.digest)
+                    .any(|old| old.id == entry.id && same_but_dates(&old.rule, &entry.rule))
             })
         })
         .map(|entry| crate::proof::run(&layout, &entry.id, &entry.rule, entry.digest.as_str()))
@@ -1205,11 +1571,14 @@ pub(super) struct Probing<'a> {
     pub(super) allow_unvalidated: bool,
     /// Probes this change already ran, reused for the same rule.
     pub(super) known: &'a [Probed],
+    /// The request, for a refusal that says how to complete it.
+    pub(super) repeat: Option<Repeat>,
 }
 
 /// Validate `after` strictly and probe every rule it adds or re-aims, then
 /// write it unless this is a preview. A rule whose probe says it is not
-/// validatable here is not written unless the probing allows it.
+/// validatable here is not written unless the probing allows it, and one
+/// that would be must without proof is not written without an allowance.
 pub(super) fn draft(
     root: &Path,
     request_id: String,
@@ -1236,6 +1605,22 @@ pub(super) fn draft(
             .any(|report| matches!(report.state, ProofState::Failing | ProofState::Unknown))
     {
         return Err(Box::new(unproven(request_id, &probes, &fixtures)));
+    }
+    let today = Date::today()
+        .map_err(|error| Box::new(unknown_response("change", request_id.clone(), error)))?;
+    let owing = unproven_must(root, &checked, today);
+    if !owing.is_empty() {
+        let mut response = blocks_unproven(
+            request_id,
+            root,
+            &owing,
+            probing.repeat.as_ref(),
+            "the rulebook was not changed",
+        );
+        response.data["probes"] = probes_json(&probes);
+        response.data["fixtures"] = fixtures_json(&fixtures);
+        response.data["loop"] = loop_json(&probes, &fixtures);
+        return Err(Box::new(response));
     }
     // Agents may merge lets a host merge a fix with no person, so the rule
     // must be proven by its examples; nothing waives it.
@@ -1275,7 +1660,12 @@ pub(super) fn draft(
     let unproven_note = fixtures
         .iter()
         .filter(|report| report.state == ProofState::NoEvidence)
-        .map(|report| report.rule.clone())
+        .filter_map(|report| {
+            checked
+                .rules
+                .iter()
+                .find(|entry| entry.id.as_str() == report.rule)
+        })
         .collect::<Vec<_>>();
     let note = |response: &mut ServiceResponse| {
         response.data = json!({
@@ -1284,12 +1674,17 @@ pub(super) fn draft(
         });
         if !unproven_note.is_empty() {
             response.summary.push_str(&format!(
-                " No example proves {} yet (no_evidence): add a flag and a pass example to its definition's examples.",
-                unproven_note.join(", ")
+                " No example proves {} yet (no_evidence): add a flag and a pass example its enforcer can run.",
+                unproven_note
+                    .iter()
+                    .map(|entry| entry.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
-            for id in &unproven_note {
+            for entry in &unproven_note {
                 response.permitted_actions.push(format!(
-                    "wh change --kind rule --record-id {id} --definition '{{\"type\":\"rule\",\"examples\":[{{\"input\":\"...\",\"expected\":\"flag\",\"reason\":\"...\"}},{{\"input\":\"...\",\"expected\":\"pass\",\"reason\":\"...\"}}]}}' --preview"
+                    "{} --preview",
+                    crate::proof::prove_command(entry.id.as_str(), &entry.rule)
                 ));
             }
         }
@@ -1340,9 +1735,7 @@ fn duplicate_made(root: &Path, after: &Rulebook) -> Option<(String, String)> {
         .into_iter()
         .filter_map(|candidate| match candidate.reason {
             crate::retire::Reason::Duplicate { of } => Some((candidate.rule, of)),
-            crate::retire::Reason::ScopeRot | crate::retire::Reason::FoughtNotFollowed { .. } => {
-                None
-            }
+            crate::retire::Reason::ScopeRot | crate::retire::Reason::FoughtNotFollowed(_) => None,
         })
         .collect::<Vec<_>>()
     };
@@ -1405,7 +1798,7 @@ fn duplicate(request_id: String, after: &Rulebook, rule: &str, held: &str) -> Se
     response
 }
 
-fn invalid_change(request_id: String, error: &RulebookError) -> ServiceResponse {
+pub(super) fn invalid_change(request_id: String, error: &RulebookError) -> ServiceResponse {
     let mut response = ServiceResponse::new(
         request_id,
         "change",
@@ -1532,6 +1925,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             retired: Vec::new(),
             require_served: false,
             defaults: crate::domain::FlagDefaults::default(),
+            review_days: None,
             revision: Revision::Uncommitted,
         },
         (None, _) => {
@@ -1542,6 +1936,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         }
     };
     let hierarchy = request.hierarchy.as_deref().cloned().unwrap_or_default();
+    let mut graduation = None;
     let id = match kind {
         ChangeKind::Campaign => match campaign_of(request, &content, &hierarchy, &after) {
             Ok(entry) => {
@@ -1562,9 +1957,10 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             }
             Err(question) => return ask(request_id, question),
         },
-        ChangeKind::Defaults => match defaults_of(request, &after.defaults) {
-            Ok(defaults) => {
+        ChangeKind::Defaults => match defaults_of(request, &after) {
+            Ok((defaults, review_days)) => {
                 after.defaults = defaults;
+                after.review_days = review_days;
                 "defaults".to_string()
             }
             Err(question) => return ask(request_id, question),
@@ -1614,16 +2010,37 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             }
             if kind == ChangeKind::Rule {
                 let current = after.rules.iter().find(|entry| entry.id == id);
-                let entry = match rule_of(
-                    root,
-                    request,
-                    content,
-                    current.map(|entry| &entry.rule),
-                    &after,
-                ) {
-                    Ok(rule) => RuleEntry::new(id.clone(), rule),
+                let rule = match &request.calibration {
+                    Some(file) => Date::today().and_then(|today| {
+                        super::rubric::calibrated(file, id.as_str(), current, today)
+                    }),
+                    None => rule_of(
+                        root,
+                        request,
+                        content,
+                        current.map(|entry| &entry.rule),
+                        &after,
+                    ),
+                };
+                let moved = rule.and_then(|rule| match &request.graduate {
+                    Some(spec) => {
+                        let layout =
+                            ProjectLayout::resolve(root).map_err(|error| error.to_string())?;
+                        super::rubric::graduate(&layout, &after, &id, rule, spec, request)
+                            .map(|(rule, graduation)| (rule, Some(graduation)))
+                    }
+                    None => Ok((rule, None)),
+                });
+                let entry = match moved {
+                    Ok((rule, moved)) => {
+                        graduation = moved;
+                        RuleEntry::new(id.clone(), rule)
+                    }
                     Err(question) => return ask(request_id, question),
                 };
+                if let Some(graduation) = &graduation {
+                    graduation.apply(&mut after);
+                }
                 match entry {
                     Ok(entry) => {
                         after.rules.retain(|entry| entry.id != id);
@@ -1664,6 +2081,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
     if before
         .as_ref()
         .is_some_and(|book| entry_json(book, &id) == diff["after"] && !reinstated)
+        && graduation.is_none()
     {
         let mut response = ServiceResponse::new(
             request_id,
@@ -1687,6 +2105,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         Probing {
             allow_unvalidated: request.allow_unvalidated,
             known: &[],
+            repeat: repeatable(request, existing.is_some()),
         },
         format!("Review the exact change to {id} before it is written to {RULEBOOK_PATH}."),
         format!("{RULEBOOK_PATH} now holds the change to {id}. It is a draft until you accept it, which commits the file."),
@@ -1694,23 +2113,12 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         Ok(drafted) => drafted,
         Err(response) => return *response,
     };
-    if let Some(probed) = probes.first() {
+    if let Some(probed) = probes.iter().find(|probed| probed.id.as_str() == id) {
         response.summary = format!("{} {}", probed.report.summary, response.summary);
     }
-    // The field-level before and after, as the page's pending band shows it.
-    let as_json = |book: &Rulebook| {
-        rulebook::render(book)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-    };
-    let changes = as_json(&after)
-        .map(|after_json| {
-            crate::projection::diff::diff(before.as_ref().and_then(as_json).as_ref(), &after_json)
-                .into_iter()
-                .filter(|change| change.id == id)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let mut changes = field_changes(before.as_ref(), &after);
+    let rubric = graduation.as_ref().map(super::rubric::Graduation::rubric);
+    changes.retain(|change| change.id == id || Some(change.id.as_str()) == rubric);
     set_data(
         &mut response,
         json!({
@@ -1729,6 +2137,10 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             "probes": probes_json(&probes),
         }),
     );
+    if let Some(graduation) = &graduation {
+        response.summary = format!("{} {}", graduation.line(&id), response.summary);
+        response.data["graduation"] = graduation.data(&id);
+    }
     if request.preview {
         if let (Some(limit), ChangeKind::Rule) = (request.history, kind) {
             if let Some(entry) = written.rules.iter().find(|entry| entry.id.as_str() == id) {
@@ -1749,6 +2161,41 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         }
     }
     response
+}
+
+/// The field-level before and after, as the page's pending band shows it.
+pub(super) fn field_changes(
+    before: Option<&Rulebook>,
+    after: &Rulebook,
+) -> Vec<crate::projection::diff::EntryChange> {
+    let as_json = |book: &Rulebook| {
+        rulebook::render(book)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    };
+    as_json(after)
+        .map(|after| crate::projection::diff::diff(before.and_then(as_json).as_ref(), &after))
+        .unwrap_or_default()
+}
+
+/// The request as a command line that example flags can follow: `None` when
+/// a definition says a new rule whole, since its examples go in it.
+fn repeatable(request: &ChangeRequest, exists: bool) -> Option<Repeat> {
+    if request.definition.is_some() && !exists {
+        return None;
+    }
+    let replaces = request
+        .rule
+        .as_deref()
+        .is_some_and(|fields| fields.examples.is_some());
+    let command = super::command_line::change_command(&ChangeRequest {
+        preview: false,
+        ..request.clone()
+    })?;
+    Some(Repeat {
+        command,
+        append: exists && !replaces,
+    })
 }
 
 /// The principle a change writes: its source is the pack entry the
@@ -2118,6 +2565,9 @@ fn rule_of(
             ),
             (None, _, _) => return Err(shortest_rule_command(root, request)),
         };
+    if fields.review_days.is_some() {
+        return Err("--review-days sets the rulebook's period: give it with --kind defaults, and one rule's date with --review-by.".into());
+    }
     // Flags (or the page's fields) change only what they name.
     let defined_tolerated = match request.definition.as_deref() {
         Some(ChangeDefinition::Rule { tolerated, .. }) => *tolerated,
@@ -2130,6 +2580,12 @@ fn rule_of(
         defined_tolerated,
         current,
     )?;
+    let at_zero = tolerated == Some(0);
+    let (strength, tolerated) = if at_zero {
+        (Strength::Must, None)
+    } else {
+        (strength, tolerated)
+    };
     let campaign = match cleared(
         request
             .hierarchy
@@ -2183,8 +2639,9 @@ fn rule_of(
                     crate::domain::ExampleVerdict::Flag => "add-criterion-flag",
                 };
                 return Err(format!(
-                    "--{flag}: criterion {} is out of range for `{record_label}` (has {count} criteria, numbered 1 to {count}).",
-                    item.criterion
+                    "--{flag}: criterion {} is out of range for `{record_label}` (has {}, numbered 1 to {count}).",
+                    item.criterion,
+                    crate::retire::counted(count, "criterion", "criteria")
                 ));
             }
             let target = &mut criteria[item.criterion - 1];
@@ -2199,8 +2656,16 @@ fn rule_of(
             target.examples.push(item.example.clone());
         }
     }
+    super::rubric::kept(&mut enforcer, current)?;
     let paths = fields.paths.clone().unwrap_or(paths);
-    let exclude = fields.exclude.clone().map_or(exclude, Some);
+    let exclude = match fields.exclude.clone() {
+        Some(given) => Some(exclusions_after(given, exclude.as_deref(), current)?),
+        None => exclude,
+    };
+    let exclude = match &fields.renew_exclude {
+        Some(renewed) => Some(exclusions_renewed(renewed, exclude, Date::today()?)?),
+        None => exclude,
+    };
     let mode = fields.mode.unwrap_or(mode);
     let when_flagged = fields.applied_to(when_flagged);
     let source = &source;
@@ -2289,6 +2754,9 @@ fn rule_of(
         tolerated,
         enforcer: enforcer.clone(),
         examples: examples.clone(),
+        proof_allowance: None,
+        review_by: None,
+        review_note: None,
         source,
         campaign,
         paths: paths.clone(),
@@ -2296,6 +2764,18 @@ fn rule_of(
         mode: *mode,
         when_flagged,
     };
+    let rule = Rule {
+        proof_allowance: allowance_after(&rule, request, current)?,
+        ..rule
+    };
+    // A tolerate rule that this edit brings to zero may block unproven for a
+    // while; a new rule, or a promotion by strength, needs its proof now.
+    let rule = if at_zero && current.is_some_and(|rule| rule.strength == Strength::Tolerate) {
+        super::ratchet::at_zero(rule, book, Date::today()?)
+    } else {
+        rule
+    };
+    let rule = reviewed(rule, request, current, book)?;
     // What an agent may do with this rule's flags — and the edit budget it
     // allows — is a person's call: an agent never widens either, by its own
     // value or by dropping one to inherit a wider default. A new rule starts
@@ -2322,16 +2802,191 @@ fn rule_of(
     Ok(rule)
 }
 
-/// The rulebook's defaults after `--kind defaults`: `--agents-may`,
-/// `--edit-budget` and `--priority` change only what they name, and
-/// `default` drops the rulebook's own value for the built-in one.
-fn defaults_of(request: &ChangeRequest, current: &FlagDefaults) -> Result<FlagDefaults, String> {
-    const USAGE: &str = "wh change --kind defaults takes --agents-may, --edit-budget and --priority (each a value, or default to fall back to the built-in one)";
+/// The exclusions a rule holds after an edit that gives them: one given with
+/// no reason keeps the reason and date `held` has for its glob. A date that
+/// is new to the rule is not yet past.
+fn exclusions_after(
+    given: Vec<Exclusion>,
+    held: Option<&[Exclusion]>,
+    current: Option<&Rule>,
+) -> Result<Vec<Exclusion>, String> {
+    let today = Date::today()?;
+    let after = keeping_reasons(given, held);
+    let kept = current.and_then(|rule| rule.exclude.as_deref());
+    if let Some((exclusion, until)) = after
+        .iter()
+        .filter(|entry| entry.expired(today) && !kept.is_some_and(|kept| kept.contains(entry)))
+        .find_map(|entry| Some((entry, entry.until?)))
+    {
+        return Err(format!(
+            "--exclude-until {until} for {} is already past (today is {today}); give a later date, or leave it out.",
+            exclusion.glob
+        ));
+    }
+    Ok(after)
+}
+
+/// The exclusions a rule holds after `renewed` gives some of them a later
+/// last day.
+fn exclusions_renewed(
+    renewed: &super::RenewedExclusions,
+    held: Option<Vec<Exclusion>>,
+    today: Date,
+) -> Result<Vec<Exclusion>, String> {
+    let until = renewed.until;
+    if until < today {
+        return Err(format!(
+            "--exclude-until {until} is already past (today is {today}); give a later date."
+        ));
+    }
+    let mut after = held.unwrap_or_default();
+    for glob in &renewed.globs {
+        let Some(entry) = after.iter_mut().find(|entry| entry.glob == *glob) else {
+            return Err(format!(
+                "--renew-exclude {glob}: the rule names no such exclusion; wh explain <rule id> lists the ones it has."
+            ));
+        };
+        if renewed.reason.is_some() {
+            entry.reason.clone_from(&renewed.reason);
+        }
+        if entry.reason.is_none() {
+            return Err(format!(
+                "--renew-exclude {glob}: the exclusion gives no reason yet; add --exclude-reason <TEXT>."
+            ));
+        }
+        entry.until = Some(until);
+    }
+    Ok(after)
+}
+
+/// `given`, each entry with no reason taking the one `held` has for its glob.
+fn keeping_reasons(given: Vec<Exclusion>, held: Option<&[Exclusion]>) -> Vec<Exclusion> {
+    given
+        .into_iter()
+        .map(|entry| {
+            held.filter(|_| entry.reason.is_none())
+                .and_then(|held| held.iter().find(|kept| kept.glob == entry.glob))
+                .cloned()
+                .unwrap_or(entry)
+        })
+        .collect()
+}
+
+/// The proof allowance a rule holds after an edit: the one given, or else
+/// the one it had. A rule that has proof, or is not must, holds none.
+fn allowance_after(
+    rule: &Rule,
+    request: &ChangeRequest,
+    current: Option<&Rule>,
+) -> Result<Option<ProofAllowance>, String> {
+    let field = request
+        .rule
+        .as_deref()
+        .and_then(|fields| fields.proof_allowance.as_ref());
+    if field == Some(&AllowanceField::CLEARED) {
+        return Ok(None);
+    }
+    let given = given_allowance(request, Date::today()?)?;
+    if rule.lacks_proof() {
+        return Ok(given.or_else(|| current.and_then(|rule| rule.proof_allowance.clone())));
+    }
+    if given.is_some() {
+        return Err(if rule.strength == Strength::Must {
+            "The rule has a flag and a pass example, so it needs no allowance: drop --unproven-until and --unproven-reason.".into()
+        } else {
+            format!(
+                "Only a must rule blocks unproven, and this one is {}: drop --unproven-until and --unproven-reason.",
+                rule.strength.label()
+            )
+        });
+    }
+    Ok(None)
+}
+
+/// A rule with the review date it holds after an edit: the one given, or
+/// else the one it had. A rule that is new, or that was must, is to be
+/// decided within the rulebook's period; a must rule has nothing to decide;
+/// and a rule held without a date is not given one it did not ask for.
+fn reviewed(
+    rule: Rule,
+    request: &ChangeRequest,
+    current: Option<&Rule>,
+    book: &Rulebook,
+) -> Result<Rule, String> {
+    let fields = request.rule.as_deref();
+    let given = fields.and_then(|fields| fields.review_by);
+    let reason = fields
+        .and_then(|fields| fields.review_note.as_deref())
+        .map(|reason| reason.trim().to_string());
+    if rule.strength == Strength::Must {
+        return if given.is_some() || reason.is_some() {
+            Err("A must rule is already decided, so it has no review date: drop --review-by and --review-reason.".into())
+        } else {
+            Ok(rule)
+        };
+    }
+    if given.is_none() && reason.is_some() {
+        return Err("--review-reason says why --review-by moves a date later: give both.".into());
+    }
+    let trial = current.filter(|rule| rule.strength != Strength::Must);
+    let held = trial.and_then(|rule| rule.review_by);
+    if let (Some(date), Some(held), None) = (given, held, &reason) {
+        if date > held {
+            let request = ChangeRequest {
+                preview: false,
+                ..request.clone()
+            };
+            let command = super::command_line::change_command(&request).unwrap_or_else(|| {
+                format!(
+                    "wh change --kind rule --record-id {} --review-by {date}",
+                    request.record_id.as_deref().unwrap_or("<id>")
+                )
+            });
+            return Err(format!(
+                "Moving the review date later, from {held} to {date}, needs a reason: {command} --review-reason '<why>'"
+            ));
+        }
+    }
+    // The note says why the date moved later, so moving it earlier drops it.
+    let earlier = given.zip(held).is_some_and(|(date, held)| date < held);
+    if earlier && reason.is_some() {
+        return Err(
+            "--review-reason says why --review-by moves a date later, and this date is earlier than the one held: drop --review-reason."
+                .into(),
+        );
+    }
+    let rule = Rule {
+        review_by: given.or(held),
+        review_note: reason.or_else(|| {
+            trial
+                .filter(|_| !earlier)
+                .and_then(|rule| rule.review_note.clone())
+        }),
+        ..rule
+    };
+    Ok(if trial.is_none() {
+        rule.to_decide_by(Date::today()?.plus_days(book.review_period()))
+    } else {
+        rule
+    })
+}
+
+/// The rulebook's `when_flagged` defaults and review period after `--kind
+/// defaults`: `--agents-may`, `--edit-budget`, `--priority` and
+/// `--review-days` change only what they name, and `default` drops the
+/// rulebook's own value for the built-in one.
+fn defaults_of(
+    request: &ChangeRequest,
+    book: &Rulebook,
+) -> Result<(FlagDefaults, Option<u32>), String> {
+    const USAGE: &str = "wh change --kind defaults takes --agents-may, --edit-budget, --priority and --review-days (each a value, or default to fall back to the built-in one)";
+    let current = &book.defaults;
     let fields = request.rule.as_deref().cloned().unwrap_or_default();
     let others = super::RuleFields {
         agents_may: None,
         edit_budget: None,
         priority: None,
+        review_days: None,
         ..fields.clone()
     };
     if !others.is_empty()
@@ -2370,7 +3025,10 @@ fn defaults_of(request: &ChangeRequest, current: &FlagDefaults) -> Result<FlagDe
         };
         widened_by_agent(request, resolve(current), resolve(&defaults))?;
     }
-    Ok(defaults)
+    let review_days = fields
+        .review_days
+        .map_or(book.review_days, crate::domain::OrDefault::held);
+    Ok((defaults, review_days))
 }
 
 /// Refuses an agent's edit that widens what agents may do with a rule's
@@ -2400,8 +3058,9 @@ fn widened_by_agent(
 }
 
 /// A rule's strength and tolerated count after an edit. `--tolerate` alone
-/// makes a rule tolerate; a tolerate rule needs a count; the count of a
-/// tolerate rule only falls; and at zero the rule is written as must.
+/// makes a rule tolerate; a tolerate rule needs a count; and the count of a
+/// tolerate rule only falls. A count of zero is the caller's to write as
+/// must.
 fn tolerance(
     given: Option<Strength>,
     given_count: Option<u32>,
@@ -2438,11 +3097,7 @@ fn tolerance(
             ));
         }
     }
-    Ok(if count == 0 {
-        (Strength::Must, None)
-    } else {
-        (Strength::Tolerate, Some(count))
-    })
+    Ok((Strength::Tolerate, Some(count)))
 }
 
 /// A flag that says something else than the `--definition` given with it.
@@ -2495,8 +3150,8 @@ fn conflicts(
         "--exclude",
         fields
             .exclude
-            .as_ref()
-            .is_some_and(|value| Some(value) != exclude.as_ref()),
+            .clone()
+            .is_some_and(|value| Some(keeping_reasons(value, exclude.as_deref())) != *exclude),
     );
     clash("--mode", fields.mode.is_some_and(|value| value != *mode));
     clash(
@@ -2829,6 +3484,9 @@ pub(super) fn changes(before: Option<&Rulebook>, after: &Rulebook) -> Vec<(Strin
             lines.push((format!("retire {id}"), format!(": {}", retired.reason)));
         }
     }
+    if before.defaults != after.defaults || before.review_days != after.review_days {
+        lines.push(("change the defaults".into(), String::new()));
+    }
     if before.require_served != after.require_served {
         lines.push((
             if after.require_served {
@@ -3000,7 +3658,12 @@ fn files_first(request_id: String, files: Vec<String>) -> ServiceResponse {
 }
 
 /// Accept the drafted edits: commit the rulebook file, and only it.
-fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResponse {
+fn accept(
+    root: &Path,
+    request_id: String,
+    request: &ChangeRequest,
+    today: Date,
+) -> ServiceResponse {
     match uncommitted(root) {
         Ok(true) => {}
         Ok(false) => {
@@ -3016,7 +3679,8 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
         Err(error) => return rulebook_unreadable(request_id, &error),
     };
     // A tolerated count only falls, whoever edited the file; and a rule
-    // whose count reached zero is accepted as must.
+    // whose count reached zero is accepted as must, with an allowance to
+    // block unproven when it lacks proof.
     let head_book = committed(root).and_then(Result::ok);
     if let Some(head) = &head_book {
         let raised = raised_counts(head, &current);
@@ -3041,21 +3705,73 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
         })
         .map(|entry| entry.id.clone())
         .collect::<Vec<_>>();
-    if !at_zero.is_empty() && !request.preview {
-        for entry in &mut current.rules {
+    let mut allowed_note = String::new();
+    let mut as_must = current.clone();
+    if !at_zero.is_empty() {
+        // Only a rule the last commit holds as tolerate reached zero; one
+        // drafted at zero is a new must rule.
+        let reached = |id: &RecordId| {
+            head_book.as_ref().is_some_and(|head| {
+                head.rules
+                    .iter()
+                    .any(|held| held.id == *id && held.rule.strength == Strength::Tolerate)
+            })
+        };
+        for entry in &mut as_must.rules {
             if at_zero.contains(&entry.id) {
-                let mut rule = entry.rule.clone();
-                rule.strength = Strength::Must;
-                rule.tolerated = None;
+                let rule = if reached(&entry.id) {
+                    super::ratchet::at_zero(entry.rule.clone(), &current, today)
+                } else {
+                    Rule {
+                        strength: Strength::Must,
+                        tolerated: None,
+                        ..entry.rule.clone()
+                    }
+                };
+                if let Some(allowance) = &rule.proof_allowance {
+                    allowed_note.push_str(&format!(
+                        " {} reached zero breaks and is must; no example proves it yet, so it may block unproven until {}.",
+                        entry.id.as_str(),
+                        allowance.until
+                    ));
+                }
+                let rule = Rule {
+                    review_by: None,
+                    review_note: None,
+                    ..rule
+                };
                 match RuleEntry::new(entry.id.clone(), rule) {
                     Ok(rewritten) => *entry = rewritten,
                     Err(error) => return invalid_change(request_id, &error),
                 }
             }
         }
-        current = match rulebook::write(root, &current) {
-            Ok(book) => book,
-            Err(error) => return invalid_change(request_id, &error),
+    }
+    // Nor does a hand edit make a rule block without proof: only one the last
+    // commit already held so stays as it is, for the check to name.
+    let owing = as_must
+        .rules
+        .iter()
+        .filter(|entry| entry.rule.owes_proof(today))
+        .filter(|entry| {
+            !head_book.as_ref().is_some_and(|head| {
+                head.rules
+                    .iter()
+                    .any(|held| held.id == entry.id && held.rule.owes_proof(today))
+            })
+        })
+        .collect::<Vec<_>>();
+    if !owing.is_empty() {
+        return blocks_unproven(request_id, root, &owing, None, "nothing was committed");
+    }
+    if !at_zero.is_empty() {
+        current = if request.preview {
+            as_must
+        } else {
+            match rulebook::write(root, &as_must) {
+                Ok(book) => book,
+                Err(error) => return invalid_change(request_id, &error),
+            }
         };
     }
     // Strict mode holds the chain at the moment the rulebook is committed.
@@ -3140,7 +3856,7 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
             request_id,
             "change",
             ServiceState::NeedsDecision,
-            format!("Review the commit before {RULEBOOK_PATH} is accepted."),
+            format!("Review the commit before {RULEBOOK_PATH} is accepted.{allowed_note}"),
         );
         response.permitted_actions = vec!["repeat without --preview to commit it".into()];
         response.data = json!({
@@ -3170,7 +3886,7 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
         "change",
         ServiceState::Success,
         format!(
-            "Accepted: {RULEBOOK_PATH} was committed as {}. Share it the way you share any commit.",
+            "Accepted: {RULEBOOK_PATH} was committed as {}. Share it the way you share any commit.{allowed_note}",
             &commit[..12.min(commit.len())]
         ),
     );
@@ -3283,8 +3999,6 @@ fn superseded(
     (superseded, unproven)
 }
 
-/// The untracked files that only rules being withdrawn run or mention: what
-/// an import wrote and withdrawing leaves in place.
 /// The tolerate rules whose count an edit raised, as `id (held -> new)`.
 fn raised_counts(head: &Rulebook, current: &Rulebook) -> Vec<String> {
     current
@@ -3303,6 +4017,8 @@ fn raised_counts(head: &Rulebook, current: &Rulebook) -> Vec<String> {
         .collect()
 }
 
+/// The untracked files that only rules being withdrawn run or mention: what
+/// an import wrote and withdrawing leaves in place.
 fn untracked_after_withdraw(root: &Path, head: &Rulebook, current: &Rulebook) -> Vec<String> {
     let named = current
         .rules

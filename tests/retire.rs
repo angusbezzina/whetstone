@@ -112,6 +112,10 @@ fn validator(id: &str, command: &str, path: &str) -> Vec<String> {
         "--path",
         path,
         "--allow-unvalidated",
+        "--unproven-until",
+        "9999-12-31",
+        "--unproven-reason",
+        "Not what is tested.",
     ]
     .into_iter()
     .map(str::to_string)
@@ -229,6 +233,10 @@ fn prose_and_starters_that_repeat_a_held_check_are_skipped_by_name() {
         "--formatter",
         "cargo fmt --all -- --check",
         "--allow-unvalidated",
+        "--unproven-until",
+        "9999-12-31",
+        "--unproven-reason",
+        "Not what is tested.",
     ]);
     repo.ok(&[
         "change",
@@ -245,6 +253,10 @@ fn prose_and_starters_that_repeat_a_held_check_are_skipped_by_name() {
         "--test",
         "cargo test",
         "--allow-unvalidated",
+        "--unproven-until",
+        "9999-12-31",
+        "--unproven-reason",
+        "Not what is tested.",
     ]);
     let before = repo.rulebook();
 

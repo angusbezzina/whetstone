@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{Enforcer, ExampleVerdict, RuleExample};
+use crate::domain::{Enforcer, ExampleVerdict, Exclusion, RuleExample};
 
 const DATA: &str = include_str!("../assets/templates/templates.json");
 
@@ -106,7 +106,7 @@ pub struct Expanded {
     pub rationale: String,
     pub enforcer: Enforcer,
     pub paths: Vec<String>,
-    pub exclude: Option<Vec<String>>,
+    pub exclude: Option<Vec<Exclusion>>,
     pub examples: Vec<RuleExample>,
     /// Files the template writes beside the rule: `(path, text)`.
     pub files: Vec<(String, String)>,
@@ -455,6 +455,7 @@ pub fn expand(
             reason: format!("The {name} template's flag example."),
             path: Some(example_path.clone()),
             fixture: None,
+            escaped: None,
         },
         RuleExample {
             input: pass,
@@ -462,6 +463,7 @@ pub fn expand(
             reason: format!("The {name} template's pass example."),
             path: Some(example_path.clone()),
             fixture: None,
+            escaped: None,
         },
     ];
     let outside = if dir.starts_with("outside") || example_path.starts_with("outside") {
@@ -484,6 +486,7 @@ pub fn expand(
             reason: format!("Outside {scope_glob}, the rule does not apply."),
             path: Some(outside_path),
             fixture: None,
+            escaped: None,
         });
     }
     let paths = template
@@ -496,7 +499,7 @@ pub fn expand(
     let exclude = template
         .script
         .as_ref()
-        .map(|_| vec!["**/generated/**".to_string(), "whetstone/**".to_string()]);
+        .map(|_| vec!["**/generated/**".into(), "whetstone/**".into()]);
     let id_hint = values
         .get("forbidden")
         .or_else(|| values.get("name"))
@@ -536,6 +539,9 @@ mod tests {
         crate::domain::Rule {
             schema: crate::domain::RULE_SCHEMA_V2.into(),
             tolerated: None,
+            proof_allowance: None,
+            review_by: None,
+            review_note: None,
             campaign: None,
             statement: expanded.statement.clone(),
             rationale: expanded.rationale.clone(),
@@ -628,6 +634,7 @@ mod tests {
             reason: "The interface is allowed.".into(),
             path: Some("src/handlers/a.rs".into()),
             fixture: None,
+            escaped: None,
         });
         let report = crate::proof::run_ast("rule.x", &rule);
         assert_eq!(

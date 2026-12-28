@@ -64,7 +64,8 @@ In a repository with a rulebook, bare `wh` prints the rulebook map (the
 purpose, the campaigns, the principles by category and the rules that serve them, each rule's proof,
 health and pending drafts), still read-only. Share and import, the
 catalogues, `wh act` and `wh dash --export` are frozen: maintained, with no
-new features.
+new features (one exception, decided 2026-12-28: a pack carries script
+files only by opt-in; see The evidence loop).
 - Decided by the owner on 2026-12-04, for the rulebook hierarchy: every new
   field (purpose, campaigns, a principle's category and what it yields to,
   the tolerate strength and its count, a rule's rubric) is written with a
@@ -207,7 +208,8 @@ holds, the gates enforce the principles through the rules.
 Decided by the owner on 2026-12-04, reversing the removal of judgment
 enforcers and the 2026-11-30 ruling that what no checker covers never sits
 in a field. A rule may carry a rubric in place of an enforcer: a scope
-(what of a change it judges) and three to seven criteria, each one question
+(what of a change it judges) and three to seven criteria (fewer once some
+have graduated into hard rules; see The evidence loop), each one question
 answered yes, no or unsure, with pass and flag examples in the example
 shape and when to answer unsure. The guards:
 - a rubric rule never passes and never blocks in Whetstone: `wh check`
@@ -227,6 +229,62 @@ shape and when to answer unsure. The guards:
   the record;
 - a rubric is for what is left after a principle has been split into
   narrow proven rules, never a substitute for splitting it.
+
+### The evidence loop
+Decided by the owner on 2026-12-28. The gates hold a rule; these decisions
+hold the rulebook, so a rule is proven, decided, tightened or retired on
+evidence and the rulebook can shrink as well as grow. Nothing here adds a
+command, a store or a model call, and nothing is promoted or retired
+automatically: Whetstone names what is owed and a person decides.
+- **A must rule needs proof.** A check never seen to fail proves nothing, so
+  a must rule carries at least one flag example and one pass example that
+  its enforcer can run; prose for a reader does not count. `wh change`
+  refuses to write or accept a new one without them, and `wh check --ci`
+  fails on one. A starter or built-in pack rule whose examples no enforcer
+  can run is drafted with a dated allowance. An existing rulebook adopts
+  this by a dated allowance (`proof_allowance`: a date and a reason) that
+  one `wh change` request sets on every unproven must rule; a rule whose
+  allowance has passed fails the check. Default, to confirm in review:
+  adoption is by dated allowance, never by an immediate failure with no way
+  through.
+- **Every non-blocking rule has a decision date.** A should or tolerate
+  rule is a trial. It carries `review_by`; a new one gets the rulebook's
+  period (`defaults.review_days`) from the day it is written. Default, to
+  confirm in review: 30 days. A check names the rules past their date
+  (`Decision owed`), with the raw facts and one command for each outcome:
+  promote, tighten, extend or retire. A must rule carries no date.
+- **Outcomes are read from Git.** Whether a rule's flags were fixed
+  (caught), excused (an exclusion, a narrowing edit or an inline
+  suppression) or missed (an example a correction added, marked with the
+  commit it came from) is read from commits and the rulebook. An exclusion
+  may carry a reason and an expiry; an expired one is named and keeps
+  excluding. There is still no store, and no blended score: the counts are
+  printed side by side and never combined.
+- **Tolerated counts only fall.** `wh change` refuses to raise one, as
+  before. When a tolerate rule's enforcer finds fewer breaks than the count
+  it holds, a check says so and one request lowers the count to what was
+  measured, which a command that crashed never gives. A rule that reaches
+  zero is written as must; when no example proves it yet, it takes a proof
+  allowance of the rulebook's period.
+- **A rubric criterion can graduate.** A rubric exists because nobody yet
+  knows exactly what the rule requires. When a criterion's anchors share one
+  pattern, one `wh change` request moves the criterion into a hard rule that
+  those anchors prove, and removes it from the rubric, which records what
+  graduated and may then hold fewer than three criteria. When the hard rule
+  can take none of the anchors, nothing ties it to the criterion, so only a
+  person can make that graduation. A rubric whose last criterion graduates
+  is retired. A rubric may carry its last calibration as raw counts;
+  Whetstone still calls no model, judges nothing and keeps no verdict.
+- **A rule pack carries script files only by opt-in.** `wh change
+  --export-pack` leaves out every file a rule's command names unless the
+  exporter passes `--with-scripts`, and names the rules it left out.
+  Import is unchanged: a pack's commands and files need a person's
+  `--allow-commands`. This is the one change the frozen sharing surface
+  takes; share and import otherwise stay frozen.
+- **Fields are added.** Default, to confirm in review: every field above
+  is an addition under `whetstone.rulebook.v1`, and a rulebook that uses
+  none of them reads as before. A binary older than the release that adds
+  them refuses a rulebook that uses one.
 
 ### Findings
 The contract does not change shape: fields are added, never changed. One

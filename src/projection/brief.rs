@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::domain::{Criterion, Enforcer, Rule};
+use crate::domain::{Criterion, Enforcer, ProofAllowance, Rule};
 use crate::layout::ProjectLayout;
 use crate::proof::ProofState;
 use crate::rulebook::{PrincipleEntry, RuleEntry, Rulebook};
@@ -56,6 +56,9 @@ pub struct BriefJudgement {
     pub id: String,
     pub rule: String,
     pub rule_digest: String,
+    /// The digest of the scope and criteria alone, which a host records at
+    /// judging time and hands back with a calibration.
+    pub criteria_digest: String,
     pub statement: String,
     pub rationale: String,
     pub strength: &'static str,
@@ -139,6 +142,8 @@ pub struct BriefRule {
     pub when_flagged: super::page::WhenFlaggedView,
     pub validation: &'static str,
     pub proof: ProofState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof_allowance: Option<ProofAllowance>,
     pub mechanism: String,
     pub command: String,
     pub enforcer: Enforcer,
@@ -397,6 +402,9 @@ impl BriefView {
                 rule.command,
                 chain_line(&rule.chain)
             );
+            if let Some(allowance) = &rule.proof_allowance {
+                let _ = writeln!(text, "    {}", allowance.line());
+            }
             if let Some(rubric) = &rule.rubric {
                 for (index, criterion) in rubric.criteria.iter().enumerate() {
                     let _ = writeln!(text, "    {}. {}", index + 1, criterion.question);
@@ -550,7 +558,7 @@ impl BriefView {
             for rule in hard {
                 let _ = writeln!(
                     out,
-                    "| `{}` | {}{} | {} | {} | `{}` |",
+                    "| `{}` | {}{} | {} | {}{} | `{}` |",
                     rule.id,
                     rule.strength,
                     rule.tolerated
@@ -558,6 +566,10 @@ impl BriefView {
                         .unwrap_or_default(),
                     cell(&rule.mechanism),
                     rule.proof.label(),
+                    rule.proof_allowance
+                        .as_ref()
+                        .map(|allowance| format!(". {}", cell(&allowance.line())))
+                        .unwrap_or_default(),
                     rule.recheck
                 );
             }
@@ -653,16 +665,19 @@ fn brief_rule(
             "hard"
         },
         proof: proof.state,
+        proof_allowance: rule.proof_allowance.clone(),
         mechanism,
         command,
-        enforcer: rule.enforcer.clone(),
+        enforcer: rule.enforcer.as_judged(),
         runs_at: super::runs_at(rule),
         mode: rule.mode.label(),
         covers: covered.to_vec(),
         chain: chain(book, rule),
         recheck: format!("wh check --rule {}", entry.id.as_str()),
         rubric: match &rule.enforcer {
-            Enforcer::Rubric { scope, criteria } => Some(BriefRubric {
+            Enforcer::Rubric {
+                scope, criteria, ..
+            } => Some(BriefRubric {
                 scope: scope.clone(),
                 criteria: criteria.clone(),
             }),
@@ -677,7 +692,10 @@ fn brief_judgement(
     covered: &[String],
 ) -> Option<BriefJudgement> {
     let rule = &entry.rule;
-    let Enforcer::Rubric { scope, criteria } = &rule.enforcer else {
+    let Enforcer::Rubric {
+        scope, criteria, ..
+    } = &rule.enforcer
+    else {
         return None;
     };
     let category = book.category_for(rule);
@@ -692,6 +710,7 @@ fn brief_judgement(
         id: entry.id.as_str().to_string(),
         rule: entry.id.as_str().to_string(),
         rule_digest: entry.digest.as_str().to_string(),
+        criteria_digest: crate::rulebook::criteria_digest(scope, criteria),
         statement: rule.statement.clone(),
         rationale: rule.rationale.clone(),
         strength: rule.strength.label(),

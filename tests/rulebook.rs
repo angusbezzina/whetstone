@@ -90,6 +90,9 @@ fn whetstones_own_rulebook_holds_its_owners_judgment() {
         ids,
         [
             "rule.contracts-hold",
+            "rule.contracts-only-added-to",
+            "rule.five-command-surface",
+            "rule.host-neutral-code",
             "rule.no-network-or-store-crate",
             "rule.rust-formatted",
             "rule.rust-no-dead-code",
@@ -105,7 +108,12 @@ fn whetstones_own_rulebook_holds_its_owners_judgment() {
             .rule
     };
     for entry in &book.rules {
-        assert_eq!(entry.rule.paths, ["src/**"], "{}", entry.id.as_str());
+        let paths = match entry.id.as_str() {
+            "rule.contracts-only-added-to" => ["references/*.schema.json"],
+            "rule.five-command-surface" => ["src/cli/mod.rs"],
+            _ => ["src/**"],
+        };
+        assert_eq!(entry.rule.paths, paths, "{}", entry.id.as_str());
         let expected = if entry.rule.enforcer.is_rubric() {
             Strength::Should
         } else {
@@ -124,22 +132,34 @@ fn whetstones_own_rulebook_holds_its_owners_judgment() {
     for id in [
         "rule.rust-no-debug-macros",
         "rule.no-network-or-store-crate",
+        "rule.five-command-surface",
+        "rule.host-neutral-code",
     ] {
         assert!(matches!(
             &rule(id).enforcer,
             Enforcer::Ast { language: Some(language), .. } if language == "rust"
         ));
     }
+    assert_eq!(
+        rule("rule.contracts-only-added-to").enforcer.script(),
+        Some("whetstone/checks/contracts-only-added-to.sh")
+    );
     assert!(matches!(
         &rule("rule.contracts-hold").enforcer,
-        Enforcer::Rubric { criteria, .. } if criteria.len() == 4
+        Enforcer::Rubric { criteria, graduated, .. }
+            if criteria.len() == 1
+                && graduated.iter().map(|left| left.rule.as_str()).eq([
+                    "rule.five-command-surface",
+                    "rule.contracts-only-added-to",
+                    "rule.host-neutral-code",
+                ])
     ));
     let digests = book
         .rules
         .iter()
         .map(|entry| entry.digest.clone())
         .collect::<BTreeSet<_>>();
-    assert_eq!(digests.len(), 5, "each rule has its own digest");
+    assert_eq!(digests.len(), 8, "each rule has its own digest");
 }
 
 #[test]
@@ -168,7 +188,19 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
             "priority": 0,
             "batch": "by-crate",
             "unsure": [{"paths": ["tests/**"], "exclude": ["tests/golden/**"], "matching": "fixture", "reason": "fixtures may flag"}]
-        }
+        },
+        "review_by": "2027-01-31",
+        "review_note": "The count is still falling."
+    });
+    // Only a must rule holds an allowance, and only a tolerate rule a count.
+    let unproven_rule = json!({
+        "id": "rule.unproven",
+        "statement": "It blocks before it is proven.",
+        "rationale": "The schema and the reader agree.",
+        "strength": "must",
+        "enforcer": {"kind": "test", "command": "cargo test"},
+        "proof_allowance": {"until": "2027-01-31", "reason": "Fixtures follow."},
+        "source": {"kind": "owner"}
     });
     let full_principle = json!({
         "id": "principle.prove-it-works",
@@ -187,7 +219,7 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
     let book = json!({
         "schema": RULEBOOK_SCHEMA,
         "purpose": {"statement": "Ship code people can trust.", "rationale": "Trust is the product."},
-        "defaults": {"when_flagged": {"agents_may": "confirm_first", "edit_budget": "flagged_lines_only", "priority": 3}},
+        "defaults": {"when_flagged": {"agents_may": "confirm_first", "edit_budget": "flagged_lines_only", "priority": 3}, "review_days": 14},
         "campaigns": [{"id": "campaign.green", "statement": "A green tree.", "why": "Red hides news.",
             "status": "retired", "measures": [{"rule": "rule.full", "target": 0}]}],
         "categories": [
@@ -195,7 +227,7 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
             {"id": "security", "owners": ["@sec-a", "@sec-b"], "statement": "How the code stays safe."}
         ],
         "principles": [full_principle, ship],
-        "rules": [full_rule],
+        "rules": [full_rule, unproven_rule],
         "retired": [{"id": "rule.retired", "reason": "Superseded by rule.full."}],
         "require_served": true
     });
@@ -222,6 +254,10 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         .collect();
     assert_eq!(keys(&defs["category"]["properties"]), category_keys);
     assert_eq!(
+        keys(&schema["properties"]["defaults"]["properties"]),
+        keys(&book["defaults"])
+    );
+    assert_eq!(
         keys(&schema["properties"]["defaults"]["properties"]["when_flagged"]["properties"]),
         keys(&book["defaults"]["when_flagged"])
     );
@@ -238,7 +274,14 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
     ];
     let mut rule_properties = keys(&defs["rule"]["properties"]);
     rule_properties.retain(|key| !flat.iter().any(|(name, _)| name == key));
-    assert_eq!(rule_properties, keys(&book["rules"][0]));
+    assert_eq!(
+        rule_properties,
+        &keys(&book["rules"][0]) | &keys(&book["rules"][1])
+    );
+    assert_eq!(
+        keys(&defs["proof_allowance"]["properties"]),
+        keys(&book["rules"][1]["proof_allowance"])
+    );
     assert_eq!(
         keys(&defs["when_flagged"]["properties"]),
         keys(&book["rules"][0]["when_flagged"])

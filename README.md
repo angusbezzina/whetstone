@@ -72,7 +72,7 @@ wh change --accept --rationale "Adopt the first rulebook."
 wh init --action setup
 ```
 
-`--action agree` drafts `whetstone/rulebook.json` using built-in principle packs (`pstack`, `mattpocock`, or custom `--custom-principle` / `whetstone/principles/*.json`). `wh change --accept` commits only the rulebook. `--action setup` installs chaining Git hooks, scaffolds `.github/workflows/whetstone.yml` and `whetstone/checks/`, and adds a short `AGENTS.md` contract block. Every init action supports `--dry-run`.
+`--action agree` drafts `whetstone/rulebook.json` (a starter rule with no fixtures yet may block unproven for 30 days, and the output says so) using built-in principle packs (`pstack`, `mattpocock`, or custom `--custom-principle` / `whetstone/principles/*.json`). `wh change --accept` commits only the rulebook. `--action setup` installs chaining Git hooks, scaffolds `.github/workflows/whetstone.yml` and `whetstone/checks/`, and adds a short `AGENTS.md` contract block. Every init action supports `--dry-run`.
 
 ---
 
@@ -82,9 +82,9 @@ wh init --action setup
 | --- | --- |
 | `wh init` | Inspect the repo, draft purpose/principles/starter rules, and wire hooks and CI. |
 | `wh dash` | Open the interactive terminal dashboard, print Markdown/TSV/JSON, or export HTML. |
-| `wh change` | Draft, edit, preview, probe, import/export, retire, accept, or withdraw rulebook changes. |
+| `wh change` | Draft, edit, preview, probe, ratchet, import/export, retire, accept, or withdraw rulebook changes. |
 | `wh check` | Run gates (`--staged`, `--base`, `--ci`), `--scan`, `--fixtures`, or `--history N`. |
-| `wh explain` | Explain any rule, finding, principle, campaign or `purpose`, or give the decision brief for a change (`--for <paths>`, `--base <ref>`, `--format markdown`). |
+| `wh explain` | Explain any rule, finding, principle, campaign or `purpose`, list the `decisions` owed, or give the decision brief for a change (`--for <paths>`, `--base <ref>`, `--format markdown`). |
 
 Running bare `wh` inside a repository prints a read-only map of your rulebook. Every command accepts `--json` (and emits JSON automatically when piped), returning one typed `whetstone.command-response.v1` envelope ([schema](references/command-response-v1.schema.json)) with machine-readable exit codes and never prompting.
 
@@ -98,9 +98,11 @@ Every rule lives under a clear chain — **Purpose → Campaigns → Principles 
 
 | Strength | Behavior |
 | --- | --- |
-| `must` | Blocks pre-commit, pre-push, and CI gates (`FAIL`). |
-| `tolerate` | Tracks an existing debt count across the tree. Fails pre-push/CI only if breaks rise; automatically promotes to `must` at `0`. |
+| `must` | Blocks pre-commit, pre-push, and CI gates (`FAIL`). Needs a flag and a pass example. |
+| `tolerate` | Tracks an existing debt count across the tree. Fails pre-push/CI only if breaks rise; the count only falls, and at `0` the rule is written as `must`. |
 | `should` | Reports warnings without blocking gates and emits findings during `wh check --scan`. |
+
+A `should` or `tolerate` rule is a trial, so it carries a date to decide it by ([Deciding on evidence](#deciding-on-evidence)).
 
 ### Enforcers
 
@@ -109,7 +111,7 @@ Every rule lives under a clear chain — **Purpose → Campaigns → Principles 
 | **Hard** | `formatter` / `lint` (`--code`) / `test` | Delegates to your repository's native formatter, linter, or test command. |
 | **Hard** | `ast` (`--language`) | Tree-sitter query (`@match`) for type-independent syntax native tools miss ([signal strategies](references/signal-strategies.md)). |
 | **Hard** | `validator` | Executable script under `whetstone/checks/` emitting `path:line message` (contract in `whetstone/checks/README.md`). |
-| **Soft** | `rubric` | `should`-only; 3–7 yes/no/unsure criteria with pass/flag examples surfaced for a host to judge (`judged_by_host`, never blocks in `wh`). |
+| **Soft** | `rubric` | `should`-only; 3–7 yes/no/unsure criteria with pass/flag examples surfaced for a host to judge (`judged_by_host`, never blocks in `wh`). A criterion a tool can check graduates into a hard rule. |
 
 ### Drafting, proving, and iterating
 
@@ -145,15 +147,40 @@ wh change --from-diff HEAD --append-criterion 2 --kind rule --record-id rule.api
   --rationale "A noun-only name hides the side effect." --preview
 ```
 
+### Deciding on evidence
+
+**A must rule needs proof.** A check never seen to fail proves nothing, so `wh change` refuses to write a must rule without a flag and a pass example its enforcer can run, `--accept` refuses one written by hand, and `wh check --ci` fails on one already in the rulebook. A command rule is proven by fixtures, or by examples with a path when it runs a `whetstone/checks/` script; prose proves nothing. A rule may block unproven until a date, with a reason: `--unproven-until` and `--unproven-reason`. With no rule named, they cover every unproven must rule, which is how an existing rulebook adopts this:
+
+```bash
+wh change --unproven-until 2027-03-31 --unproven-reason "Adding examples rule by rule."
+wh change --accept
+```
+
+**Every other rule has a decision date.** A new should or tolerate rule gets `review_by`, 30 days on (`wh change --kind defaults --review-days <N>` sets the period). Past it, `wh check` ends with `Decision owed: …`, which never changes the verdict. `wh explain decisions` (`--history <N>` to replay each rule, `--format markdown`) gives the facts and one command per outcome: promote, tighten, extend or retire.
+
+**The facts come from Git, side by side and never as a score.** `wh explain <rule>` shows what a rule *caught* (flagged commits that a later commit fixed), how it was *fought* (exclusions, narrowing edits, inline suppressions) and what *escaped* it (examples a correction added). An exclusion can say why and until when; once past its day, a check names it (`Expired: …`), it keeps excluding, and a decision is owed.
+
+**A tolerated count only falls.** When a check finds fewer breaks than a rule holds, it says so (`Ratchet: …`), and `wh change --ratchet` lowers the counts to what was measured. A command that fails with a status other than 1 gives no count.
+
+**A rubric criterion can graduate.** When a tool can answer a criterion, `--graduate` moves it into a hard rule, which its examples must prove. Anchors that name a file become examples of that rule; prose anchors are listed and left behind, and when none is carried only a person can graduate the criterion. When the last criterion leaves, the rubric is retired. `--calibration <file>` records how a host's judge compared with people, as whole counts, and `wh explain <rubric>` says whether that is `never`, `stale` or `current`.
+
+```bash
+wh change --kind rule --record-id rule.no-dbg --exclude 'src/gen/**' \
+  --exclude-reason "Generated by the build." --exclude-until 2027-01-31
+wh change --kind rule --record-id rule.api-names --review-by 2027-04-30 --review-reason "One more release."
+wh change --ratchet --preview
+wh change --kind rule --record-id rule.no-panic --graduate rule.errors=1 --preview
+```
+
 ### Keeping the rulebook small
 
 A rule that runs the same check as another (the same enforcer over the same files in the same mode) is refused when it is drafted, naming the rule that already runs it; prose and starter drafts skip it by name. A `whetstone/checks/` script that reads `$WH_RULE` runs a different check for each rule that names it, so rules sharing one are not repeats.
 
-Rules already in the rulebook that are worth retiring are named once wherever you look: a closing `Worth retiring:` line in `wh check`, a Health item in `wh dash` and the bare `wh` map, and the reason with the exact command in `wh explain <rule>` (`data.retire_candidates` in the JSON). Each carries one mechanical reason, never a score: **duplicate** (it repeats another rule's check, so every break is reported twice), **scope rot** (it reads no file, so it cannot flag) or **fought, not followed** (a lint rule whose inline suppressions outnumber the files that hold it without one). A candidate never changes a verdict or enters `findings.json`, nothing is said when there are none, and only a person retires a rule (`wh change --retire <id> --rationale <why>`).
+Rules already in the rulebook that are worth retiring are named once wherever you look: a closing `Worth retiring:` line in `wh check`, a Health item in `wh dash` and the bare `wh` map, and the reason with the exact command in `wh explain <rule>` (`data.retire_candidates` in the JSON). Each carries one mechanical reason, never a score: **duplicate** (it repeats another rule's check, so every break is reported twice), **scope rot** (it reads no file, so it cannot flag) or **fought, not followed** (a lint rule whose inline suppressions outnumber the files that hold it without one, or an AST or script rule narrowed at least twice since it was written, whose added exclusions cover more files than it still reads). A candidate never changes a verdict or enters `findings.json`, nothing is said when there are none, and only a person retires a rule (`wh change --retire <id> --rationale <why>`).
 
 To see which rules do the work, `wh explain <rule>` says when an AST or `whetstone/checks/` script rule last flagged in the last 50 commits (`Last flagged: <sha> (<date>) <subject>`, `data.last_flagged`), and the rule's grid in `wh dash` shows the same, above Test Cases; a script rule whose replay takes more than 3 seconds gets the `wh check --rule <id> --history 50` command instead, and other enforcers get nothing. It is information only: it never makes a rule worth retiring or changes a verdict.
 
-You can also seed rules from built-in templates (`wh change --template list`), prose (`--from-file CONTRIBUTING.md`), diffs (`--from-diff HEAD`), findings (`--from-finding <fingerprint>`), or shareable rule packs (`--import-pack rust|typescript|python|<path-or-url>` and `--export-pack`; [schema](references/rule-pack-v2.schema.json)). See [CLI patterns](skills/whetstone/references/cli-patterns.md) for the full recipe reference.
+You can also seed rules from built-in templates (`wh change --template list`), prose (`--from-file CONTRIBUTING.md`), diffs (`--from-diff HEAD`), findings (`--from-finding <fingerprint>`), or shareable rule packs (`--import-pack rust|typescript|python|<path-or-url>` and `--export-pack`; [schema](references/rule-pack-v2.schema.json)). An exported pack leaves out the rules that need a script or fixture file, and names them, unless you pass `--with-scripts`. See [CLI patterns](skills/whetstone/references/cli-patterns.md) for the full recipe reference.
 
 ### Onboarding from the guidance you already have
 
@@ -165,7 +192,7 @@ A rule drafted from prose records the sentence in its `source.prose` (path, line
 
 ## Dashboard and exports
 
-`wh dash` opens a keyboard-driven terminal dashboard (`ratatui`) that works identically locally or over SSH/tmux. Browse the hierarchy, inspect proof and over-time trajectory (`wh explain <rule>`), run fixtures, review pending diffs, and accept or withdraw drafts — press `?` for shortcuts or pass `--read-only` to disable edits.
+`wh dash` opens a keyboard-driven terminal dashboard (`ratatui`) that works identically locally or over SSH/tmux. Browse the hierarchy, inspect proof and over-time trajectory (`wh explain <rule>`), decide the rules past their review date, run fixtures, review pending diffs, and accept or withdraw drafts — press `?` for shortcuts or pass `--read-only` to disable edits.
 
 Non-interactive projections read the exact same view model:
 
@@ -186,7 +213,8 @@ wh check --ci --base "$BASE" --format annotations  # CI gate: committed rulebook
 wh check --scan > findings.json                    # emit findings for rules below must
 ```
 
-- **Fail-closed:** Unknown or unavailable evidence (broken query, missing tool, timeout, uncommitted rulebook edits under `--ci`) never passes. Failures include repair instructions and the exact recheck command.
+- **Fail-closed:** Unknown or unavailable evidence (broken query, missing tool, timeout, uncommitted rulebook edits under `--ci`) never passes, and under `--ci` neither does a must rule with no proof and no live allowance. Failures include repair instructions and the exact recheck command.
+- **What a blocking rule catches:** a failing `wh check --ci` lists the rules that flagged in `data.failed_must`, and `--format annotations` ends with one `whetstone/policy failed: <rule id>` line for each. The scaffolded workflow copies those lines to the job summary, so a host can count them over its run history.
 - **Scans (`findings.json`):** Emits stable `fingerprint`, `subjectDigest`, `agentsMay` (`discuss`, `confirm_first`, `draft_pr`, `merge`; `class` repeats it for older readers), `priority`, `editBudget` when one is named, rationale, principle/category/owners metadata, and optional `fix` diffs ([schema](references/findings-v1.schema.json)). `--sweep`, the earlier name, still works.
 - **When a rule flags:** each rule below must says what happens to its flags in one `when_flagged` block: `agents_may`, `edit_budget`, `priority`, `batch` and `unsure`. A rule that leaves out `agents_may`, `edit_budget` or `priority` inherits the rulebook's `defaults.when_flagged`, and failing that the built-in value (`discuss`, `flagged_lines_only`, `2`). A rubric never inherits `merge` (a `merge` default gives it `draft_pr`) or an edit budget. Only a person widens any of them, the defaults included:
 
@@ -213,7 +241,8 @@ However, if you work with coding agents regularly (Claude Code, Codex, Cursor, A
 - **PR review as the owner:** Runs the hard checks, then grades the brief's rubric criteria with file:line citations and names the trade-offs a change went with or against.
 - **Verbatim rulebook views:** Displays `wh dash --format markdown` without hallucinating or paraphrasing your hierarchy.
 - **Guided authoring & soft rubrics:** Drafts proven mechanical rules (`--preview`) and judges soft rubric criteria with explicit reasoning before verdict.
-- **Feedback loops & audits:** Turns a reviewer's correction into an existing rule's examples or a rubric criterion's anchors (`--from-diff`), false positives or escaped bugs into append-only regression examples and audits rule effectiveness over Git history (`--history N`, suppressions, and scope rot).
+- **Feedback loops & audits:** Turns a reviewer's correction into an existing rule's examples or a rubric criterion's anchors (`--from-diff`), false positives or escaped bugs into append-only regression examples and audits rule effectiveness from the decisions owed and Git history (`wh explain decisions`, `--history N`).
+- **Hardening rubrics:** Reads a criterion's anchors for a pattern a tool can check, drafts the hard rule, and graduates the criterion into it.
 - **Human governance:** Agents only draft edits via `wh change`; accepting changes into Git remains a human decision.
 
 ### Installing the Skill

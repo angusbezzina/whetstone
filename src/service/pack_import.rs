@@ -12,16 +12,19 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+use crate::date::Date;
 use crate::domain::{ActorKind, Enforcer, Principle, RecordId, Rule, RuleSource, RuleSourceKind};
 use crate::gates::FileSet;
 use crate::layout::ProjectLayout;
 use crate::rulebook::{self, PrincipleEntry, RuleEntry, Rulebook, RulebookError, RULEBOOK_PATH};
 
-use super::change::{draft, probes_json, rulebook_unreadable, Probed, Probing};
+use super::change::{
+    draft, given_allowance, probes_json, rulebook_unreadable, Probed, Probing, LACKS_PROOF,
+};
 use super::pack_files::{through_symlink, PackedFile};
 use super::packs::{
-    install_principle_pack, needs, read_pack, PackedPrinciple, PackedRule, RulePack, BUILT_IN,
-    MAX_PACK_BYTES,
+    drop_local_fields, install_principle_pack, needs, read_pack, PackedPrinciple, PackedRule,
+    RulePack, BUILT_IN, MAX_PACK_BYTES,
 };
 use super::{unknown_response, ChangeRequest, ServiceResponse, ServiceState};
 
@@ -85,14 +88,14 @@ fn map_rule(rule: &mut Rule, maps: &[(String, String)]) {
         }
     };
     map_all(&mut rule.paths);
-    if let Some(exclude) = &mut rule.exclude {
-        map_all(exclude);
+    for exclusion in rule.exclude.iter_mut().flatten() {
+        exclusion.glob = mapped(&exclusion.glob, maps);
     }
     for unsure in &mut rule.when_flagged.unsure {
         map_all(&mut unsure.paths);
         map_all(&mut unsure.exclude);
     }
-    for example in &mut rule.examples {
+    for example in rule.all_examples_mut() {
         if let Some(path) = &mut example.path {
             *path = mapped(path, maps);
         }
@@ -201,11 +204,18 @@ impl Candidate<'_> {
         !matches!(self.rule.enforcer, Enforcer::Ast { .. })
     }
 
+    /// Whether the rule would block with neither proof nor an allowance.
+    fn lacks_proof(&self) -> bool {
+        self.rule.lacks_proof() && self.rule.proof_allowance.is_none()
+    }
+
     fn status(&self) -> &'static str {
         if self.held {
             "held"
         } else if !self.conflicts.is_empty() {
             "file_conflict"
+        } else if self.lacks_proof() {
+            "lacks_proof"
         } else if self.covers_nothing {
             "needs_mapping"
         } else if self.unusable.is_some()
@@ -220,6 +230,9 @@ impl Candidate<'_> {
     }
 
     fn reason(&self) -> Option<String> {
+        if self.lacks_proof() {
+            return Some(LACKS_PROOF.into());
+        }
         self.unusable
             .clone()
             .or_else(|| self.probe.as_ref().and_then(|probe| probe.reason.clone()))
@@ -464,6 +477,14 @@ pub(super) fn import(
         .filter(|principle| chosen(&principle.id))
         .map(|principle| principle.id.clone())
         .collect::<BTreeSet<_>>();
+    let allowance = match Date::today().and_then(|today| given_allowance(request, today)) {
+        Ok(allowance) => allowance,
+        Err(question) => return needs(request_id, question),
+    };
+    let review_by = match Date::today() {
+        Ok(today) => today.plus_days(book.review_period()),
+        Err(question) => return needs(request_id, question),
+    };
     let mut candidates = Vec::new();
     for packed in &pack.rules {
         let mut rule = packed.rule.clone();
@@ -502,6 +523,14 @@ pub(super) fn import(
                 prose: None,
             },
         };
+        // An allowance and a review date are this repository's to give,
+        // never the pack's.
+        drop_local_fields(&mut rule);
+        rule.proof_allowance = allowance.clone().filter(|_| rule.lacks_proof());
+        if trusted {
+            rule = rule.allowed_until(review_by, crate::starter::UNPROVEN_REASON);
+        }
+        rule = rule.to_decide_by(review_by);
         let id = RecordId::new(packed.id.as_str()).ok();
         let held_here = held(&packed.id);
         let conflicts = packed
@@ -597,6 +626,7 @@ pub(super) fn import(
     let mut needs_consent = Vec::new();
     let mut file_conflicts = Vec::new();
     let mut unvalidated = Vec::new();
+    let mut lacks_proof = Vec::new();
     let mut principle_conflicts = Vec::new();
     let mut principle_missing = Vec::new();
     let mut widened = Vec::new();
@@ -634,6 +664,10 @@ pub(super) fn import(
             file_conflicts.push(json!({"id": name, "files": candidate.conflicts}));
             continue;
         }
+        if candidate.lacks_proof() {
+            lacks_proof.push(json!({"id": name, "reason": LACKS_PROOF}));
+            continue;
+        }
         if matches!(candidate.status(), "needs_mapping" | "not_validatable")
             && !request.allow_unvalidated
         {
@@ -667,6 +701,7 @@ pub(super) fn import(
         to_probe.push(index);
     }
 
+    let unproven = lacks_proof.len();
     let report = |verb: &str,
                   count: usize,
                   not_validatable: usize,
@@ -674,9 +709,10 @@ pub(super) fn import(
                   waiting: usize,
                   conflicts: usize| {
         format!(
-            "The {provenance} pack: {count} draft(s) {verb}, {skipped} skipped because the rulebook already holds the id or the check, {not_validatable} not validatable here{}{}. Nothing takes force until a person accepts it.",
+            "The {provenance} pack: {count} draft(s) {verb}, {skipped} skipped because the rulebook already holds the id or the check, {not_validatable} not validatable here{}{}{}. Nothing takes force until a person accepts it.",
             if waiting > 0 { format!(", {waiting} waiting for a person's consent to run its command") } else { String::new() },
             if conflicts > 0 { format!(", {conflicts} left out because a file here differs") } else { String::new() },
+            if unproven > 0 { format!(", {unproven} left out because {LACKS_PROOF} (--unproven-until <YYYY-MM-DD> --unproven-reason <why> drafts them to block unproven until then)") } else { String::new() },
         )
     };
     let ask_consent = |response: &mut ServiceResponse, waiting: usize| {
@@ -748,6 +784,9 @@ pub(super) fn import(
             "preview_only": true,
             "written": false,
         });
+        if !lacks_proof.is_empty() {
+            response.data["lacks_proof"] = json!(lacks_proof);
+        }
         return response;
     }
 
@@ -839,7 +878,7 @@ pub(super) fn import(
         file_conflicts.len(),
     );
     let data = |written_any: bool, files: &[String]| {
-        json!({
+        let mut data = json!({
             "pack": review["pack"],
             "path": RULEBOOK_PATH,
             "review": review,
@@ -855,7 +894,11 @@ pub(super) fn import(
             "files_written": files,
             "preview_only": false,
             "written": written_any,
-        })
+        });
+        if !lacks_proof.is_empty() {
+            data["lacks_proof"] = json!(lacks_proof);
+        }
+        data
     };
     if drafted.is_empty() {
         let mut response = ServiceResponse::new(
@@ -880,6 +923,7 @@ pub(super) fn import(
         Probing {
             allow_unvalidated: request.allow_unvalidated,
             known: &probes,
+            repeat: None,
         },
         summary.clone(),
         summary,
@@ -890,6 +934,13 @@ pub(super) fn import(
             return *response;
         }
     };
+    let allowed = probes
+        .iter()
+        .filter(|_| trusted && allowance.is_none())
+        .map(|probed| (&probed.id, &probed.rule));
+    if let Some(line) = crate::starter::unproven_line(allowed) {
+        response.summary.push_str(&format!(" {line}"));
+    }
     response.permitted_actions = vec![
         "wh change --accept (a person accepts the drafts, which commits the file)".into(),
         "wh change --withdraw".into(),

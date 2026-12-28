@@ -141,21 +141,60 @@ pub fn rerun_command(id: &str) -> String {
     format!("wh check --fixtures --rule {id}")
 }
 
-/// Whether `example` can run against `rule`'s enforcer: every AST example
-/// can; a command rule's example needs a fixture directory, or a path for a
-/// script that reads `WH_PATHS`.
-pub fn runnable(rule: &Rule, example: &RuleExample) -> bool {
-    match rule.enforcer {
-        Enforcer::Ast { .. } => true,
-        _ => example.fixture.is_some() || (rule.enforcer.is_script() && example.path.is_some()),
-    }
+/// The flags that give `rule` the kinds of example it lacks, in the
+/// form its enforcer runs: source text for an AST query, text at a path for
+/// a `whetstone/checks/` script, and a small project for any other command.
+/// `append` keeps the examples a rule in the rulebook has; fixture flags
+/// always replace them, so there both kinds are named.
+pub fn example_flags(rule: &Rule, append: bool) -> String {
+    let script = rule.enforcer.is_script();
+    let text = script || matches!(rule.enforcer, Enforcer::Ast { .. });
+    let missing = rule.missing_examples();
+    let kinds = [ExampleVerdict::Flag, ExampleVerdict::Pass]
+        .into_iter()
+        .filter(|kind| {
+            if text {
+                missing.is_empty() || missing.contains(kind)
+            } else {
+                append
+                    || !rule
+                        .examples
+                        .iter()
+                        .any(|example| example.expected == *kind && example.fixture.is_some())
+            }
+        });
+    let add = if append { "add-" } else { "" };
+    kinds
+        .map(|kind| {
+            let kind = verdict_label(kind);
+            if !text {
+                return format!("--{kind}-fixture '<directory it must {kind}>'");
+            }
+            let path = if script {
+                format!(" --{kind}-path '<file>'")
+            } else {
+                String::new()
+            };
+            format!("--{add}{kind}-example '<code it must {kind}>'{path}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The command that proves a rule in the rulebook: the kinds of example it
+/// has none of.
+pub fn prove_command(id: &str, rule: &Rule) -> String {
+    format!(
+        "wh change --kind rule --record-id {id} {}",
+        example_flags(rule, true)
+    )
 }
 
 /// Whether the rule's fixtures run a command (so they run only on request,
 /// and a read shows their last evidence).
 pub fn runs_a_command(rule: &Rule) -> bool {
     !matches!(rule.enforcer, Enforcer::Ast { .. })
-        && rule.examples.iter().any(|example| runnable(rule, example))
+        && rule.examples.iter().any(|example| rule.can_run(example))
 }
 
 static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -227,7 +266,7 @@ pub fn run_many(
             }
             _ => {
                 for (example_idx, example) in rule.examples.iter().enumerate() {
-                    if runnable(rule, example) {
+                    if rule.can_run(example) {
                         units.push(WorkUnit::CommandExample {
                             rule_idx,
                             example_idx,
@@ -341,7 +380,7 @@ pub fn read(layout: &ProjectLayout, id: &RecordId, rule: &Rule, digest: &str) ->
                     let runnable_count = rule
                         .examples
                         .iter()
-                        .filter(|example| runnable(rule, example))
+                        .filter(|example| rule.can_run(example))
                         .count();
                     FixtureReport {
                         rule: id.as_str().to_string(),
@@ -712,7 +751,7 @@ fn hex(bytes: &[u8]) -> String {
 pub fn fixture_digest(root: &Path, rule: &Rule) -> String {
     let mut hasher = Sha256::new();
     for (index, example) in rule.examples.iter().enumerate() {
-        if !runnable(rule, example) {
+        if !rule.can_run(example) {
             continue;
         }
         hasher.update(format!(

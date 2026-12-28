@@ -53,6 +53,9 @@ fn render_header(out: &mut String, view: &PageView) {
         if drafts == 1 { "draft" } else { "drafts" }
     ));
     let _ = writeln!(out, "{}", meta.join(" · "));
+    if !header.upkeep.is_empty() {
+        let _ = writeln!(out, "\n{}", header.upkeep.join(" · "));
+    }
 }
 
 fn render_purpose(out: &mut String, view: &PageView) {
@@ -351,7 +354,16 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
     } else {
         rule.exclude
             .iter()
-            .map(|p| format!("`{p}`"))
+            .map(|glob| {
+                match rule
+                    .exclusion_reasons
+                    .iter()
+                    .find(|entry| entry.glob == *glob)
+                {
+                    Some(entry) => format!("`{glob}`{}", &entry.line()[glob.len()..]),
+                    None => format!("`{glob}`"),
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -417,6 +429,15 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
             let _ = writeln!(out, "  - Unsure (`{target}`): {}", unsure.reason);
         }
     }
+    if let Some(allowance) = &rule.proof_allowance {
+        let _ = writeln!(out, "  - {}", allowance.line());
+    }
+    if let Some(review) = &rule.review {
+        let _ = writeln!(out, "  - {}", review.line());
+    }
+    if let Some(line) = super::decisions::expired_line(&rule.expired_exclusions) {
+        let _ = writeln!(out, "  - {line}");
+    }
     if let Some(trajectory) = &rule.trajectory {
         let _ = writeln!(out, "  - Trajectory: {}", trajectory.summary_line());
     }
@@ -424,9 +445,9 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
     if let Some(rubric) = &rule.rubric {
         let _ = writeln!(
             out,
-            "  - Rubric scope: {} ({} criteria)",
+            "  - Rubric scope: {} ({})",
             rubric.scope,
-            rubric.criteria.len()
+            crate::retire::counted(rubric.criteria.len(), "criterion", "criteria")
         );
         for (idx, criterion) in rubric.criteria.iter().enumerate() {
             let unsure = criterion

@@ -200,10 +200,11 @@ enum Command {
         /// With --from-finding: the scan's findings file.
         #[arg(long, requires = "from_finding")]
         findings: Option<PathBuf>,
-        /// Write the committed rulebook's mission-independent rules, its
-        /// principles and the files their commands name as a rule pack to
-        /// this file, for another repository to import as drafts. The
-        /// rulebook is not changed.
+        /// Write the committed rulebook's mission-independent rules and
+        /// its principles as a rule pack to this file, for another repository
+        /// to import as drafts. A rule that needs script or fixture files is
+        /// left out by name unless --with-scripts is given. The rulebook is
+        /// not changed.
         #[arg(long, conflicts_with_all = ["import_pack", "kind", "accept", "withdraw", "retire", "from_text", "from_file", "from_finding"], help_heading = "Packs")]
         export_pack: Option<String>,
         /// With --export-pack: keep each rule's repository paths.
@@ -246,6 +247,15 @@ enum Command {
             help_heading = "Packs"
         )]
         keep_paths: Vec<String>,
+        /// With --export-pack: carry the script and fixture files the rules
+        /// need, and so the rules that need them.
+        #[arg(
+            long,
+            requires = "export_pack",
+            conflicts_with = "principles",
+            help_heading = "Packs"
+        )]
+        with_scripts: bool,
         /// With --export-pack: carry this committed file too (repeatable):
         /// a support file a carried script reads.
         #[arg(
@@ -290,6 +300,12 @@ enum Command {
         /// principle.
         #[arg(long, value_name = "true|false", conflicts_with_all = ["kind", "accept", "withdraw", "retire", "from_text", "from_file", "from_finding", "export_pack", "import_pack"], help_heading = "Drafts")]
         require_served: Option<bool>,
+        /// Lower each tolerate rule's count (or that of the rule --record-id
+        /// names) to the breaks its enforcer finds over the whole tree. It
+        /// never raises a count. A rule at zero is written as must, with an
+        /// allowance to block unproven when no example proves it yet.
+        #[arg(long, conflicts_with_all = ["kind", "content", "definition", "rationale", "history", "accept", "withdraw", "retire", "allow_unvalidated", "serves", "from_text", "from_file", "start_at", "source_prose", "from_finding", "export_pack", "import_pack", "only", "require_served", "RuleFlags", "HierarchyFlags"], help_heading = "Drafts")]
+        ratchet: bool,
         #[command(flatten)]
         rule_flags: rule_flags::RuleFlags,
         #[command(flatten)]
@@ -328,7 +344,9 @@ enum Command {
         /// `annotations` prints each flag as a GitHub workflow command
         /// (::error for must, ::warning for should), only on lines the change
         /// touched when --base is given; must flags outside them get one
-        /// ::error per rule that names where they are.
+        /// ::error per rule that names where they are. With --ci the last
+        /// lines are `whetstone/policy failed: <rule id>`, one per blocking
+        /// rule that flagged.
         #[arg(long, value_enum)]
         format: Option<CheckFormatArg>,
         /// Per-rule time bound in seconds (default 900).
@@ -373,8 +391,9 @@ enum Command {
     Explain {
         /// A finding's fingerprint (from findings.json or a pull request), a
         /// rule id, a principle id (the rules that serve it, or that none
-        /// does yet), a campaign id, or `purpose` (`mission` is its old
-        /// name).
+        /// does yet), a campaign id, `purpose` (`mission` is its old name),
+        /// or `decisions`: the rules past their review date, each with the
+        /// facts to decide on and a command per outcome.
         #[arg(required_unless_present_any = ["for_paths", "base", "format"])]
         target: Option<String>,
         /// The brief for files in hand: every rule whose scope covers these
@@ -391,9 +410,9 @@ enum Command {
         /// with --for.
         #[arg(long, value_name = "REF", conflicts_with = "target")]
         base: Option<String>,
-        /// `markdown`: the brief (with --for or --base) as deterministic
-        /// Markdown, printed as such even when stdout is piped; `text` is
-        /// the default.
+        /// `markdown`: the brief (with --for or --base), `decisions` or one
+        /// rubric rule as Markdown, printed as such even when stdout is
+        /// piped; `text` is the default.
         #[arg(long, value_enum)]
         format: Option<ExplainFormatArg>,
         #[arg(long, default_value = ".")]
@@ -404,6 +423,11 @@ enum Command {
         /// (default: findings.json at the repository root, when present).
         #[arg(long)]
         findings: Option<PathBuf>,
+        /// With `decisions`: replay each rule owed a decision across the
+        /// last N commits (1 to 200): how many flagged, were fixed later
+        /// and still flag.
+        #[arg(long, value_name = "N", value_parser = parse_history_limit, requires = "target")]
+        history: Option<usize>,
     },
 
     /// The reusable GitHub Action's runner: work a scan's findings.json by
@@ -653,12 +677,14 @@ pub fn run() -> i32 {
             import_pack,
             only,
             keep_paths,
+            with_scripts,
             with_files,
             pack_name,
             pack_version,
             map_paths,
             allow_commands,
             require_served,
+            ratchet,
             mut rule_flags,
             hierarchy_flags,
         }) => {
@@ -669,6 +695,8 @@ pub fn run() -> i32 {
                 from_diff: taken.from_diff,
                 append_examples: taken.append_examples,
                 append_criterion: taken.append_criterion,
+                graduate: taken.graduate,
+                calibration: taken.calibration,
                 project_dir,
                 request_id,
                 kind: kind.map(Into::into),
@@ -711,6 +739,7 @@ pub fn run() -> i32 {
                 import_text: None,
                 only,
                 keep_paths,
+                with_scripts,
                 with_files,
                 pack_name,
                 pack_version,
@@ -718,6 +747,7 @@ pub fn run() -> i32 {
                 allow_commands,
                 require_served,
                 history,
+                ratchet,
             }))
         }
         Some(Command::Check {
@@ -814,10 +844,22 @@ pub fn run() -> i32 {
                             crate::annotations::render(
                                 &root,
                                 &response.data,
-                                annotation_base.as_deref()
+                                annotation_base.as_deref(),
+                                ci
                             )
                         );
                         println!("{}", response.summary);
+                        // One stable line per rule, for the workflow to keep.
+                        for id in response.data["failed_must"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                        {
+                            println!(
+                                "whetstone/policy failed: {}",
+                                id.as_str().unwrap_or_default()
+                            );
+                        }
                     }
                     return response.state.exit_code();
                 }
@@ -838,8 +880,10 @@ pub fn run() -> i32 {
             project_dir,
             request_id,
             findings,
+            history,
         }) => {
             let request = crate::service::ExplainRequest {
+                history,
                 project_dir,
                 request_id,
                 target: target.unwrap_or_default(),
@@ -848,7 +892,7 @@ pub fn run() -> i32 {
                 base,
             };
             if format == Some(ExplainFormatArg::Markdown) && !explicit_json {
-                return match crate::service::brief_markdown(request) {
+                return match crate::service::explain_markdown(request) {
                     Ok(markdown) => {
                         print!("{markdown}");
                         0

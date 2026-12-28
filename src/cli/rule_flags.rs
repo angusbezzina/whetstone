@@ -6,11 +6,16 @@ use std::path::Path;
 
 use clap::{Args, ValueEnum};
 
+use crate::date::Date;
 use crate::domain::{
-    AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict, Measure,
-    OrDefault, RecordId, RuleExample, RuleMode, Strength, Unsure, YieldsTo,
+    AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict, Exclusion,
+    Measure, OrDefault, ProofAllowance, RecordId, RuleExample, RuleMode, Strength, Unsure,
+    YieldsTo, MAX_REVIEW_DAYS,
 };
-use crate::service::{BatchField, CriterionExampleAppend, HierarchyFields, RuleFields};
+use crate::service::{
+    AllowanceField, BatchField, CriterionExampleAppend, HierarchyFields, RenewedExclusions,
+    RuleFields,
+};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(super) enum StrengthArg {
@@ -298,6 +303,25 @@ pub(super) struct RuleFlags {
         help_heading = "Rubric"
     )]
     criterion_unsure: Vec<String>,
+    /// Move criterion N (1-based) of a rubric rule into the hard rule
+    /// --record-id names, which exists or is drafted by the same request.
+    /// The criterion's anchors that are source text (they name a path) join
+    /// the hard rule's examples, which must then prove it. The criterion
+    /// leaves the rubric, whose remaining ones are renumbered; the last one
+    /// to leave retires it.
+    #[arg(
+        long,
+        value_name = "RUBRIC=N",
+        conflicts_with_all = ["calibration", "append_examples", "append_criterion", "rubric_scope"],
+        help_heading = "Rubric"
+    )]
+    graduate: Option<String>,
+    /// Record how a judge compared with people on this rubric, from a JSON
+    /// file: judge, samples, criteria ({criterion, agree, disagree, flags,
+    /// flags_confirmed, unsure}, whole numbers) and optionally date and the
+    /// criteria_digest or rule_digest that was judged. The host measures it; wh runs no judge.
+    #[arg(long, value_name = "FILE", help_heading = "Rubric")]
+    calibration: Option<std::path::PathBuf>,
     /// Append a pass example onto criterion N of an existing soft rubric, as
     /// `N=<input>` or `N=<input> — <reason>` (repeatable). Preserves existing
     /// criteria and examples.
@@ -484,6 +508,178 @@ pub(super) struct RuleFlags {
     /// For a command rule: a directory the command must pass (repeatable).
     #[arg(long = "pass-fixture", value_name = "DIR", help_heading = "Examples")]
     pass_fixtures: Vec<String>,
+    /// The last day a must rule may block without a flag and a pass example
+    /// (YYYY-MM-DD, in the future), with the reason in --unproven-reason;
+    /// `none` clears the one the rule holds. With no --kind and no
+    /// --record-id, it goes to every must rule that lacks proof and has no
+    /// allowance.
+    #[arg(
+        long,
+        value_name = "DATE|none",
+        conflicts_with_all = ["accept", "withdraw", "retire", "export_pack", "require_served"],
+        help_heading = "Examples"
+    )]
+    unproven_until: Option<String>,
+    /// With --unproven-until: why, in one line, the rule blocks before its
+    /// examples prove it.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        requires = "unproven_until",
+        help_heading = "Examples"
+    )]
+    unproven_reason: Option<String>,
+    /// The day by which a should or tolerate rule is to be promoted,
+    /// tightened, extended or retired (YYYY-MM-DD). A new one gets the
+    /// rulebook's period from today without it. Moving a held date later
+    /// needs --review-reason.
+    #[arg(
+        long,
+        value_name = "DATE",
+        value_parser = parse_date,
+        conflicts_with_all = ["accept", "withdraw", "retire", "export_pack", "import_pack", "require_served", "from_text", "from_file", "from_finding"],
+        help_heading = "Review"
+    )]
+    review_by: Option<Date>,
+    /// With --review-by: why the date moves later, in one line.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        requires = "review_by",
+        help_heading = "Review"
+    )]
+    review_reason: Option<String>,
+    /// With --kind defaults: the days a new should or tolerate rule has
+    /// before a decision is owed, 1 to 365 (30 when the rulebook names
+    /// none), or `default`.
+    #[arg(
+        long,
+        value_name = "1-365|default",
+        value_parser = parse_review_days,
+        help_heading = "Review"
+    )]
+    review_days: Option<OrDefault<u32>>,
+    /// With --exclude-until: give this exclusion of the rule a later last
+    /// day (repeatable). It keeps its reason unless --exclude-reason gives
+    /// another, and the rule's other exclusions stay as they are.
+    #[arg(
+        long,
+        value_name = "GLOB",
+        requires = "exclude_until",
+        conflicts_with = "exclude",
+        help_heading = "Rule shape"
+    )]
+    renew_exclude: Vec<String>,
+    /// With --exclude: why the rule does not apply there, in one line,
+    /// written on every --exclude given. A glob given again with no reason
+    /// keeps the one it had.
+    #[arg(long, value_name = "TEXT", help_heading = "Rule shape")]
+    exclude_reason: Option<String>,
+    /// With --exclude-reason or --renew-exclude: the last day the exclusion
+    /// is meant to hold (YYYY-MM-DD). After it wh check names the exclusion,
+    /// which still excludes, and a decision is owed.
+    #[arg(long, value_name = "DATE", help_heading = "Rule shape")]
+    exclude_until: Option<String>,
+}
+
+/// The exclusions `--exclude` or `--renew-exclude`, `--exclude-reason` and
+/// `--exclude-until` give; `none` excludes nothing.
+fn exclusions(
+    globs: Vec<String>,
+    renewed: Vec<String>,
+    reason: Option<String>,
+    until: Option<String>,
+) -> Result<(Option<Vec<Exclusion>>, Option<RenewedExclusions>), String> {
+    let until = until
+        .map(|until| until.trim().parse::<Date>())
+        .transpose()
+        .map_err(|error| format!("--exclude-until: {error}."))?;
+    let reason = reason.map(|reason| reason.trim().to_string());
+    if let (false, Some(until)) = (renewed.is_empty(), until) {
+        return Ok((
+            None,
+            Some(RenewedExclusions {
+                globs: renewed,
+                until,
+                reason,
+            }),
+        ));
+    }
+    if reason.is_some() && globs.is_empty() {
+        return Err("--exclude-reason needs --exclude <GLOB>, the paths it is about.".into());
+    }
+    if reason.is_none() && until.is_some() {
+        return Err(
+            "--exclude-until needs --exclude-reason <TEXT>, or --renew-exclude <GLOB> for an exclusion the rule holds."
+                .into(),
+        );
+    }
+    let given = match globs.as_slice() {
+        [] => None,
+        [none] if none == "none" => {
+            if reason.is_some() {
+                return Err(
+                    "--exclude none excludes nothing, so it takes no --exclude-reason.".into(),
+                );
+            }
+            Some(Vec::new())
+        }
+        _ => Some(
+            globs
+                .into_iter()
+                .map(|glob| Exclusion {
+                    glob,
+                    reason: reason.clone(),
+                    until,
+                })
+                .collect(),
+        ),
+    };
+    Ok((given, None))
+}
+
+fn parse_date(value: &str) -> Result<Date, String> {
+    value.trim().parse()
+}
+
+fn parse_review_days(value: &str) -> Result<OrDefault<u32>, String> {
+    if value == "default" {
+        return Ok(OrDefault::DEFAULT);
+    }
+    value
+        .parse()
+        .ok()
+        .filter(|days| (1..=MAX_REVIEW_DAYS).contains(days))
+        .map(OrDefault::Value)
+        .ok_or_else(|| {
+            format!(
+                "a review period is a whole number of days from 1 to {MAX_REVIEW_DAYS}, or default"
+            )
+        })
+}
+
+/// The proof allowance `--unproven-until` and `--unproven-reason` give.
+fn allowance(
+    until: Option<&str>,
+    reason: Option<String>,
+) -> Result<Option<AllowanceField>, String> {
+    match (until.map(str::trim), reason) {
+        (None, _) => Ok(None),
+        (Some("none"), None) => Ok(Some(AllowanceField::CLEARED)),
+        (Some("none"), Some(_)) => Err(
+            "--unproven-until none clears the allowance, so it takes no --unproven-reason.".into(),
+        ),
+        (Some(_), None) => Err(
+            "--unproven-until needs --unproven-reason <TEXT>: why the rule blocks before its examples prove it."
+                .into(),
+        ),
+        (Some(until), Some(reason)) => Ok(Some(AllowanceField::Given(ProofAllowance {
+            until: until
+                .parse()
+                .map_err(|error| format!("--unproven-until: {error}."))?,
+            reason: reason.trim().to_string(),
+        }))),
+    }
 }
 
 fn text_or_file(value: &str) -> Result<String, String> {
@@ -524,6 +720,7 @@ fn examples(
                 .unwrap_or_else(|| default_reason.into()),
             path: paths.get(index).or(paths.first()).cloned(),
             fixture: None,
+            escaped: None,
         });
     }
     for (offset, fixture) in fixtures.iter().enumerate() {
@@ -536,6 +733,7 @@ fn examples(
                 .unwrap_or_else(|| default_reason.into()),
             path: None,
             fixture: Some(fixture.trim_end_matches('/').to_string()),
+            escaped: None,
         });
     }
     Ok(out)
@@ -594,6 +792,7 @@ fn rubric(
                 reason: reason.into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             });
         }
     }
@@ -601,7 +800,12 @@ fn rubric(
         let (index, text) = numbered(value, count, "criterion-unsure")?;
         criteria[index].unsure = Some(text);
     }
-    Ok(Enforcer::Rubric { scope, criteria })
+    Ok(Enforcer::Rubric {
+        scope,
+        criteria,
+        graduated: Vec::new(),
+        calibration: None,
+    })
 }
 
 /// Parse `N=<input>` or `N=<input> — <reason>` for appending onto an existing rubric's criterion N.
@@ -640,6 +844,7 @@ fn parse_criterion_append(
             reason,
             path: None,
             fixture: None,
+            escaped: None,
         },
     })
 }
@@ -651,11 +856,14 @@ pub(super) struct TakenFlags {
     pub(super) from_diff: Option<String>,
     pub(super) append_examples: bool,
     pub(super) append_criterion: Option<usize>,
+    pub(super) graduate: Option<String>,
+    pub(super) calibration: Option<std::path::PathBuf>,
 }
 
 impl RuleFlags {
-    /// The template, its parameters, `from_diff`, `append_examples` and
-    /// `append_criterion`, taken out of the flags.
+    /// The template, its parameters, `from_diff`, `append_examples`,
+    /// `append_criterion`, `graduate` and `calibration`, taken out of the
+    /// flags.
     pub(super) fn take_template(&mut self) -> TakenFlags {
         TakenFlags {
             template: self.template.take(),
@@ -663,6 +871,8 @@ impl RuleFlags {
             from_diff: self.from_diff.take(),
             append_examples: std::mem::take(&mut self.append_examples),
             append_criterion: self.append_criterion.take(),
+            graduate: self.graduate.take(),
+            calibration: self.calibration.take(),
         }
     }
 
@@ -756,6 +966,13 @@ impl RuleFlags {
                 reason: self.unsure_reason.clone().unwrap_or_default(),
             }]
         });
+        let proof_allowance = allowance(self.unproven_until.as_deref(), self.unproven_reason)?;
+        let (exclude, renew_exclude) = exclusions(
+            self.exclude,
+            self.renew_exclude,
+            self.exclude_reason,
+            self.exclude_until,
+        )?;
         let fields = RuleFields {
             strength: self.strength.map(|strength| match strength {
                 StrengthArg::Must => Strength::Must,
@@ -765,11 +982,8 @@ impl RuleFlags {
             tolerated: self.tolerate,
             enforcer,
             paths: (!self.paths.is_empty()).then_some(self.paths),
-            exclude: match self.exclude.as_slice() {
-                [] => None,
-                [none] if none == "none" => Some(Vec::new()),
-                _ => Some(self.exclude),
-            },
+            exclude,
+            renew_exclude,
             mode: self.mode.map(|mode| match mode {
                 ModeArg::Tree => RuleMode::Tree,
                 ModeArg::Change => RuleMode::Change,
@@ -801,6 +1015,10 @@ impl RuleFlags {
             add_examples,
             add_criterion_examples: (!add_criterion_examples.is_empty())
                 .then_some(add_criterion_examples),
+            proof_allowance,
+            review_by: self.review_by,
+            review_note: self.review_reason,
+            review_days: self.review_days,
         };
         Ok((!fields.is_empty()).then_some(fields))
     }

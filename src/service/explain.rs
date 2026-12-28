@@ -1,5 +1,5 @@
 //! `wh explain <fingerprint | rule id | principle id | campaign id |
-//! purpose>`: the rule behind a finding, its proof and the chain up to the
+//! purpose | decisions>`: the rule behind a finding, its proof and the chain up to the
 //! purpose (its principle, the principle's category and owner, and the
 //! campaign it serves), its exact enforcer, what it covers, what an agent
 //! may do with its flags, and the decisions that accepted and last changed
@@ -17,9 +17,13 @@ use std::process::Command;
 
 use serde_json::{json, Value};
 
+use crate::date::Date;
 use crate::domain::Rule;
 use crate::layout::ProjectLayout;
 use crate::projection::brief::{BriefScope, BriefView};
+use crate::projection::decisions::{self, DecisionFacts, DecisionsView, Review};
+use crate::projection::rubric::RubricFacts;
+use crate::projection::trajectory::{self, RuleTrajectory};
 use crate::rulebook::{self, RuleEntry, Rulebook, RulebookError, RULEBOOK_PATH};
 
 use super::check::findings;
@@ -41,7 +45,14 @@ pub struct ExplainRequest {
     /// With a base, the brief for every path changed since it (with any
     /// paths given too), resolved as `wh check --base` resolves them.
     pub base: Option<String>,
+    /// With the target `decisions`: replay each rule across this many
+    /// commits.
+    pub history: Option<usize>,
 }
+
+/// The target that names the rules owed a decision. Like `purpose`, it gives
+/// way to a rule or a principle of that name.
+const DECISIONS: &str = "decisions";
 
 /// The most `#n` suffixes tried when recomputing a fingerprint.
 const MAX_SUBJECT_REPEATS: usize = 20;
@@ -54,6 +65,10 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     let request_id = match bounded_request_id(request.request_id.clone(), "explain".into()) {
         Ok(request_id) => request_id,
         Err(summary) => return unknown_response("explain", "invalid-request-id".into(), summary),
+    };
+    let today = match Date::today() {
+        Ok(today) => today,
+        Err(error) => return unknown_response("explain", request_id, error),
     };
     let root = layout.project_root();
     if !request.paths.is_empty() || request.base.is_some() {
@@ -70,13 +85,29 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     if target.is_empty() || target.len() > 300 {
         return needs(
             request_id,
-            "Name a finding fingerprint, a rule id, a principle id, a campaign id or purpose to explain, or give --for <paths>.".into(),
+            "Name a finding fingerprint, a rule id, a principle id, a campaign id, purpose or decisions to explain, or give --for <paths>.".into(),
         );
     }
     let book = match rulebook::load(root) {
         Ok(book) => book,
         Err(error) => return unreadable(request_id, &error),
     };
+    let names_decisions = names_decisions(&book, &target);
+    if request.history.is_some() && !names_decisions {
+        return needs(
+            request_id,
+            format!(
+                "--history goes with wh explain decisions; replay one rule with wh check --rule <id> --history {}.",
+                request.history.unwrap_or_default()
+            ),
+        );
+    }
+    if names_decisions {
+        return explain_decisions(
+            request_id,
+            &decisions_view(root, &book, today, request.history),
+        );
+    }
     let rule_ids = book
         .rules
         .iter()
@@ -131,7 +162,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         return needs(
             request_id,
             format!(
-                "{target} is not a rule, a principle or a campaign in {RULEBOOK_PATH}, nor the purpose or a finding fingerprint (sha256:...). Rules here: {}.",
+                "{target} is not a rule, a principle or a campaign in {RULEBOOK_PATH}, nor purpose, decisions or a finding fingerprint (sha256:...). Rules here: {}.",
                 rule_ids.join(", ")
             ),
         );
@@ -146,14 +177,8 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         Ok(decisions) => decisions,
         Err(error) => return unknown_response("explain", request_id, error),
     };
-    let (trajectory, retire_candidates) = {
-        let log = rulebook_log(root).unwrap_or_default();
-        let commits: Vec<&str> = log.iter().map(|c| c.commit.as_str()).collect();
-        let versions: Vec<Option<Value>> = super::rulebook_texts(root, &commits)
-            .unwrap_or_else(|_| vec![None; commits.len()])
-            .into_iter()
-            .map(|text| text.and_then(|t| serde_json::from_str::<Value>(&t).ok()))
-            .collect();
+    let (mut trajectory, retire_candidates, rubric) = {
+        let (log, versions) = log_and_versions(root);
         let files = crate::gates::FileSet::repository(root)
             .unwrap_or_default()
             .retain(|path| !crate::wire::is_generated(path));
@@ -164,7 +189,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         let candidates = crate::retire::candidates(
             &book,
             &|entry| crate::coverage::files_in_scope_in_fileset(&entry.rule, &files) > 0,
-            &|entry| crate::retire::fought(&entry.rule, &files),
+            &crate::retire::fought_in(root, &files),
             &|script| crate::retire::script_reads_rule_id(root, script),
         )
         .into_iter()
@@ -173,25 +198,23 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
                 || matches!(&candidate.reason, crate::retire::Reason::Duplicate { of } if *of == rule_id)
         })
         .collect::<Vec<_>>();
-        (
-            crate::projection::trajectory::RuleTrajectory::compute(
-                &rule_id,
-                rule,
-                &log,
-                &versions,
-                in_scope,
-                suppressions,
-            ),
-            candidates,
-        )
+        let mut trajectory =
+            RuleTrajectory::compute(&rule_id, rule, &log, &versions, in_scope, suppressions);
+        trajectory.confirm_rises(&rule_id, root);
+        let rubric = RubricFacts::read(&rule_id, rule, &versions);
+        (trajectory, candidates, rubric)
     };
-    let last_flagged = super::check::history::last_flagged(root, &entry.id, rule);
+    let super::check::history::Recent {
+        last_flagged,
+        caught,
+    } = super::check::history::recent(root, &entry.id, rule);
+    trajectory.caught = Some(caught);
     let lifecycle = lifecycle(root, entry);
     let principle = principle_of(&book, rule);
     let proof = crate::proof::read(&layout, &entry.id, rule, entry.digest.as_str());
     let (mechanism, command) = crate::gates::mechanism_label(rule);
     let flagged = book.when_flagged(rule);
-    let rule_json = json!({
+    let mut rule_json = json!({
         "id": rule_id,
         "digest": entry.digest,
         "lifecycle": lifecycle,
@@ -226,6 +249,21 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "suppression_count": trajectory.suppression_count,
         "trajectory": trajectory,
     });
+    if let Some(allowance) = &rule.proof_allowance {
+        rule_json["proof_allowance"] = json!(allowance);
+    }
+    let reasoned = rule.reasoned_exclusions();
+    if !reasoned.is_empty() {
+        rule_json["exclusion_reasons"] = json!(reasoned);
+    }
+    let review = Review::of(rule, today);
+    if let (Some(rule), Value::Object(review)) = (rule_json.as_object_mut(), json!(review)) {
+        rule.extend(review);
+    }
+    let expired = decisions::expired(rule, today);
+    if !expired.is_empty() {
+        rule_json["expired_exclusions"] = json!(expired);
+    }
     let chain = crate::projection::brief::chain(&book, rule);
     let trajectory_text = format!(
         "Trajectory: {}\n{}{}",
@@ -245,6 +283,36 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         principle.as_ref(),
         &decisions,
     ) + &proof_text(&proof)
+        + &rubric
+            .iter()
+            .flat_map(RubricFacts::lines)
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+        + &rule
+            .proof_allowance
+            .as_ref()
+            .map(|allowance| {
+                format!(
+                    "{}\nProve it: {}\n",
+                    allowance.line(),
+                    crate::proof::prove_command(&rule_id, rule)
+                )
+            })
+            .unwrap_or_default()
+        + &review
+            .as_ref()
+            .map(|review| {
+                let next = if review.days_overdue.is_some() {
+                    "\nDecide: wh explain decisions"
+                } else {
+                    ""
+                };
+                format!("{}{next}\n", review.line())
+            })
+            .unwrap_or_default()
+        + &decisions::expired_line(&expired)
+            .map(|line| format!("{line}\nDecide: wh explain decisions\n"))
+            .unwrap_or_default()
         + &trajectory_text
         + &chain_text(&chain);
     let mut response = ServiceResponse::new(
@@ -276,6 +344,9 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "last_changed": decisions.last(),
         "text": text,
     });
+    if let Some(rubric) = &rubric {
+        response.data["rubric"] = json!(rubric);
+    }
     if let Some(note) = &last_flagged {
         response.data["last_flagged"] = json!(note);
     }
@@ -486,26 +557,192 @@ pub(crate) fn brief_scope(root: &Path, request: &ExplainRequest) -> Result<Brief
     })
 }
 
-/// The brief as Markdown (`wh explain --for/--base --format markdown`):
-/// the same view the envelope carries, or the envelope that says why there
-/// is none (no paths or base, an unknown base, no rulebook).
-pub fn brief_markdown(request: ExplainRequest) -> Result<String, Box<ServiceResponse>> {
+/// Whether `target` asks for the rules owed a decision rather than an entry
+/// of that name.
+fn names_decisions(book: &Rulebook, target: &str) -> bool {
+    target == DECISIONS
+        && !book.rules.iter().any(|entry| entry.id.as_str() == target)
+        && !book.retired.iter().any(|entry| entry.id.as_str() == target)
+        && book.principle_named(target).is_none()
+        && book.campaign(target).is_none()
+}
+
+/// The rules owed a decision on `today` with the facts to decide on, read
+/// from the rulebook's Git log and the working tree; with `history`, each
+/// replayed across that many commits.
+fn decisions_view(
+    root: &Path,
+    book: &Rulebook,
+    today: Date,
+    history: Option<usize>,
+) -> DecisionsView {
+    let owed = decisions::owed(book, today);
+    if owed.is_empty() {
+        return DecisionsView {
+            today,
+            decisions: Vec::new(),
+        };
+    }
+    let (log, versions) = log_and_versions(root);
+    let files = crate::gates::FileSet::repository(root)
+        .unwrap_or_default()
+        .retain(|path| !crate::wire::is_generated(path));
+    let candidates = crate::retire::in_files(root, book, &files);
+    let period_start = today.minus_days(book.review_period());
+    let decisions = owed
+        .into_iter()
+        .filter_map(|decision| {
+            let entry = book
+                .rules
+                .iter()
+                .find(|entry| entry.id.as_str() == decision.id)?;
+            let (id, rule) = (entry.id.as_str(), &entry.rule);
+            let mut trajectory = RuleTrajectory::compute(
+                id,
+                rule,
+                &log,
+                &versions,
+                crate::coverage::files_in_scope_in_fileset(rule, &files),
+                crate::suppressions::count_in_fileset(rule, &files),
+            );
+            trajectory.confirm_rises(id, root);
+            let super::check::history::Recent {
+                last_flagged,
+                caught,
+            } = super::check::history::recent(root, &entry.id, rule);
+            trajectory.caught = Some(caught);
+            let stalled_since = decision
+                .days_overdue
+                .and_then(|_| trajectory::stalled_since(id, rule, &log, &versions, period_start));
+            Some(DecisionFacts {
+                statement: rule.statement.clone(),
+                review_note: rule.review_note.clone(),
+                age_days: trajectory::first_commit(id, &log, &versions)
+                    .and_then(|commit| commit.date.get(..10)?.parse::<Date>().ok())
+                    .map(|first| today.days_since(first).max(0)),
+                trajectory,
+                stalled: stalled_since.is_some(),
+                stalled_since,
+                last_flagged,
+                rubric: RubricFacts::read(id, rule, &versions),
+                retire_candidate: candidates
+                    .iter()
+                    .find(|candidate| candidate.rule == id)
+                    .cloned(),
+                history: history.and_then(|limit| {
+                    super::check::history::replay_rule(root, &entry.id, rule, limit).ok()
+                }),
+                decision,
+            })
+        })
+        .collect();
+    DecisionsView { today, decisions }
+}
+
+fn explain_decisions(request_id: String, view: &DecisionsView) -> ServiceResponse {
+    let mut response =
+        ServiceResponse::new(request_id, "explain", ServiceState::Success, view.summary());
+    response.permitted_actions = view
+        .decisions
+        .iter()
+        .flat_map(|facts| {
+            let commands = &facts.decision.commands;
+            [
+                commands.promote.as_ref(),
+                Some(&commands.tighten),
+                commands.extend.as_ref(),
+                commands.renew_exclusions.as_ref(),
+                commands.drop_exclusions.as_ref(),
+                Some(&commands.retire),
+            ]
+            .into_iter()
+            .flatten()
+        })
+        .map(|command| format!("{command} (a person decides)"))
+        .collect();
+    response.data = json!({
+        "target": DECISIONS,
+        "resolved": {"kind": DECISIONS},
+        "today": view.today,
+        "decisions": view.decisions,
+        "text": view.text(),
+    });
+    response
+}
+
+/// The commits that touched the rulebook, newest first, with the file as
+/// each left it; empty when Git cannot say.
+fn log_and_versions(root: &Path) -> (Vec<RulebookCommit>, Vec<Option<Value>>) {
+    let log = rulebook_log(root).unwrap_or_default();
+    let commits: Vec<&str> = log.iter().map(|c| c.commit.as_str()).collect();
+    let versions = super::rulebook_texts(root, &commits)
+        .unwrap_or_else(|_| vec![None; commits.len()])
+        .into_iter()
+        .map(|text| text.and_then(|t| serde_json::from_str::<Value>(&t).ok()))
+        .collect();
+    (log, versions)
+}
+
+/// A rubric rule with what is known of each criterion, as Markdown.
+fn rubric_markdown(entry: &rulebook::RuleEntry, facts: &RubricFacts) -> String {
+    use std::fmt::Write as _;
+    let rule = &entry.rule;
+    let (_, judged) = crate::gates::mechanism_label(rule);
+    let mut out = format!(
+        "# `{}`\n\n{} (`{}`)\n\n- Why: {}\n- Judges: {judged}\n",
+        entry.id.as_str(),
+        rule.statement,
+        rule.strength.label(),
+        rule.rationale,
+    );
+    for line in facts.lines() {
+        let _ = writeln!(out, "- {line}");
+    }
+    out
+}
+
+/// The brief (`wh explain --for/--base --format markdown`), the rules owed
+/// a decision (`wh explain decisions --format markdown`) or a rubric rule
+/// (`wh explain <rule id> --format markdown`) as Markdown: the same view the
+/// envelope carries, or the envelope that says why there is
+/// none (nothing asked for, an unknown base, no rulebook).
+pub fn explain_markdown(request: ExplainRequest) -> Result<String, Box<ServiceResponse>> {
     let request_id = request
         .request_id
         .clone()
         .unwrap_or_else(|| "explain".into());
-    if request.paths.is_empty() && request.base.is_none() {
-        return Err(Box::new(needs(
+    let target = request.target.trim();
+    let brief = !request.paths.is_empty() || request.base.is_some();
+    let nothing_to_render = |request_id| {
+        Box::new(needs(
             request_id,
-            "--format markdown is the brief for a change: give --for <paths> or --base <ref>."
+            "--format markdown is the brief for a change (--for <paths> or --base <ref>), the rules owed a decision (wh explain decisions) or one rubric rule (wh explain <rule id>)."
                 .into(),
-        )));
+        ))
+    };
+    if !brief && target.is_empty() {
+        return Err(nothing_to_render(request_id));
     }
     let layout = ProjectLayout::resolve(&request.project_dir)
         .map_err(|error| Box::new(project_error("explain", request.request_id.clone(), error)))?;
     let root = layout.project_root();
     let book =
         rulebook::load(root).map_err(|error| Box::new(unreadable(request_id.clone(), &error)))?;
+    if !brief {
+        let named = book.rules.iter().find(|entry| entry.id.as_str() == target);
+        if let Some(entry) = named.filter(|entry| entry.rule.enforcer.is_rubric()) {
+            let (_, versions) = log_and_versions(root);
+            if let Some(facts) = RubricFacts::read(target, &entry.rule, &versions) {
+                return Ok(rubric_markdown(entry, &facts));
+            }
+        }
+        if !names_decisions(&book, target) {
+            return Err(nothing_to_render(request_id));
+        }
+        let today = Date::today()
+            .map_err(|error| Box::new(unknown_response("explain", request_id, error)))?;
+        return Ok(decisions_view(root, &book, today, request.history).markdown());
+    }
     let scope =
         brief_scope(root, &request).map_err(|summary| Box::new(needs(request_id, summary)))?;
     Ok(BriefView::build(&book, &layout, scope).markdown())
@@ -1253,7 +1490,14 @@ fn render_text(
         if exclusions.is_empty() {
             "nothing".to_string()
         } else {
-            exclusions.join(", ")
+            match &rule.exclude {
+                Some(own) => own
+                    .iter()
+                    .map(crate::domain::Exclusion::line)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                None => exclusions.join(", "),
+            }
         },
         if rule.exclude.is_none() {
             " (the default)"

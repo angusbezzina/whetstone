@@ -69,6 +69,30 @@ pub fn rulebook_log(project_root: &Path) -> Result<Vec<RulebookCommit>, String> 
         .collect())
 }
 
+/// Every committed version of the rulebook as JSON, newest first; `None`
+/// where a commit took the file out or left it unreadable. Empty when Git
+/// cannot say.
+pub fn rulebook_versions(project_root: &Path) -> Vec<Option<serde_json::Value>> {
+    let log = rulebook_log(project_root).unwrap_or_default();
+    versions_at(project_root, &log)
+}
+
+/// [`rulebook_versions`] at the commits of a log already read.
+pub(crate) fn versions_at(
+    project_root: &Path,
+    log: &[RulebookCommit],
+) -> Vec<Option<serde_json::Value>> {
+    let commits = log
+        .iter()
+        .map(|commit| commit.commit.as_str())
+        .collect::<Vec<_>>();
+    rulebook_texts(project_root, &commits)
+        .unwrap_or_else(|_| vec![None; commits.len()])
+        .into_iter()
+        .map(|text| text.and_then(|text| serde_json::from_str(&text).ok()))
+        .collect()
+}
+
 /// The rulebook file's text at each of `commits`, in the same order, read
 /// with one `git cat-file --batch`; `None` where the file is absent there.
 pub fn rulebook_texts(

@@ -13,7 +13,7 @@ Exact flag patterns for `wh` (all operational calls accept `--json`).
 - **Test:** `--test 'cargo nextest run'`
 - **Script validator (`whetstone/checks/<name>.sh`):**
   `--validator 'sh whetstone/checks/no-raw-sql.sh'`
-  (Script reads `$WH_PATHS`, exits `0` pass, `69` unknown/no-verdict, non-zero fail; prints `path:line message`.)
+  (Script reads `$WH_PATHS`, exits `0` pass, `69` unknown/no-verdict, non-zero fail; prints `path:line message`. Prove it with `--flag-fixture <dir>` and `--pass-fixture <dir>`.)
 - **Soft rubric (`--strength should` only, 3–7 criteria):**
   ```bash
   wh change --kind rule --record-id rule.api-names \
@@ -45,6 +45,29 @@ wh explain --base main --json                                             # data
 wh change --from-diff HEAD --json                                          # data.matching_rules and the commands that tighten each
 wh change --from-diff HEAD --append-examples --kind rule --record-id rule.<id> --preview --json
 wh change --from-diff HEAD --append-criterion 2 --kind rule --record-id rule.<rubric> --rationale "<why the before flags>" --preview --json
+```
+
+## Proof, Decisions & the Ratchet
+
+```bash
+wh change --kind rule --record-id rule.<id> --add-flag-example '<bad>' --add-pass-example '<good>'   # prove a rule; a command rule takes --flag-fixture and --pass-fixture
+wh change --kind rule --record-id rule.<id> --unproven-until 2027-03-31 --unproven-reason '<why>'   # block before proof; none clears it
+wh change --unproven-until 2027-03-31 --unproven-reason '<why>'   # the same for every must rule without proof
+wh explain decisions --history 50 --format markdown   # what is owed, the facts, a command per outcome
+wh change --kind rule --record-id rule.<id> --strength must   # promote
+wh change --kind rule --record-id rule.<id> --review-by 2027-03-31 --review-reason '<why>'   # extend
+wh change --kind defaults --review-days 60   # days a new should or tolerate rule has; default restores 30
+wh change --kind rule --record-id rule.<id> --exclude 'src/gen/**' --exclude-reason '<why>' --exclude-until 2027-03-31   # replaces the rule's list
+wh change --kind rule --record-id rule.<id> --renew-exclude 'src/gen/**' --exclude-until 2027-06-30   # keeps its reason and the other exclusions
+wh change --ratchet --preview   # lower every tolerated count to what is found; --record-id names one; a command must exit 1 to be counted
+```
+
+## Rubrics: Graduate & Calibrate
+
+```bash
+wh explain rule.<rubric> --format markdown   # each criterion's anchors, what graduated, the calibration
+wh change --kind rule --record-id rule.<hard> --graduate rule.<rubric>=2 --preview --json   # add the rule-shape flags to draft it here; only a person can when no anchor is carried
+wh change --kind rule --record-id rule.<rubric> --calibration calibration.json   # on its own, whole counts; criteria_digest says what was judged
 ```
 
 ## Templates & Prose Compilation
@@ -85,4 +108,8 @@ wh change --import-pack <file-or-url-or-builtin> --preview --json   # runs nothi
 wh change --import-pack <file-or-url> --json                         # drafts principles + AST rules only
 # Person-only for commands/files:
 wh change --import-pack <file-or-url> --allow-commands
+wh change --export-pack pack.json --preview --json   # data.left_out: the rules that need a script or fixture file
+wh change --export-pack pack.json --with-scripts     # carries those rules and their files
 ```
+
+Scripts are shared only when the exporter passes `--with-scripts`, and run on the other side only when a person there passes `--allow-commands`.

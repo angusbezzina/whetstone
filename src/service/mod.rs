@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::{
-    ActorKind, AgentReach, EditBudget, Enforcer, OrDefault, RuleExample, RuleSource, Strength,
-    WhenFlagged,
+    ActorKind, AgentReach, EditBudget, Enforcer, Exclusion, OrDefault, ProofAllowance, RuleExample,
+    RuleSource, Strength, WhenFlagged,
 };
 use crate::layout::{LayoutError, ProjectLayout};
 
@@ -30,15 +30,19 @@ mod pack_export;
 mod pack_files;
 mod pack_import;
 mod packs;
+mod ratchet;
+mod rubric;
 mod snapshot;
 mod trail;
 
 pub use command_line::{change_command, quote};
 pub use dash::load_page;
-pub use explain::{brief_markdown, ExplainRequest};
+pub use explain::{explain_markdown, ExplainRequest};
 pub use pack_export::{pack_plan, pack_text, PackChoice};
 pub use packs::RulePack;
-pub use trail::{decision_trail, rulebook_log, rulebook_texts, RulebookCommit, TRAIL_HEADER};
+pub use trail::{
+    decision_trail, rulebook_log, rulebook_texts, rulebook_versions, RulebookCommit, TRAIL_HEADER,
+};
 
 /// Environment variables agent hosts set in the shells they run. Any of them
 /// makes the caller an agent, whatever else is true.
@@ -282,7 +286,11 @@ pub struct RuleFields {
     pub enforcer: Option<Enforcer>,
     pub paths: Option<Vec<String>>,
     /// The paths the rule never applies to; an empty list excludes nothing.
-    pub exclude: Option<Vec<String>>,
+    /// One given with no reason keeps the reason and date the rule already
+    /// holds for its glob.
+    pub exclude: Option<Vec<Exclusion>>,
+    /// A later last day for exclusions the rule holds, leaving the others.
+    pub renew_exclude: Option<RenewedExclusions>,
     pub mode: Option<crate::domain::RuleMode>,
     /// `when_flagged.batch`.
     pub batch: Option<BatchField>,
@@ -307,6 +315,48 @@ pub struct RuleFields {
     pub add_examples: Option<Vec<RuleExample>>,
     /// Examples to append onto specific criteria of an existing soft rubric.
     pub add_criterion_examples: Option<Vec<CriterionExampleAppend>>,
+    /// How long a must rule may block without proof, or `none` to clear it.
+    /// Alone, with no rule named, it goes to every must rule that lacks
+    /// proof and has none.
+    pub proof_allowance: Option<AllowanceField>,
+    /// The last day before a should or tolerate rule is owed a decision.
+    pub review_by: Option<crate::date::Date>,
+    /// Why `review_by` moves later than the date the rule holds.
+    pub review_note: Option<String>,
+    /// With `--kind defaults` only: the days a new should or tolerate rule
+    /// has before a decision is owed, or `default` for the built-in period.
+    pub review_days: Option<OrDefault<u32>>,
+}
+
+/// The exclusions an edit gives a later last day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewedExclusions {
+    /// Each a glob the rule excludes.
+    pub globs: Vec<String>,
+    pub until: crate::date::Date,
+    /// Replaces the reason each one holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// An edit's proof allowance: one to hold, or `none` to clear the one held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AllowanceField {
+    Given(ProofAllowance),
+    Cleared(NoneWord),
+}
+
+/// The word `none` in an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoneWord {
+    None,
+}
+
+impl AllowanceField {
+    pub const CLEARED: Self = Self::Cleared(NoneWord::None);
 }
 
 impl RuleFields {
@@ -381,7 +431,7 @@ pub enum ChangeDefinition {
         /// Paths the rule never applies to; absent (or null) means generated
         /// code, and an empty list excludes nothing.
         #[serde(default)]
-        exclude: Option<Vec<String>>,
+        exclude: Option<Vec<Exclusion>>,
         /// `tree` (the default) or `change`: checked only against a base.
         #[serde(default)]
         mode: crate::domain::RuleMode,
@@ -446,6 +496,12 @@ pub struct ChangeRequest {
     /// of an existing rubric rule, the before as a flag anchor and the after
     /// as a pass anchor, with the reviewer's reason (`rationale`).
     pub append_criterion: Option<usize>,
+    /// Move a rubric's criterion into the hard rule `record_id` names:
+    /// `<rubric rule id>=<N>`, N from 1.
+    pub graduate: Option<String>,
+    /// Record on the rubric `record_id` names the calibration this JSON
+    /// file holds.
+    pub calibration: Option<PathBuf>,
     /// Draft a rule from a template (`list` lists them), with `params`.
     pub template: Option<String>,
     /// With `template`: its parameters as `name=value`.
@@ -468,7 +524,7 @@ pub struct ChangeRequest {
     /// it (`agent_reason`); a refusal quotes it.
     pub agent_reason: Option<String>,
     /// Write a rule even when its probe says the enforcer cannot be checked
-    /// on this repository.
+    /// on this repository. It never waives a must rule's proof.
     pub allow_unvalidated: bool,
     /// The principle the rule serves, by a principle id held in the
     /// rulebook; written as the rule's source.
@@ -507,6 +563,9 @@ pub struct ChangeRequest {
     pub only: Vec<String>,
     /// With `export_pack`: the rules that keep their repository paths.
     pub keep_paths: Vec<String>,
+    /// With `export_pack`: carry the script and fixture files the rules need;
+    /// without it those rules are left out.
+    pub with_scripts: bool,
     /// With `export_pack`: tracked files to carry beyond those a command names.
     pub with_files: Vec<String>,
     /// With `export_pack`: the pack's name.
@@ -522,6 +581,9 @@ pub struct ChangeRequest {
     pub require_served: Option<bool>,
     /// With `preview`: replay the candidate rule across the last `N` commits on HEAD.
     pub history: Option<usize>,
+    /// Lower the count of every tolerate rule (or of the one `record_id`
+    /// names) to the breaks its enforcer finds over the tree.
+    pub ratchet: bool,
 }
 
 /// Which in-force rules a check runs.
@@ -567,6 +629,14 @@ pub struct CheckRequest {
     /// Replay the selected rule(s) across the last `N` commits on HEAD
     /// (content-pure AST and `whetstone/checks/` scripts only).
     pub history: Option<usize>,
+}
+
+impl CheckRequest {
+    /// Whether `--rule` and `--exclude-rule` leave this rule in the check.
+    pub(crate) fn names(&self, id: &str) -> bool {
+        let listed = |ids: &[String]| ids.iter().any(|listed| listed == id);
+        (self.rules.is_empty() || listed(&self.rules)) && !listed(&self.exclude_rules)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -738,8 +808,12 @@ fn orientation(project_dir: &std::path::Path) -> ServiceResponse {
 fn rulebook_map(project_dir: &std::path::Path) -> Option<ServiceResponse> {
     let layout = ProjectLayout::resolve(project_dir).ok()?;
     let book = crate::rulebook::load(layout.project_root()).ok()?;
+    let today = match crate::date::Date::today() {
+        Ok(today) => today,
+        Err(error) => return Some(unknown_response("orientation", "orientation".into(), error)),
+    };
     let log = rulebook_log(layout.project_root());
-    let current = dash::current(&layout, Some(&book), &log);
+    let current = dash::current(&layout, Some(&book), &log, today);
     let header = &current["header"];
     let mut response = ServiceResponse::new(
         "orientation".into(),

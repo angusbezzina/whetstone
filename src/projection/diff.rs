@@ -7,6 +7,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::domain::Exclusion;
+
 /// One field of one entry, before and after, as display text. `None` is a
 /// field that is absent on that side.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -43,6 +45,9 @@ const FIELD_ORDER: &[&str] = &[
     "exclude",
     "mode",
     "examples",
+    "proof_allowance",
+    "review_by",
+    "review_note",
     "source",
     "when_flagged.agents_may",
     "when_flagged.edit_budget",
@@ -103,6 +108,39 @@ pub fn display(field: &str, value: &Value) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
+        Value::Array(items) if field == "exclude" => {
+            let exclusions =
+                serde_json::from_value::<Vec<Exclusion>>(Value::Array(items.clone())).ok()?;
+            Some(
+                exclusions
+                    .iter()
+                    .map(Exclusion::line)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        }
+        Value::Object(object) if field == "enforcer" && object.contains_key("criteria") => {
+            let count = |key: &str| {
+                object
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len)
+            };
+            let mut text = format!(
+                "rubric: {}",
+                crate::retire::counted(count("criteria"), "criterion", "criteria")
+            );
+            if count("graduated") > 0 {
+                text.push_str(&format!(", {} graduated", count("graduated")));
+            }
+            if let Some(date) = object
+                .get("calibration")
+                .and_then(|calibration| calibration["date"].as_str())
+            {
+                text.push_str(&format!(", calibrated {date}"));
+            }
+            Some(text)
+        }
         Value::Object(object) if field == "enforcer" => {
             let kind = object.get("kind").and_then(Value::as_str).unwrap_or("?");
             let detail = ["tool", "command", "query"]
@@ -115,6 +153,10 @@ pub fn display(field: &str, value: &Value) -> Option<String> {
                 .map(|code| format!(" ({code})"))
                 .unwrap_or_default();
             Some(format!("{kind}: {detail}{code}"))
+        }
+        Value::Object(object) if field == "proof_allowance" => {
+            let text = |key: &str| object.get(key).and_then(Value::as_str).unwrap_or("?");
+            Some(format!("until {}: {}", text("until"), text("reason")))
         }
         other => Some(other.to_string()),
     }
@@ -278,6 +320,29 @@ pub fn diff(before: Option<&Value>, after: &Value) -> Vec<EntryChange> {
             reason: None,
         });
     }
+    let review_days = |book: Option<&Value>| {
+        book.and_then(|book| book["defaults"]["review_days"].as_u64())
+            .map(|days| days.to_string())
+    };
+    if review_days(before) != review_days(Some(after)) {
+        let field = FieldChange {
+            field: "review_days".into(),
+            before: review_days(before),
+            after: review_days(Some(after)),
+        };
+        // One entry says what changed in the defaults.
+        match changes.last_mut().filter(|change| change.id == "defaults") {
+            Some(change) => change.fields.push(field),
+            None => changes.push(EntryChange {
+                kind: "setting",
+                id: "defaults".into(),
+                action: "changed",
+                title: "How long a new should or tolerate rule has before a decision is owed (defaults.review_days)".into(),
+                fields: vec![field],
+                reason: None,
+            }),
+        }
+    }
     if strict(before) != strict(Some(after)) {
         changes.push(EntryChange {
             kind: "setting",
@@ -352,6 +417,10 @@ pub fn field_label(field: &str) -> &str {
         "exclude" => "excluded paths",
         "mode" => "mode",
         "examples" => "examples",
+        "proof_allowance" => "leave to block unproven",
+        "review_by" => "review date",
+        "review_note" => "reason the review date moved",
+        "review_days" => "days before a decision is owed",
         "source" => "source",
         "when_flagged.agents_may" => "when flagged: agents may",
         "when_flagged.edit_budget" => "when flagged: edit budget",

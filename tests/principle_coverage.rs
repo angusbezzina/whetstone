@@ -102,6 +102,14 @@ impl Repo {
             definition.as_str(),
             "--allow-unvalidated",
         ];
+        if strength == "must" {
+            args.extend([
+                "--unproven-until",
+                "9999-12-31",
+                "--unproven-reason",
+                "Not what is tested.",
+            ]);
+        }
         if let Some(serves) = serves {
             args.extend(["--serves", serves]);
         }

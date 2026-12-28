@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::domain::{Enforcer, Rule, RuleExample};
+use crate::date::Date;
+use crate::domain::{Enforcer, Rule, RuleExample, DEFAULT_EXCLUDE};
+use crate::service::check::history::Caught;
 use crate::service::RulebookCommit;
 
 /// One point in a `tolerate` rule's burn-down history.
@@ -19,6 +21,10 @@ pub struct ToleratePoint {
     pub count: u32,
     pub at: String,
     pub commit: String,
+    /// True when this commit raised the count, which `wh change` refuses: the
+    /// commit bypassed it. Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rose: bool,
 }
 
 /// One strength transition in a rule's Git history (e.g., `should -> must`).
@@ -56,6 +62,138 @@ pub struct RuleTrajectory {
     pub strength_trajectory: Vec<StrengthChange>,
     /// Current example count, examples added after creation, and non-boilerplate cited examples.
     pub proof_depth: ProofDepth,
+    /// The commits the rule flagged that a later commit fixed. Absent when
+    /// no replay was run for this view, and null when one cannot say
+    /// ([`crate::service::check::history::recent`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caught: Option<Option<Caught>>,
+    /// How often the rule was excused instead of followed.
+    pub fought: Fought,
+    /// What the rule missed until a correction added an example.
+    pub escapes: Escapes,
+}
+
+/// The ways a rule was excused, side by side. An exclusion added after the
+/// rule was written is in the first two counts, so they never add up.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Fought {
+    /// The exclusions the rule names now.
+    pub exclusions: usize,
+    /// The commits since the rule was written that added an exclusion or a
+    /// place its flags are doubtful.
+    pub narrowing_edits: usize,
+    /// The inline suppressions of its code in scope; null for an enforcer
+    /// that has none to count.
+    pub suppressions: Option<usize>,
+}
+
+/// The rule's examples that carry `escaped`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Escapes {
+    pub count: usize,
+    /// For a rubric, the same count for each criterion in order.
+    pub by_criterion: Option<Vec<usize>>,
+}
+
+impl Escapes {
+    pub fn of(rule: &Rule) -> Self {
+        let escaped = |examples: &[RuleExample]| {
+            examples
+                .iter()
+                .filter(|example| example.escaped.is_some())
+                .count()
+        };
+        Self {
+            count: rule
+                .all_examples()
+                .filter(|example| example.escaped.is_some())
+                .count(),
+            by_criterion: match &rule.enforcer {
+                Enforcer::Rubric { criteria, .. } => Some(
+                    criteria
+                        .iter()
+                        .map(|criterion| escaped(&criterion.examples))
+                        .collect(),
+                ),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// What the rulebook's history says of a rule's narrowing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Narrowing {
+    /// The commits since the rule was written that added an exclusion or a
+    /// place its flags are doubtful.
+    pub edits: usize,
+    /// The globs the rule excluded when it was first committed.
+    pub at_first: Vec<String>,
+}
+
+impl Narrowing {
+    /// Read from newest-first `versions` of the rulebook; `None` for a rule
+    /// no version holds.
+    pub fn read(rule_id: &str, versions: &[Option<Value>]) -> Option<Self> {
+        let mut found: Option<(Self, Vec<String>, Vec<Value>)> = None;
+        for rule in versions
+            .iter()
+            .rev()
+            .flatten()
+            .filter_map(|book| find_rule(book, rule_id))
+        {
+            let globs = excluded_globs(rule);
+            // Rewording why a place is doubtful narrows nothing.
+            let mut unsure = unsure_entries(rule);
+            for entry in unsure.iter_mut().filter_map(Value::as_object_mut) {
+                entry.remove("reason");
+            }
+            found = Some(match found {
+                None => (
+                    Self {
+                        edits: 0,
+                        at_first: globs.clone(),
+                    },
+                    globs,
+                    unsure,
+                ),
+                Some((mut narrowing, globs_before, unsure_before)) => {
+                    let narrower = globs.iter().any(|glob| !globs_before.contains(glob))
+                        || unsure.iter().any(|entry| !unsure_before.contains(entry));
+                    narrowing.edits += usize::from(narrower);
+                    (narrowing, globs, unsure)
+                }
+            });
+        }
+        found.map(|(narrowing, _, _)| narrowing)
+    }
+}
+
+/// The globs a rule in the file excludes, without their reasons and dates:
+/// its own, or the default.
+fn excluded_globs(rule: &Value) -> Vec<String> {
+    let Some(own) = rule.get("exclude") else {
+        return DEFAULT_EXCLUDE.iter().map(ToString::to_string).collect();
+    };
+    own.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .as_str()
+                .or_else(|| entry.get("glob").and_then(Value::as_str))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+fn unsure_entries(rule: &Value) -> Vec<Value> {
+    rule.get("when_flagged")
+        .and_then(|block| block.get("unsure"))
+        .or_else(|| rule.get("sweep_unsure"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
 }
 
 const DEFAULT_REASONS: &[&str] = &[
@@ -85,6 +223,9 @@ impl RuleTrajectory {
         let mut prev_tolerated: Option<u32> = None;
         let mut prev_exclude: Option<Value> = None;
         let mut prev_unsure: Option<Value> = None;
+        // The count the previous readable revision held for the rule: none
+        // when it was not a tolerate rule there, or not in the rulebook.
+        let mut held: Option<u32> = None;
 
         // Walk oldest -> newest across committed snapshots.
         for (commit, version) in log.iter().zip(versions.iter()).rev() {
@@ -92,6 +233,7 @@ impl RuleTrajectory {
                 continue;
             };
             let Some(rule_val) = find_rule(book, rule_id) else {
+                held = None;
                 continue;
             };
             let short = commit.commit[..commit.commit.len().min(12)].to_string();
@@ -100,13 +242,12 @@ impl RuleTrajectory {
                 .unwrap_or("should")
                 .to_string();
             let curr_tolerated = rule_val["tolerated"].as_u64().map(|n| n as u32);
-            let curr_exclude = rule_val.get("exclude").cloned().unwrap_or(Value::Null);
-            let curr_unsure = rule_val
-                .get("when_flagged")
-                .and_then(|block| block.get("unsure"))
-                .or_else(|| rule_val.get("sweep_unsure"))
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new()));
+            // A reason or a date given to an exclusion narrows nothing.
+            let curr_exclude = match rule_val.get("exclude") {
+                None => Value::Null,
+                Some(_) => Value::from(excluded_globs(rule_val)),
+            };
+            let curr_unsure = Value::from(unsure_entries(rule_val));
 
             if initial_examples.is_none() {
                 initial_examples = Some(json_example_count(rule_val));
@@ -116,6 +257,7 @@ impl RuleTrajectory {
                             count,
                             at: commit.date.clone(),
                             commit: short.clone(),
+                            rose: false,
                         });
                     }
                 }
@@ -133,6 +275,7 @@ impl RuleTrajectory {
                                 count: 0,
                                 at: commit.date.clone(),
                                 commit: short.clone(),
+                                rose: false,
                             });
                         }
                     }
@@ -144,6 +287,7 @@ impl RuleTrajectory {
                                 count,
                                 at: commit.date.clone(),
                                 commit: short.clone(),
+                                rose: held.is_some_and(|held| count > held),
                             });
                         }
                     }
@@ -155,6 +299,7 @@ impl RuleTrajectory {
                 }
             }
 
+            held = json_tolerated(rule_val);
             prev_strength = Some(curr_strength);
             prev_tolerated = curr_tolerated;
             prev_exclude = Some(curr_exclude);
@@ -178,6 +323,35 @@ impl RuleTrajectory {
                 added_post_creation,
                 cited_examples,
             },
+            caught: None,
+            fought: Fought {
+                exclusions: current.exclude.as_ref().map_or(0, Vec::len),
+                narrowing_edits: Narrowing::read(rule_id, versions)
+                    .map_or(0, |narrowing| narrowing.edits),
+                suppressions: suppression_count,
+            },
+            escapes: Escapes::of(current),
+        }
+    }
+
+    /// Keep `rose` only where a parent of the commit held a lower count. The
+    /// log lists the commits of merged branches one after another, so a
+    /// commit made on a branch from before a count fell follows the fall
+    /// without having raised anything.
+    pub fn confirm_rises(&mut self, rule_id: &str, project_root: &std::path::Path) {
+        for point in self.tolerate_history.iter_mut().filter(|point| point.rose) {
+            let parents = [1, 2].map(|parent| format!("{}^{parent}", point.commit));
+            let texts = crate::service::rulebook_texts(
+                project_root,
+                &parents.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+            .unwrap_or_default();
+            point.rose = texts
+                .into_iter()
+                .flatten()
+                .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+                .filter_map(|book| json_tolerated(find_rule(&book, rule_id)?))
+                .any(|held| held < point.count);
         }
     }
 
@@ -254,6 +428,28 @@ impl RuleTrajectory {
                 pd.total_examples, pd.cited_examples
             ));
         }
+        if let Some(Some(caught)) = &self.caught {
+            if caught.count > 0 {
+                parts.push(format!(
+                    "caught {} in the last {} commits",
+                    caught.count, caught.commits_inspected
+                ));
+            }
+        }
+        if self.fought.exclusions > 0 {
+            parts.push(crate::retire::counted(
+                self.fought.exclusions,
+                "exclusion",
+                "exclusions",
+            ));
+        }
+        if self.escapes.count > 0 {
+            parts.push(crate::retire::counted(
+                self.escapes.count,
+                "example from a correction",
+                "examples from corrections",
+            ));
+        }
         parts.join(" · ")
     }
 }
@@ -278,11 +474,103 @@ pub fn compute_all(
         .collect()
 }
 
+/// How many of a criterion's `anchors` were added after a version of the
+/// rulebook first held its question; `None` when no version does. A
+/// reworded question counts as a new criterion.
+pub fn added_since_asked(
+    rule_id: &str,
+    question: &str,
+    anchors: &[RuleExample],
+    versions: &[Option<Value>],
+) -> Option<usize> {
+    let first = versions.iter().rev().flatten().find_map(|book| {
+        find_rule(book, rule_id)?
+            .pointer("/enforcer/criteria")?
+            .as_array()?
+            .iter()
+            .find(|criterion| criterion["question"] == question)
+    })?;
+    let first = first["examples"].as_array().cloned().unwrap_or_default();
+    let count = anchors
+        .iter()
+        .filter(|anchor| {
+            !first.iter().any(|held| {
+                held["input"] == anchor.input
+                    && serde_json::to_value(anchor.expected)
+                        .is_ok_and(|expected| held["expected"] == expected)
+            })
+        })
+        .count();
+    Some(count)
+}
+
+/// The day since when a tolerate rule's count has not fallen: the day of the
+/// commit that last set its review date or, when no commit holds that date,
+/// `period_start`. `None` when the count has fallen since, when the rule is
+/// not a tolerate rule, or when it held no count that early.
+pub fn stalled_since(
+    rule_id: &str,
+    current: &Rule,
+    log: &[RulebookCommit],
+    versions: &[Option<Value>],
+    period_start: Date,
+) -> Option<Date> {
+    let count = current.tolerated?;
+    let review_by = current.review_by?.to_string();
+    let day = |commit: &RulebookCommit| commit.date.get(..10)?.parse::<Date>().ok();
+    // Newest first, each commit with the rule as it left it.
+    let revisions = log
+        .iter()
+        .zip(versions)
+        .filter_map(|(commit, version)| Some((commit, find_rule(version.as_ref()?, rule_id)?)))
+        .collect::<Vec<_>>();
+    let dated = revisions
+        .iter()
+        .take_while(|(_, rule)| rule["review_by"].as_str() == Some(&review_by))
+        .last();
+    let (since, held) = match dated {
+        Some((commit, rule)) => (day(commit)?, json_tolerated(rule)?),
+        None => {
+            let (_, rule) = revisions
+                .iter()
+                .find(|(commit, _)| day(commit).is_some_and(|day| day <= period_start))?;
+            (period_start, json_tolerated(rule)?)
+        }
+    };
+    (count >= held).then_some(since)
+}
+
+/// The oldest commit in newest-first `log` whose version of the rulebook
+/// holds the rule.
+pub fn first_commit<'a>(
+    rule_id: &str,
+    log: &'a [RulebookCommit],
+    versions: &[Option<Value>],
+) -> Option<&'a RulebookCommit> {
+    log.iter()
+        .zip(versions)
+        .rev()
+        .find(|(_, version)| {
+            version
+                .as_ref()
+                .is_some_and(|book| find_rule(book, rule_id).is_some())
+        })
+        .map(|(commit, _)| commit)
+}
+
 fn find_rule<'a>(book: &'a Value, id: &str) -> Option<&'a Value> {
     book.get("rules")?
         .as_array()?
         .iter()
         .find(|rule| rule.get("id").and_then(Value::as_str) == Some(id))
+}
+
+/// The count a tolerate rule holds in a committed rulebook.
+fn json_tolerated(rule: &Value) -> Option<u32> {
+    (rule["strength"] == "tolerate")
+        .then(|| rule["tolerated"].as_u64())
+        .flatten()
+        .map(|count| count as u32)
 }
 
 fn json_example_count(rule: &Value) -> usize {

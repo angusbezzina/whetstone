@@ -174,6 +174,13 @@ fn several_files_compile_in_one_envelope_with_each_candidates_file_and_lines() {
     assert_eq!(data["unmatched"], serde_json::json!(["missing/**/*.md"]));
     let mut all = lines(&data["drafts"]);
     all.extend(lines(&data["needs_enforcer"]));
+    // The must rule is left out: its prose shows no example.
+    assert_eq!(
+        lines(&data["lacks_proof"]),
+        [("AGENTS.md".to_string(), 3, 3)]
+    );
+    assert_eq!(data["files"][0]["lacks_proof"], 1, "{preview}");
+    all.extend(lines(&data["lacks_proof"]));
     all.sort();
     assert_eq!(
         all,
@@ -293,7 +300,15 @@ fn a_drafted_rule_records_its_sentence_and_the_accept_names_the_prose_it_replace
         "# Agents\n\nOpen a draft first. Never call\n`.unwrap()` in `src`.\n\n- Never leave a `dbg!` in the code.\n",
     );
     repo.commit("guidance");
-    let compiled = repo.wh(&["change", "--from-file", "AGENTS.md"]);
+    let compiled = repo.wh(&[
+        "change",
+        "--from-file",
+        "AGENTS.md",
+        "--unproven-until",
+        "9999-12-31",
+        "--unproven-reason",
+        "Examples follow.",
+    ]);
     let drafts = compiled["data"]["drafts"].as_array().expect("drafts");
     assert_eq!(drafts.len(), 2, "{compiled}");
     let unwrap = drafts
@@ -350,6 +365,12 @@ fn a_drafted_rule_records_its_sentence_and_the_accept_names_the_prose_it_replace
         "src/a.rs",
     ]);
     assert_eq!(proven["state"], "success", "{proven}");
+    // Its examples end the need for an allowance.
+    assert_eq!(repo.rule(&dbg).get("proof_allowance"), None);
+    assert_eq!(
+        repo.rule(&id)["proof_allowance"],
+        serde_json::json!({"until": "9999-12-31", "reason": "Examples follow."})
+    );
     // The unwrap rule has no examples: it proves nothing, so its prose stays.
     let accepted = repo.wh(&["change", "--accept"]);
     assert_eq!(accepted["state"], "success", "{accepted}");

@@ -4,6 +4,7 @@
 
 use serde_json::{json, Value};
 
+use crate::date::Date;
 use crate::layout::ProjectLayout;
 use crate::projection::{diff, page};
 use crate::rulebook::{self, Revision, RulebookError, RULEBOOK_PATH};
@@ -26,6 +27,10 @@ pub(super) fn dash(request: DashRequest) -> ServiceResponse {
     ) {
         Ok(value) => value,
         Err(summary) => return unknown_response("dash", "invalid-request-id".into(), summary),
+    };
+    let today = match Date::today() {
+        Ok(today) => today,
+        Err(error) => return unknown_response("dash", request_id, error),
     };
     let root = layout.project_root();
     let as_of = request.as_of.unwrap_or_else(utc_now);
@@ -62,7 +67,7 @@ pub(super) fn dash(request: DashRequest) -> ServiceResponse {
     };
     let (current, markdown_text) = match &book {
         Ok(book) => {
-            let (view, coverage) = build_view(&layout, book.as_ref(), &log);
+            let (view, coverage) = build_view(&layout, book.as_ref(), &log, today);
             let md = request
                 .markdown
                 .then(|| crate::projection::markdown::render(&view, request.detail));
@@ -274,13 +279,14 @@ pub fn load_page(project_dir: &std::path::Path) -> Result<page::PageView, String
         Err(RulebookError::Missing) => None,
         Err(error) => return Err(error.to_string()),
     };
-    Ok(build_view(&layout, book.as_ref(), &log).0)
+    Ok(build_view(&layout, book.as_ref(), &log, Date::today()?).0)
 }
 
 fn build_view(
     layout: &ProjectLayout,
     book: Option<&rulebook::Rulebook>,
     log: &Result<Vec<RulebookCommit>, String>,
+    today: Date,
 ) -> (page::PageView, Option<Value>) {
     let root = layout.project_root();
     let (history, versions) = match log {
@@ -313,16 +319,20 @@ fn build_view(
         (Some(book), Some(coverage)) => crate::retire::from_coverage(root, book, coverage, &files),
         _ => Vec::new(),
     };
-    let trajectories = match (book, log) {
+    let mut trajectories = match (book, log) {
         (Some(book), Ok(log)) => {
             crate::projection::trajectory::compute_all(book, log, &versions, &files)
         }
         (Some(book), Err(_)) => crate::projection::trajectory::compute_all(book, &[], &[], &files),
         (None, _) => std::collections::BTreeMap::new(),
     };
+    for (id, trajectory) in &mut trajectories {
+        trajectory.confirm_rises(id, root);
+    }
     let view = page::page_view(
         book,
         page::PageInput {
+            today,
             project_label: project_label(root),
             branch: branch(root),
             head: head.as_ref(),
@@ -360,7 +370,8 @@ pub(crate) fn current(
     layout: &ProjectLayout,
     book: Option<&rulebook::Rulebook>,
     log: &Result<Vec<RulebookCommit>, String>,
+    today: Date,
 ) -> Value {
-    let (view, coverage) = build_view(layout, book, log);
+    let (view, coverage) = build_view(layout, book, log, today);
     serialize_current(&view, coverage)
 }

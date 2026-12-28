@@ -88,7 +88,8 @@ fn rubric_judgement_schema_enforces_reasoning_before_verdict_and_aligns_with_rub
         schema["properties"]["schema"]["const"],
         json!("whetstone.rubric-judgement.v1")
     );
-    assert_eq!(schema["properties"]["criteria"]["minItems"], json!(3));
+    // A rubric whose criteria graduated is judged on the ones it has left.
+    assert_eq!(schema["properties"]["criteria"]["minItems"], json!(1));
     assert_eq!(schema["properties"]["criteria"]["maxItems"], json!(7));
 
     let crit_required: Vec<&str> = schema["properties"]["criteria"]["items"]["required"]
@@ -130,6 +131,49 @@ fn command_response_schema_documents_additive_gate_telemetry_fields() {
             "command-response schema missing gate_outcome.{field}"
         );
     }
+}
+
+#[test]
+fn the_schemas_define_what_became_of_a_rules_flags() {
+    let read = |text: &str| serde_json::from_str::<Value>(text).expect("valid JSON");
+    let response = read(include_str!(
+        "../references/command-response-v1.schema.json"
+    ));
+    let defs = &response["$defs"];
+    let trajectory = serde_json::json!({
+        "caught": {"count": 1, "newest": {"commit": "a", "at": "b", "subject": "c"}, "commits_inspected": 50},
+        "fought": {"exclusions": 1, "narrowing_edits": 2, "suppressions": null},
+        "escapes": {"count": 2, "by_criterion": [0, 2, 0]}
+    });
+    validate(
+        &defs["rule_trajectory"],
+        &response,
+        &trajectory,
+        "trajectory",
+    )
+    .expect("fits");
+    let expired = serde_json::json!({"rule": "rule.a", "glob": "src/**", "until": "2026-12-01", "reason": "Old."});
+    validate(&defs["expired_exclusion"], &response, &expired, "expired").expect("fits");
+    let payload = response["properties"]["data"]["description"]
+        .as_str()
+        .expect("description");
+    for field in [
+        "data.expired_exclusions",
+        "data.failed_must",
+        "not_replayable",
+        "commits_no_verdict",
+        "exclusion_reasons",
+    ] {
+        assert!(payload.contains(field), "{field}");
+    }
+
+    let rulebook = read(include_str!("../references/rulebook.schema.json"));
+    let forms = rulebook["$defs"]["exclusion"]["oneOf"]
+        .as_array()
+        .expect("the two forms");
+    assert_eq!(forms[0]["type"], "string");
+    assert_eq!(forms[1]["required"], serde_json::json!(["glob", "reason"]));
+    assert!(rulebook["$defs"]["rule_example"]["properties"]["escaped"].is_object());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 ---
 name: whetstone
-description: Operate a repository's Whetstone rulebook through the five-command `wh` CLI (`init`, `dash`, `change`, `check`, `explain`). Use when onboarding a repository to Whetstone, displaying the rulebook hierarchy, getting the pre-edit decision brief for files or a branch, reviewing a PR against the rulebook, drafting or tightening hard rules and soft rubrics, judging rubric criteria against a diff, turning a PR review correction into a rule or rubric, closing false-positive or escaped-bug feedback loops, explaining findings, or auditing rule effectiveness.
+description: Operate a repository's Whetstone rulebook through the five-command `wh` CLI (`init`, `dash`, `change`, `check`, `explain`). Use when onboarding a repository to Whetstone, displaying the rulebook hierarchy, getting the pre-edit decision brief for files or a branch, reviewing a PR against the rulebook, drafting or tightening hard rules and soft rubrics, judging rubric criteria against a diff, turning a PR review correction into a rule or rubric, graduating a rubric criterion into a hard rule, closing false-positive or escaped-bug feedback loops, explaining findings, deciding rules past their review date, or auditing rule effectiveness.
 ---
 
 # Whetstone Operator Skill
@@ -31,9 +31,10 @@ Before editing files, and again before pushing:
 1. Get the decision brief: `wh explain --for <path>... --format markdown` for files in hand, or `wh explain --base <default-branch> --format markdown` for a branch or PR (`--json` for the envelope: `data.rules`, `data.rubrics`, `data.principles`, `data.campaigns`, `data.fallback`). When the user asks what applies, show it **verbatim**.
 2. Read it before designing: the **Purpose**, the **Trade-offs in play** (where `X` yields to `Y`, decide for `Y`), each **Principle**'s reason, the **Campaigns** served, the **Judgement** rubrics to grade against, and the **Hard checks** that will run. For a file no rule reads, hold to the purpose and the principle statements in **Uncovered paths**; run bare `wh` for the map when that is not enough.
 3. Check staged changes before commit (`wh check --staged --json`) and branch changes before push (`wh check --base <default-branch> --json`).
-4. On a failed `must` rule: repair the code (never weaken the rule) and recheck with the exact `recheck_command` returned in the finding. On a `tolerate` rule: never raise its tolerated count; lower it when breaks fall (`wh change --kind rule --record-id <id> --tolerate <lower>`).
+4. On a failed `must` rule: repair the code (never weaken the rule) and recheck with the exact `recheck_command` returned in the finding. On a `tolerate` rule: never raise its tolerated count; when the check prints `Ratchet: …`, draft the lower counts with `wh change --ratchet` (`--record-id <id>` for one rule, `--preview` to look first).
 5. When a passed check ends with `Judgement owed (not checked by wh): …`, grade the change against each named rubric before pushing (Workflow 4: reasoning before verdict, file:line citations) and report the answers. A passed check never judged them.
-6. To understand any rule, principle, campaign, finding fingerprint, or `purpose`: run `wh explain <target> --json`.
+6. The closing lines `Unproven: …`, `Expired: …` and `Decision owed: …` are about the rulebook, not the change in hand. Tell the person; run `wh explain decisions` when a decision is owed (Workflow 6). `Unproven` fails `wh check --ci` when the rule has no live allowance.
+7. To understand any rule, principle, campaign, finding fingerprint, or `purpose`: run `wh explain <target> --json`.
 
 ### 2. Onboarding & Curation
 When a repository has no committed rulebook:
@@ -46,6 +47,7 @@ When a repository has no committed rulebook:
      --principle <pack/id> \
      --starter <starter-id> --json
    ```
+   The summary names a starter rule that may block unproven until a date: tell the person, and add a flag and a pass fixture before the day.
 4. Show the drafted hierarchy verbatim with `wh dash --format markdown`, then hand off acceptance (`wh change --accept --rationale "Adopt initial rulebook."`) and gate wiring (`wh init --action wire --hooks --ci`).
 5. Wiring CI (`wh init --action setup`, or `--action wire --ci`) also puts the decision brief in a pull request's job summary whenever a rubric covers it or a trade-off is in play; there is nothing to toggle.
 
@@ -58,7 +60,7 @@ When `wh init --json` lists files in `data.onboarding.guidance`, start from that
 5. Hold what is left with the `prose-budget` template, report what happened to every claim, and recommend the guidance ablation ([references/guidance-ablation.md](references/guidance-ablation.md)): optional, about twelve agent runs per task plus judging.
 
 ### 3. Authoring & Proving Rules (Hard Checks & Soft Rubrics)
-Always start new rules as `should` (or `tolerate <count>` when adopting on existing debt) and prove them with examples before promoting to `must`.
+Always start new rules as `should` (or `tolerate <count>` when adopting on existing debt) and prove them with examples before promoting to `must`. A must rule needs at least one flag and one pass example its enforcer can run (for a command rule, `--flag-fixture` and `--pass-fixture`, or an example with a path when it runs a `whetstone/checks/` script): `wh change` refuses to write or accept a new one without both. Only when the person asks for it, let one block unproven for a while with `--unproven-until <date> --unproven-reason '<why>'`. A new `should` or `tolerate` rule gets a date to decide it by.
 
 **Hard rules (mechanical enforcers):**
 0. Prune before you add: read `data.current.retire_candidates` from `wh --json` (each rule worth retiring, its `reason`, `why` and `retire` command) and `wh explain --for <paths> --json` for the rules already reading those files. Tighten or replace a held rule before drafting another; a draft that repeats a held rule's check is refused, naming that rule. Propose a candidate's retirement to the person with its reason; draft it (`wh change --retire <rule-id> --rationale "<why>"`) only when they ask, and they accept it.
@@ -76,6 +78,17 @@ Always start new rules as `should` (or `tolerate <count>` when adopting on exist
 3. Read `data.loop`: iterate on the query, scope, or examples until `proof == "proven"` and `repository.samples` match only real violations.
 4. Repeat without `--preview` to write the draft, show the diff, and hand off acceptance.
 
+A script rule proves itself on directories: one small project it must flag and one it must pass. The script runs in a copy of each, so make them hold only the files that show the break:
+```bash
+# whetstone/fixtures/no-raw-sql/flag/src/db.rs holds a raw_sql(...) call; pass/src/db.rs holds query(...)
+wh change --kind rule --record-id rule.no-raw-sql \
+  --content "SQL goes through query()." --rationale "<why>" --strength should \
+  --path 'src/**' --validator 'sh whetstone/checks/no-raw-sql.sh' \
+  --flag-fixture whetstone/fixtures/no-raw-sql/flag \
+  --pass-fixture whetstone/fixtures/no-raw-sql/pass --preview --json
+```
+Commit the script and its fixtures before the person accepts the rule: `--accept` refuses a rule whose script is not committed.
+
 **Soft rubrics (host-judged residual judgment):**
 Only create a soft rubric for what remains *after* splitting out every mechanically checkable part of a principle.
 1. Ask the owner for real repository examples of good and bad diffs.
@@ -86,7 +99,7 @@ For copy-pasteable flag recipes (templates, campaigns, categories, `yields-to`, 
 
 ### 4. Judging Soft Rubrics (and Pre-Land Scan Checks)
 When `wh explain --base <ref> --json` (`data.rubrics[]`, `data.principles[].yields_to`), `wh explain --for <paths> --json`, or `wh check --json` (including `--ci --base <ref> --json` and `--scan --json`, `data.judgement[]` and `data.tradeoffs[]`) surfaces a soft rubric:
-1. Evaluate each numbered criterion independently against the diff within the rubric's `scope`, recording `rule` and `rule_digest` alongside any active `yields_to` trade-offs.
+1. Evaluate each numbered criterion independently against the diff within the rubric's `scope`, recording `rule`, `rule_digest` and `criteria_digest` alongside any active `yields_to` trade-offs.
 2. **Reasoning before verdict:** For every criterion, write brief concrete evidence citing file/line first, then emit `yes` (holds), `no` (flags), or `unsure` (abstain when context is insufficient or matches the criterion's `unsure` clause).
 3. Never treat a rubric as a mechanical pass and never claim it satisfies or blocks a `must` gate. Mechanical rules declare how far an agent's fix may edit via `--edit-budget` (`flagged_lines_only`, `same_file_mechanical`, `delete_symbol`, `cross_file`; emitted as `editBudget` in `findings.json`, beside `agentsMay`); a rule that names none inherits the rulebook's `defaults.when_flagged` (`wh change --kind defaults`), and `default` clears a rule's own value. Only a person widens `--agents-may` or `--edit-budget`, on a rule or in the defaults, and rubrics never carry an edit budget.
 
@@ -107,7 +120,7 @@ Never overwrite a rule's existing regression corpus when fixing a false positive
        --pass-reason '<why this is valid>' --preview --json
      ```
   2. Confirm `data.loop` flips `proof` to `failing` (reproducing the false positive).
-  3. Tighten the rule (`--exclude <glob>` or a narrower `--ast` query) in the same `wh change` command until `proof` returns to `proven`, then write the draft without `--preview`.
+  3. Tighten the rule (a narrower `--ast` query, or `--exclude <glob> --exclude-reason '<why>'`, with `--exclude-until <date>` when it is temporary; `--exclude` replaces the list, so repeat the globs the rule keeps) in the same `wh change` command until `proof` returns to `proven`, then write the draft without `--preview`.
 - **Reviewer correction ("turn my review into a rule"; a commit, range or patch):**
   1. Find what already reads the files: `wh change --from-diff <commit|a..b|patch> --json`, then read `data.matching_rules` and the ready commands in `permitted_actions`.
   2. Branch:
@@ -135,18 +148,37 @@ Never overwrite a rule's existing regression corpus when fixing a false positive
 ### 6. Project Rulebook Effectiveness Audit
 When asked whether rules are working, noisy, stale, or ready to graduate (`should -> must`):
 1. Print `wh dash --format markdown` **verbatim** first.
-2. Collect zero-DB diagnostics: `wh check --json` (`data.retire_candidates`: each rule worth retiring with one mechanical reason, `duplicate`, `scope_rot` or `fought_not_followed`; `duration_ms`, `files_in_scope`, `finding_count`, `suppression_count`, `suppression_delta`), `wh explain <rule-id> --json` (`data.trajectory`: scope rot, inline suppressions, `exclude`/`when_flagged.unsure` narrowing churn, `tolerate` burn-down, strength trajectory, proof depth; `data.last_flagged`: the newest of the last 50 commits an AST or `whetstone/checks/` script rule flagged at (a script replay past 3 seconds gives the `--history` command instead), information only and never a reason to retire), and for AST/`whetstone/checks/` script rules, `wh check --rule <rule-id> --history 50 --json` (and `wh change --preview --history 50 --json` for candidate edits).
-3. Report raw, honest per-rule facts — **never** compute a blended health score or A–F grade, and **never** treat 0 flags on `main` as a dead `must` rule (check `files_in_scope` and `--history` scope activity instead).
-4. Propose concrete next commands: `--add-pass-example` to tighten false positives, `--from-diff <commit> --append-examples` (or `--append-criterion <N>` for a rubric) for escaped bugs, promote proven low-noise `should` rules (`< 10%` historical flag rate) to `must`, or `--retire` dead weight, starting with the `retire_candidates` (a person decides and accepts).
+2. Start from what is owed: `wh explain decisions --json` (`--history 50` to replay each rule) lists every rule past its review date or with an expired exclusion, with its facts and a command per outcome in `commands`. Put the facts beside the outcomes and let the person choose; extending needs their reason.
+3. For the other rules, collect zero-DB diagnostics: `wh check --json` (`data.retire_candidates`: each rule worth retiring with one mechanical reason, `duplicate`, `scope_rot` or `fought_not_followed`; `duration_ms`, `files_in_scope`, `finding_count`, `suppression_count`, `suppression_delta`), `wh explain <rule-id> --json` (`data.trajectory`: scope rot, inline suppressions, `exclude`/`when_flagged.unsure` narrowing churn, `tolerate` burn-down, strength trajectory, proof depth, and `caught`, `fought` and `escapes`; `data.last_flagged`: the newest of the last 50 commits an AST or `whetstone/checks/` script rule flagged at (a script replay past 3 seconds gives the `--history` command instead), information only and never a reason to retire), and for AST/`whetstone/checks/` script rules, `wh check --rule <rule-id> --history 50 --json` (and `wh change --preview --history 50 --json` for candidate edits).
+4. Report raw, honest per-rule facts — **never** compute a blended health score or A–F grade, and **never** treat 0 flags on `main` as a dead `must` rule (check `files_in_scope` and `--history` scope activity instead).
+5. Propose concrete next commands: `--add-pass-example` to tighten false positives, `--from-diff <commit> --append-examples` (or `--append-criterion <N>` for a rubric) for escaped bugs, promote proven low-noise `should` rules (`< 10%` historical flag rate) to `must`, or `--retire` dead weight, starting with the `retire_candidates` (a person decides and accepts).
 
 ### 7. Held-Out Soft Rubric Calibration
 To verify soft rubrics stay grounded instead of becoming theatre:
 1. Sample 20–50 held-out real repository diffs touching the rubric's `paths` — **never** evaluate a rubric on the examples inside its own prompt.
 2. Collect owner ground-truth labels (`pass` / `flag` / `unsure`) per criterion and run the host judge using the reasoning-before-verdict schema (`references/rubric-judgement-v1.schema.json`).
 3. Report per criterion: chance-corrected **Cohen's $\kappa$** (`< 0.6` → rewrite/split/retire), **flag precision** (target `>= 90%`, `< 10%` EFP), **`unsure` rate** (`5–20%` sweet spot; `0%` overconfident, `> 35%` underspecified), and **discriminability** (flag criteria answering `yes` 100% of the time).
-4. Fold disagreements back with `--add-criterion-pass` / `--add-criterion-flag` and re-calibrate whenever `rule_digest` or `judge_model` changes.
+4. Fold disagreements back with `--add-criterion-pass` / `--add-criterion-flag`, then judge again: a changed criterion makes a calibration stale.
+5. Record the run that judged the rubric as it stands: write its whole counts to a JSON file, draft them with `wh change --kind rule --record-id <rubric-id> --calibration <file>`, and hand off acceptance. Re-calibrate when `wh explain <rubric-id>` says `stale` or the judge model changes.
 
 See [references/effectiveness-and-calibration.md](references/effectiveness-and-calibration.md) for full audit and calibration tables and formulas.
+
+### 7b. Harden a Rubric
+A rubric criterion whose good and bad cases share a pattern belongs in a hard rule. Whetstone judges nothing here: finding the pattern is your work, and the rule's examples prove it.
+1. Read the criteria: `wh explain <rubric-id> --json`. `data.rubric.criteria[]` counts each one's anchors and those from corrections (`escaped`); `read_for_pattern` marks the ones worth reading first. The anchors themselves are in `data.rule.enforcer.criteria[].examples`.
+2. State in one sentence what the flag anchors share and the pass anchors lack. If you cannot, stop: the criterion stays judgment.
+3. Walk the ladder and take the first rung that holds the sentence: make the break impossible (structure or types), a native lint, an AST query, a script, a test. The first rung is a code change to propose to the person, not a rule to graduate into.
+4. Draft the hard rule and graduate the criterion in one preview:
+   ```bash
+   wh change --kind rule --record-id rule.<name> \
+     --content "<what must hold>" --rationale "<why>" --strength should --serves <principle-id> \
+     --path '<glob>' --ast '<query with @match>' --language <rust|typescript|python> \
+     --graduate <rubric-id>=<N> --preview --json
+   ```
+   For a rule the rulebook already holds, `--record-id` and `--graduate` are enough. Add `--history 50` to see what an AST or `whetstone/checks/` script rule would have flagged.
+5. Read `data.graduation`: `carried` anchors name a file and become the rule's examples; `not_carried` ones are prose, so write a `--flag-example` and `--pass-example` for what they said. The request is refused when the rule gets a carried anchor wrong or ends unproven: correct the rule, not the anchor. When `carried` would be empty it is refused to an agent: give the criterion an anchor the rule can run (`--from-diff <commit> --append-criterion <N>`), or hand the command to the person. Check too that `data.loop`'s repository matches are real breaks.
+6. If the hard rule covers only part of the question, do not graduate: draft it on its own and keep the criterion.
+7. Write the draft without `--preview` and hand off acceptance. The rubric records what graduated, its later criteria move down by one, and the last one to leave retires it.
 
 ### 8. Human Governance Handoff
 After writing any draft into `whetstone/rulebook.json`:

@@ -58,6 +58,22 @@ and what must not move.
   rules, the principles they serve, the trade-offs and campaigns in play,
   and a bounded fallback for unread paths) behind the envelope's JSON, the
   terminal text and `--format markdown`.
+- **Proof and dates.** `Rule::lacks_proof` in `src/domain/rule.rs` is the
+  one definition of an unproven must rule (`Rule::can_run` says which
+  examples count); `src/service/change.rs` refuses to write or accept a new
+  one and `src/service/check/proofs.rs` names it and fails CI. `src/date.rs`
+  is the calendar date behind every dated field, and `WH_TODAY` stands in
+  for today in tests.
+- **Decisions and outcomes.** `src/projection/decisions.rs` is the one list
+  of rules owed a decision (`wh check`, `wh explain decisions`, the map and
+  `wh dash` read it) with the command for each outcome;
+  `src/projection/trajectory.rs` holds caught, fought and escapes. In
+  `src/service/check/`, `decisions.rs`, `exclusions.rs` and `slack.rs` add
+  the `Decision owed:`, `Expired:` and `Ratchet:` lines, which never change
+  a verdict. `src/service/ratchet.rs` lowers the counts.
+- **Rubrics.** `src/service/rubric.rs` graduates a criterion and records a
+  calibration; `src/projection/rubric.rs` is what `wh explain <rubric>` says
+  of each criterion.
 - **The agent contract.** `src/contract.rs` is the block `wh init --action
   wire` writes between the `whetstone:agent-contract` markers in a
   repository's `AGENTS.md`. Keep it under 25 lines and true to the commands.
@@ -65,12 +81,13 @@ and what must not move.
   `assets/pstack/principles.json` and `assets/mattpocock/principles.json`,
   loaded by `src/catalogue.rs`. Rule packs, including the built-in rust,
   typescript and python packs, live in `src/service/packs.rs`
-  ([schema](references/rule-pack-v2.schema.json)):
-  `src/service/pack_export.rs` writes one, `src/service/pack_import.rs`
-  reviews and applies one, `src/service/pack_files.rs` holds what a pack may
-  carry and where it may write, and `src/projection/pack.rs` is the plan the
-  page and the CLI share. Reading a pack runs nothing; its commands and files
-  need a person's consent.
+  ([schema](references/rule-pack-v2.schema.json)): `src/service/pack_export.rs`
+  writes one, `src/service/pack_import.rs` reviews and applies one,
+  `src/service/pack_files.rs` holds what a pack may carry and where it may
+  write, and `src/projection/pack.rs` is the plan the page and the CLI share; a
+  rule that needs a script or fixture file is left out without
+  `--with-scripts`. Reading a pack runs nothing; its commands and files need a
+  person's consent.
 - **Hosts.** `action.yml` is the reusable Action. Its hidden runner is
   `wh act` (`src/act.rs`). The Action is a host like any other: it uses only
   the three contracts in
@@ -100,14 +117,31 @@ judgment in the rulebook; two of the owner's own principles, simple and
 versatile, beside three pstack principles, with the trade-offs
 `planning/direction.md` settles as `yields_to` (versatile yields to simple
 and to subtract-before-you-add, and minimize-reader-load to
-prove-it-works); four must rules (rustfmt, clippy's `dead_code`, an AST rule
-against `dbg!`, `todo!` and `unimplemented!`, and an AST rule against a
-network client or database crate in `src/`); and one should rubric,
-`rule.contracts-hold`, for the review corrections no enforcer can express.
+prove-it-works); seven must rules, listed below; and one should rubric,
+`rule.contracts-hold`, which a host judges. It now holds one criterion, that
+new output stays silent when nothing applies to its reader: three were
+graduated into must rules on 2026-12-28 (the command surface, the contracts
+only added to, and the host-neutral code). The must rules:
+
+- rustfmt, and clippy's `dead_code`;
+- an AST rule against `dbg!`, `todo!` and `unimplemented!`;
+- an AST rule against a network client or database crate in `src/`;
+- an AST rule holding the command enum in `src/cli/mod.rs` to the five
+  commands and the hidden `act`;
+- an AST rule against an agent, editor or CI vendor's environment variable
+  name in `src/`, outside `src/act.rs`. The six names in `AGENT_MARKERS`
+  (`src/service/mod.rs`), which tell an agent from a person, are the only
+  ones it allows, and a seventh is a change to the rule;
+- a script, `whetstone/checks/contracts-only-added-to.sh`, that fails when a
+  property a `references/*.schema.json` had at the latest release tag is
+  gone. It needs the tags: without one reachable from `HEAD` it reaches no
+  verdict, which fails the self-check, so CI checks out the full history.
+
 Each must rule carries a flag and a pass example: the AST rules' are source
-text, and the rustfmt and clippy rules' are small crates under
-`whetstone/fixtures/`. Changing any of this is the owner's decision. Record
-it here when it changes.
+text, the rustfmt and clippy rules' are small crates under
+`whetstone/fixtures/`, and the script's are directories there whose
+`baseline/` stands in for the release. Changing any of this is the owner's
+decision. Record it here when it changes.
 
 ## Product invariants
 
@@ -202,9 +236,10 @@ cargo build && scripts/self-check.sh target/debug/whetstone
 
 The self-check is Whetstone checking itself: `wh check --ci` over the whole
 tree against the must rules in Whetstone's own `whetstone/rulebook.json`
-(rustfmt, clippy's `dead_code`, and an AST rule against `dbg!`, `todo!` and
-`unimplemented!`). It fails on any must finding or unknown evidence, and
-when no must rule ran. It needs `jq`. The tests run under `cargo-nextest`
+(the seven listed under "How this repository checks itself"), then each
+rule's examples. It fails on any must finding or unknown evidence, when no
+must rule ran, and when a must rule is not proven by its examples. It needs
+`jq` and the release tags (`git fetch --tags`). The tests run under `cargo-nextest`
 (`cargo install cargo-nextest --locked`); `cargo test --doc` covers doc
 tests. No gate needs `bd`, Python or Node. The hook prints each step's
 seconds and the total. The budget is 2 minutes for the hook on a warm cache

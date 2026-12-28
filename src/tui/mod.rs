@@ -35,8 +35,9 @@ use crate::domain::{
 use crate::projection::page::PageView;
 use crate::service::check::history::LastFlaggedNote;
 use crate::service::{
-    BatchField, ChangeDefinition, ChangeKind, ChangeRequest, CheckRequest, CommandService,
-    GateMode, InitAction, InitRequest, RuleFields, ServiceRequest, ServiceResponse, ServiceState,
+    AllowanceField, BatchField, ChangeDefinition, ChangeKind, ChangeRequest, CheckRequest,
+    CommandService, GateMode, InitAction, InitRequest, RenewedExclusions, RuleFields,
+    ServiceRequest, ServiceResponse, ServiceState,
 };
 
 use self::anim::{Animator, TurnDir};
@@ -59,6 +60,10 @@ pub struct StatusBanner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerKind {
     NewRecord,
+    /// The outcomes of a rule owed a decision.
+    Decision {
+        rule_id: String,
+    },
     Strength {
         rule_id: String,
     },
@@ -108,6 +113,11 @@ pub enum PromptKind {
     AcceptRationale,
     RetireReason {
         id: String,
+    },
+    /// Why a rule's review date moves to `review_by`.
+    ExtendReason {
+        rule_id: String,
+        review_by: crate::date::Date,
     },
     TolerateCount {
         rule_id: String,
@@ -786,6 +796,10 @@ impl App {
                             Overlay::InlineEditor(inline_editor_for_new(kind, &self.page, serves));
                         return StepAction::Continue;
                     }
+                    PickerKind::Decision { rule_id } => {
+                        self.decide(&rule_id, &chosen.value);
+                        return StepAction::Continue;
+                    }
                     PickerKind::Strength { rule_id } => {
                         if chosen.value == "tolerate" {
                             let current = find_rule(&self.page, &rule_id)
@@ -807,21 +821,7 @@ impl App {
                         } else {
                             Strength::Should
                         };
-                        let request = ChangeRequest {
-                            project_dir: self.project_dir.clone(),
-                            kind: Some(ChangeKind::Rule),
-                            record_id: Some(rule_id.clone()),
-                            rule: Some(Box::new(RuleFields {
-                                strength: Some(strength),
-                                ..RuleFields::default()
-                            })),
-                            actor: self.actor,
-                            ..ChangeRequest::default()
-                        };
-                        self.apply_change(
-                            request,
-                            &format!("Drafted {rule_id} as {}.", strength.label()),
-                        );
+                        self.draft_strength(&rule_id, strength);
                     }
                     PickerKind::Serves { rule_id } => {
                         let serves = (!chosen.value.is_empty()).then_some(chosen.value.clone());
@@ -974,6 +974,24 @@ impl App {
                             }
                         }
                     }
+                    PromptKind::ExtendReason { rule_id, review_by } => {
+                        let request = ChangeRequest {
+                            project_dir: self.project_dir.clone(),
+                            kind: Some(ChangeKind::Rule),
+                            record_id: Some(rule_id.clone()),
+                            rule: Some(Box::new(RuleFields {
+                                review_by: Some(review_by),
+                                review_note: Some(text),
+                                ..RuleFields::default()
+                            })),
+                            actor: self.actor,
+                            ..ChangeRequest::default()
+                        };
+                        self.apply_change(
+                            request,
+                            &format!("Drafted {rule_id}'s review date as {review_by}."),
+                        );
+                    }
                     PromptKind::TolerateCount { ref rule_id } => match text.parse::<u32>() {
                         Ok(count) => {
                             let rule_id = rule_id.clone();
@@ -1063,6 +1081,7 @@ impl App {
                                     reason,
                                     path: None,
                                     fixture: None,
+                                    escaped: None,
                                 });
                             }
                             let label = if flag { "flag" } else { "pass" };
@@ -1088,6 +1107,7 @@ impl App {
                                         reason: "Satisfies this criterion.".into(),
                                         path: None,
                                         fixture: None,
+                                        escaped: None,
                                     },
                                     RuleExample {
                                         input: "// failing example".into(),
@@ -1095,6 +1115,7 @@ impl App {
                                         reason: "Violates this criterion.".into(),
                                         path: None,
                                         fixture: None,
+                                        escaped: None,
                                     },
                                 ],
                             });
@@ -1348,6 +1369,11 @@ impl App {
                         .and_then(|setup| setup.starters.get(self.setup_cursor - 1))
                         .cloned();
                     if let Some(starter) = starter {
+                        let allowance = crate::starter::allowance(&self.project_dir, &starter.id);
+                        let until = allowance
+                            .as_ref()
+                            .map(|held| format!(" It may block unproven until {}.", held.until))
+                            .unwrap_or_default();
                         let definition: Option<ChangeDefinition> =
                             serde_json::from_value(starter.edit.definition.clone()).ok();
                         let request = ChangeRequest {
@@ -1357,10 +1383,19 @@ impl App {
                             content: Some(starter.edit.content),
                             rationale: starter.edit.rationale,
                             definition: definition.map(Box::new),
+                            rule: allowance.map(|allowance| {
+                                Box::new(RuleFields {
+                                    proof_allowance: Some(AllowanceField::Given(allowance)),
+                                    ..RuleFields::default()
+                                })
+                            }),
                             actor: self.actor,
                             ..ChangeRequest::default()
                         };
-                        self.apply_change(request, &format!("Adopted starter {}.", starter.id));
+                        self.apply_change(
+                            request,
+                            &format!("Adopted starter {}.{until}", starter.id),
+                        );
                     }
                 } else if self.setup_cursor == starters_len + 1 {
                     let response = CommandService.execute(ServiceRequest::Init(InitRequest {
@@ -1611,14 +1646,7 @@ impl App {
                     _ => None,
                 };
                 if let Some(id) = target {
-                    self.modal_max_scroll.set(None);
-                    self.overlay = Overlay::Prompt(PromptState {
-                        title: format!("Retire {id}"),
-                        hint: "Why retire it? The reason stays in the rulebook and commit.".into(),
-                        kind: PromptKind::RetireReason { id },
-                        input: String::new(),
-                        required: true,
-                    });
+                    self.open_retire_prompt(id);
                 } else {
                     self.set_status(
                         "Open a principle or rule to retire it, or press Shift+R to reload.",
@@ -1629,6 +1657,186 @@ impl App {
             _ => {}
         }
         StepAction::Continue
+    }
+
+    fn open_retire_prompt(&mut self, id: String) {
+        self.modal_max_scroll.set(None);
+        self.overlay = Overlay::Prompt(PromptState {
+            title: format!("Retire {id}"),
+            hint: "Why retire it? The reason stays in the rulebook and commit.".into(),
+            kind: PromptKind::RetireReason { id },
+            input: String::new(),
+            required: true,
+        });
+    }
+
+    fn draft_strength(&mut self, rule_id: &str, strength: Strength) {
+        let request = ChangeRequest {
+            project_dir: self.project_dir.clone(),
+            kind: Some(ChangeKind::Rule),
+            record_id: Some(rule_id.to_string()),
+            rule: Some(Box::new(RuleFields {
+                strength: Some(strength),
+                ..RuleFields::default()
+            })),
+            actor: self.actor,
+            ..ChangeRequest::default()
+        };
+        self.apply_change(
+            request,
+            &format!("Drafted {rule_id} as {}.", strength.label()),
+        );
+    }
+
+    /// Enter on a rule owed a decision: the outcomes the projection offers
+    /// for it, or its page when the dashboard is read-only.
+    fn open_decision_picker(&mut self, rule_id: &str) {
+        if !self.editable() {
+            if let Some(page) = page_for_record(&self.page, rule_id) {
+                self.turn_to(page, TurnDir::Forward);
+            }
+            return;
+        }
+        let Some(decision) = self.page.decisions_owed.iter().find(|d| d.id == rule_id) else {
+            return;
+        };
+        let option = |label: &str, hint: String| PickerOption {
+            label: label.into(),
+            hint,
+            value: label.to_ascii_lowercase(),
+        };
+        let mut options = vec![option(
+            "Open",
+            "Read the rule before deciding; nothing changes".into(),
+        )];
+        if decision.commands.promote.is_some() {
+            options.push(option(
+                "Promote",
+                "Make it a must rule, which blocks commit, push and CI".into(),
+            ));
+        }
+        options.push(option(
+            "Tighten",
+            format!("Edit it: {}", decision.tighten_note),
+        ));
+        if decision.commands.extend.is_some() {
+            options.push(option(
+                "Extend",
+                format!("Decide by {} instead, and say why", decision.extend_to),
+            ));
+        }
+        if !decision.expired_exclusions.is_empty() {
+            let globs = decision
+                .expired_exclusions
+                .iter()
+                .map(|entry| entry.glob.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            options.extend([
+                option(
+                    "Renew",
+                    format!("Exclude {globs} until {} instead", decision.extend_to),
+                ),
+                option("Drop", format!("Check {globs} again")),
+            ]);
+        }
+        options.push(option("Retire", "Take it out, and say why".into()));
+        self.modal_max_scroll.set(None);
+        self.overlay = Overlay::Picker(PickerState {
+            title: format!("Decide {rule_id}"),
+            kind: PickerKind::Decision {
+                rule_id: rule_id.to_string(),
+            },
+            options,
+            selected: 0,
+        });
+    }
+
+    /// Give the rule's expired exclusions a later last day, or take them
+    /// off and keep the others with their reasons.
+    fn draft_exclusions(&mut self, rule_id: &str, renew: bool) {
+        let owed = self.page.decisions_owed.iter().find(|d| d.id == rule_id);
+        let (Some(decision), Some(rule)) = (owed, find_rule(&self.page, rule_id)) else {
+            return;
+        };
+        let expired = decision
+            .expired_exclusions
+            .iter()
+            .map(|entry| entry.glob.clone())
+            .collect::<Vec<_>>();
+        let until = decision.extend_to;
+        let (fields, done) = if renew {
+            (
+                RuleFields {
+                    renew_exclude: Some(RenewedExclusions {
+                        globs: expired,
+                        until,
+                        reason: None,
+                    }),
+                    ..RuleFields::default()
+                },
+                format!("Drafted {rule_id}'s expired exclusions until {until}."),
+            )
+        } else {
+            (
+                RuleFields {
+                    exclude: Some(
+                        rule.exclude
+                            .iter()
+                            .filter(|glob| !expired.contains(glob))
+                            .map(|glob| glob.as_str().into())
+                            .collect(),
+                    ),
+                    ..RuleFields::default()
+                },
+                format!("Drafted {rule_id} without its expired exclusions."),
+            )
+        };
+        let request = ChangeRequest {
+            project_dir: self.project_dir.clone(),
+            kind: Some(ChangeKind::Rule),
+            record_id: Some(rule_id.to_string()),
+            rule: Some(Box::new(fields)),
+            actor: self.actor,
+            ..ChangeRequest::default()
+        };
+        self.apply_change(request, &done);
+    }
+
+    /// Carry out the outcome chosen for a rule owed a decision.
+    fn decide(&mut self, rule_id: &str, outcome: &str) {
+        match outcome {
+            "promote" => self.draft_strength(rule_id, Strength::Must),
+            "extend" => {
+                let owed = self.page.decisions_owed.iter().find(|d| d.id == rule_id);
+                let Some(review_by) = owed.map(|decision| decision.extend_to) else {
+                    return;
+                };
+                self.overlay = Overlay::Prompt(PromptState {
+                    title: format!("Extend {rule_id} to {review_by}"),
+                    hint: "Why decide later? The reason stays on the rule.".into(),
+                    kind: PromptKind::ExtendReason {
+                        rule_id: rule_id.to_string(),
+                        review_by,
+                    },
+                    input: String::new(),
+                    required: true,
+                });
+            }
+            "renew" | "drop" => self.draft_exclusions(rule_id, outcome == "renew"),
+            "retire" => self.open_retire_prompt(rule_id.to_string()),
+            _ => {
+                let Some(page) = page_for_record(&self.page, rule_id) else {
+                    return;
+                };
+                self.turn_to(page, TurnDir::Forward);
+                if outcome == "tighten" {
+                    if let Some(editor) = inline_editor_for_page(&self.page, &self.current) {
+                        self.overlay = Overlay::InlineEditor(editor);
+                    }
+                }
+            }
+        }
     }
 
     fn open_target(&mut self, target: PageTarget) {
@@ -1649,6 +1857,7 @@ impl App {
                     self.overlay = Overlay::Pending { scroll: 0 };
                 }
             }
+            PageTarget::Decision(rule_id) => self.open_decision_picker(&rule_id),
             PageTarget::Campaign(id) => self.turn_to(Page::Campaign { id }, TurnDir::Forward),
             PageTarget::Category(id) => self.turn_to(Page::Category { id }, TurnDir::Forward),
             PageTarget::Principle { category_id, id } => {
@@ -2341,7 +2550,10 @@ impl App {
         };
         let note = match &mut def {
             ChangeDefinition::Rule {
-                enforcer: Enforcer::Rubric { scope, criteria },
+                enforcer:
+                    Enforcer::Rubric {
+                        scope, criteria, ..
+                    },
                 ..
             } => match mutate(scope, criteria) {
                 Ok(note) => note,

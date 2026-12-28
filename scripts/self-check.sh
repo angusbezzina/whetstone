@@ -22,12 +22,12 @@ if ! echo "$result" | jq -e '
   exit 1
 fi
 
-fixtures=$("$bin" check --fixtures --json) || true
+proven=0
+fixtures=$("$bin" check --fixtures --json) || proven=$?
 echo "$fixtures" | jq -r '.data.gates[]? | "  \(.proof) \(.strength) \(.id) (fixtures)"'
 echo "$fixtures" | jq -r '"  fixtures: \(.data.fixture_seconds // 0 | . * 10 | round / 10)s"'
-if ! echo "$fixtures" | jq -e '
-  ([.data.gates[]? | select(.strength == "must")] | length) > 0 and
-  all(.data.gates[]? | select(.strength == "must"); .proof == "proven")
+if [ "$proven" -ne 0 ] || ! echo "$fixtures" | jq -e '
+  ([.data.gates[]? | select(.strength == "must")] | length) > 0
 ' >/dev/null; then
   echo "$fixtures" | jq -r '.summary' >&2
   exit 1

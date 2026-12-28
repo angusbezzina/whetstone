@@ -75,7 +75,7 @@
       "items": { "type": "string", "minLength": 1 }
     },
     "data": {
-      "description": "The workflow's own payload. Shapes shared across workflows are in $defs: wh change puts the fixtures of every rule it adds or changes in data.fixtures (fixture_report[]); wh check --fixtures puts one fixture_gate per rule in data.gates; wh check --ci --base puts the fixtures of the rules the change touched in data.fixtures ({gates: fixture_gate[], seconds}); wh check --dry-run lists the fixtures that would run in data.fixtures ([{id, command, runs_a_command}]); wh explain <rule id> carries the rule's fixture_report in data.rule.proof; wh dash --json and bare wh carry it as proof on every rule in data.current. Every rule in data.current, and data.rule of wh explain <rule id>, names in check.script the whetstone/checks/ script its command runs, when it runs one, and says what happens when it flags in when_flagged ({agents_may, agents_may_label, edit_budget, edit_budget_label, priority, batch?, unsure, from: {agents_may, edit_budget, priority}}: each value as it resolves, the rule's own, else the rulebook's defaults.when_flagged, else the built-in one (discuss, flagged_lines_only, 2), and from says which: rule, defaults or built_in; a rubric rule never resolves to merge or to an edit budget); agents_may ({class, label, edit_budget, edit_budget_label}) and sweep (priority, batch and unsure; its class, and its label and scope where present) repeat it under the names a host read before it; a rule's edit.definition, which wh change --definition takes back, names the rule's own values in when_flagged only. wh dash --json and bare wh carry the rulebook's defaults in data.current.defaults ({when_flagged: {agents_may, agents_may_label, edit_budget, edit_budget_label, priority, from: {agents_may, edit_budget, priority}}}, from being defaults or built_in), and wh explain <purpose id> in data.defaults. wh check (including --ci --base and --scan --json; --sweep is the earlier name of --scan) puts the rubric rules in scope in data.judgement (each carrying rule, rule_digest, scope, criteria, matched_paths, files_in_scope, yields_to, principle, campaign, category, owner and owners; a host judges them, mechanical findings.json stays pure, and they never change the state or exit code) and any active yields_to trade-offs in data.tradeoffs; wh explain --for <paths> (or --base <ref>, the paths changed since it, with data.resolved {kind: base, base, paths}) lists the rules that apply in data.rules (each with digest and covers, when_flagged, and edit_budget with sweep_scope, its old name, beside it when the rule or the defaults name one), structured applicable rubrics in data.rubrics (aligned with rubric-judgement-v1.schema.json: id, rule, rule_digest, scope, criteria, matched_paths, yields_to, principle, campaign, category, owner, owners), and the paths no rule reads in data.unread; data.principles holds the principles those rules serve ({id, statement, rationale, category?, owner?, owners?, yields_to: [{target, target_statement, reason}], yielded_by?: [{principle, statement, reason}] for a trade-off whose yielding principle is not briefed}), data.campaigns the active campaigns they or those principles serve or that a covering rule measures ({id, statement, why, measures?: [{rule, target, count}]}), and data.fallback, only when a path is unread, at most seven other principles' statements ({principles: [{id, statement}], more}). wh check (a whole-tree or changed check) and wh explain <rule id> put the rules worth retiring in data.retire_candidates (retire_candidate[]; for wh explain, only those naming that rule), and wh dash --json and bare wh in data.current.retire_candidates; like a coverage gap, a candidate never changes the state and never enters findings.json. wh change --from-diff, only when no rule reads the corrected files, puts the draft of a new rule in data.draft_rule ({source, command, paths, flag_examples, pass_examples, missing: the kinds of example the diff cannot state, left_out, placeholders}): command is a wh change --kind rule --preview line carrying the diff's removed lines as flag examples and its added lines as pass examples, with <...> placeholders for what only the author can say. wh explain <rule id> puts when the rule last flagged in data.last_flagged, only for an AST rule or a whetstone/checks/ script rule in a Git repository with full history: {state: flagged, commit, at, subject, commits_inspected} (the newest of the last 50 commits at which the rule flagged), {state: not_flagged, commits_inspected}, or {state: not_replayed, command} for a script rule whose replay did not finish within 3 seconds (command is wh check --rule <id> --history 50); wh check --history puts the same newest flagged commit as last_flagged ({commit, at, subject}) on each report in data.history. It is information only: it never changes the state and never makes a rule a retire candidate. wh change --from-text/--from-file's data is prose_compile; wh change --accept puts superseded_prose[] in data.superseded and the prose rules it leaves out in data.unproven_prose; wh init puts guidance_inventory in data.onboarding.guidance."
+      "description": "The workflow's own payload. Shapes shared across workflows are in $defs: wh change puts the fixtures of every rule it adds or changes in data.fixtures (fixture_report[]); wh check --fixtures puts one fixture_gate per rule in data.gates; wh check --ci --base puts the fixtures of the rules the change touched in data.fixtures ({gates: fixture_gate[], seconds}); wh check --dry-run lists the fixtures that would run in data.fixtures ([{id, command, runs_a_command}]); wh explain <rule id> carries the rule's fixture_report in data.rule.proof; wh dash --json and bare wh carry it as proof on every rule in data.current. Every rule in data.current, and data.rule of wh explain <rule id>, names in check.script the whetstone/checks/ script its command runs, when it runs one, and says what happens when it flags in when_flagged ({agents_may, agents_may_label, edit_budget, edit_budget_label, priority, batch?, unsure, from: {agents_may, edit_budget, priority}}: each value as it resolves, the rule's own, else the rulebook's defaults.when_flagged, else the built-in one (discuss, flagged_lines_only, 2), and from says which: rule, defaults or built_in; a rubric rule never resolves to merge or to an edit budget); agents_may ({class, label, edit_budget, edit_budget_label}) and sweep (priority, batch and unsure; its class, and its label and scope where present) repeat it under the names a host read before it; a rule's edit.definition, which wh change --definition takes back, names the rule's own values in when_flagged only. wh dash --json and bare wh carry the rulebook's defaults in data.current.defaults ({when_flagged: {agents_may, agents_may_label, edit_budget, edit_budget_label, priority, from: {agents_may, edit_budget, priority}}}, from being defaults or built_in), and wh explain <purpose id> in data.defaults. wh check (including --ci --base and --scan --json; --sweep is the earlier name of --scan) puts the rubric rules in scope in data.judgement (each carrying rule, rule_digest, criteria_digest, scope, criteria, matched_paths, files_in_scope, yields_to, principle, campaign, category, owner and owners; a host judges them, mechanical findings.json stays pure, and they never change the state or exit code) and any active yields_to trade-offs in data.tradeoffs; wh explain --for <paths> (or --base <ref>, the paths changed since it, with data.resolved {kind: base, base, paths}) lists the rules that apply in data.rules (each with digest and covers, when_flagged, and edit_budget with sweep_scope, its old name, beside it when the rule or the defaults name one), structured applicable rubrics in data.rubrics (aligned with rubric-judgement-v1.schema.json: id, rule, rule_digest, criteria_digest, scope, criteria, matched_paths, yields_to, principle, campaign, category, owner, owners), and the paths no rule reads in data.unread; data.principles holds the principles those rules serve ({id, statement, rationale, category?, owner?, owners?, yields_to: [{target, target_statement, reason}], yielded_by?: [{principle, statement, reason}] for a trade-off whose yielding principle is not briefed}), data.campaigns the active campaigns they or those principles serve or that a covering rule measures ({id, statement, why, measures?: [{rule, target, count}]}), and data.fallback, only when a path is unread, at most seven other principles' statements ({principles: [{id, statement}], more}). wh check (a whole-tree or changed check) and wh explain <rule id> put the rules worth retiring in data.retire_candidates (retire_candidate[]; for wh explain, only those naming that rule), and wh dash --json and bare wh in data.current.retire_candidates; like a coverage gap, a candidate never changes the state and never enters findings.json. wh change --from-diff, only when no rule reads the corrected files, puts the draft of a new rule in data.draft_rule ({source, command, paths, flag_examples, pass_examples, missing: the kinds of example the diff cannot state, left_out, placeholders}): command is a wh change --kind rule --preview line carrying the diff's removed lines as flag examples and its added lines as pass examples, with <...> placeholders for what only the author can say. wh explain <rule id> puts when the rule last flagged in data.last_flagged, only for an AST rule or a whetstone/checks/ script rule in a Git repository with full history: {state: flagged, commit, at, subject, commits_inspected} (the newest of the last 50 commits at which the rule flagged), {state: not_flagged, commits_inspected}, or {state: not_replayed, command} for a script rule whose replay did not finish within 3 seconds (command is wh check --rule <id> --history 50); wh check --history puts the same newest flagged commit as last_flagged ({commit, at, subject}) on each report in data.history. It is information only: it never changes the state and never makes a rule a retire candidate. wh check (every mode but --scan, --history and --dry-run) puts the must rules that a tool checks and that lack a flag or a pass example their enforcer can run in data.unproven_must (unproven_must[]), only when there are any, among those --rule and --exclude-rule leave; with --ci or --fixtures, one whose allowance is null or expired makes the state violated. wh change refused for leaving such a rule carries the same list. A rule's allowance is proof_allowance ({until, reason}), only when it holds one, in wh explain <rule id>'s data.rule, in data.rules of wh explain --for and --base, and on every rule in data.current. wh change --unproven-until <date> --unproven-reason <why> with no rule named puts the rules it gave that allowance in data.adopted (ids) beside data.allowance. wh change --from-text, --from-file, --from-finding and --import-pack put the must rules they leave out for lack of proof in data.lacks_proof, only when there are any. wh check (the same modes as data.unproven_must) puts the rules owed a decision (a should or tolerate rule past its review date, or any rule with an expired exclusion) in data.decisions_owed (decision[]), only when there are any, among those --rule and --exclude-rule leave; they never change the state or the exit code. wh dash --json and bare wh always carry the same list in data.current.decisions_owed. wh explain decisions puts it in data.decisions (decision_facts[], empty when none is owed) with data.resolved {kind: decisions} and data.today, the date it was read for. A rule's review date is review_by, with review_note (why it last moved later) and days_overdue (only once it is past), in wh explain <rule id>'s data.rule and on every rule in data.current. data.current.header.counts carries beside its other counts unproven_must (must rules without both examples an enforcer can run, allowance or not), past_review (rules past their review date) and rubric_criteria, and data.current.header.upkeep says those and the retired entries in words, leaving out the ones that are zero. wh check (whole-tree, changed, --base, --ci and --scan) puts the tolerate rules whose enforcer found fewer breaks over the tree than the count they hold in data.tolerate_slack (tolerate_slack[]), only when there are any; it never changes the state, and a command that ended with a status other than 0 or 1 found no count. wh change --ratchet puts every tolerate rule it looked at, or the one --record-id names, in data.ratchet (ratchet_rule[]) beside data.changes, data.written and data.preview_only. In data.trajectory of wh explain <rule id> and trajectory on every rule in data.current, an entry of tolerate_history ({count, at, commit}) carries rose: true, absent otherwise, when its commit raised the count, which wh change refuses. wh change --from-text/--from-file's data is prose_compile; wh change --accept puts superseded_prose[] in data.superseded and the prose rules it leaves out in data.unproven_prose; wh init puts guidance_inventory in data.onboarding.guidance. wh check --history puts one report per rule in data.history; a rule it cannot replay has replayable false and says why in not_replayable: enforcer_kind (a linter, a formatter, a rubric, or a test or validator that is not a whetstone/checks/ script), command_not_self_contained (the script gave no verdict at any commit it was run over) or tool_missing (its script or program is not here). commits_no_verdict counts the commits in scope that gave no verdict, which historical_flag_rate leaves out, and last_fixed_later ({commit, at, subject}) is the newest commit commits_fixed_later counts; a sample's outcome is pre_existing, survived_to_head, fixed_later or no_verdict_at_head. not_flagged in data.last_flagged carries the same commits_no_verdict, only when there are any. wh explain <rule id> puts the rule's trajectory in data.trajectory (rule_trajectory), as do wh dash --json and bare wh on every rule in data.current, without caught. wh check (every mode but --scan, --history and --dry-run) puts the exclusions past their last day in data.expired_exclusions (expired_exclusion[]), only when there are any, among the rules --rule and --exclude-rule leave; they still exclude and never change the state. wh check --ci puts the blocking rules that flagged the code in data.failed_must (ids, sorted, one per element), only when there are any: a must rule, or a tolerate rule above its count, never one that reached no verdict or lacks proof. The exclusions of a rule that give a reason are exclusion_reasons ([{glob, reason, until?}]), only when there are any, in wh explain <rule id>'s data.rule and on every rule in data.current; those past their last day are also in expired_exclusions beside it, in the same shape; exclude there stays the list of globs. wh explain <rule id> puts what is known of a rubric rule's criteria in data.rubric (rubric_facts). wh change --graduate puts the criterion it moved into the hard rule in data.graduation (graduation), and the rubric's changes beside the hard rule's in data.changes. data.judgement and data.rubrics carry the criteria a rubric still holds, never the graduated ones or its calibration."
     }
   },
   "$defs": {
@@ -103,11 +103,281 @@
               "not_validatable": { "type": "integer", "minimum": 0 },
               "needs_enforcer": { "type": "integer", "minimum": 0 },
               "already_covered": { "type": "integer", "minimum": 0, "description": "A held rule already runs the check; the entry in data.already names it." },
+              "lacks_proof": { "type": "integer", "minimum": 1, "description": "Must rules left out for lack of a flag or a pass example; absent when none." },
               "skipped": { "type": "string", "description": "Why the file was not read (larger than 256 KiB, unreadable, not text); never read in part." }
             }
           }
         },
+        "lacks_proof": {
+          "type": "array",
+          "description": "Must rules left out, not drafted, because they lack a flag or a pass example; absent when none.",
+          "items": {
+            "type": "object",
+            "required": ["record_id", "reason", "next"],
+            "properties": {
+              "record_id": { "type": "string" },
+              "reason": { "type": "string" },
+              "next": { "type": ["string", "null"], "description": "The wh change --kind rule command that drafts it, with the missing examples to fill in." }
+            }
+          }
+        },
         "unmatched": { "type": "array", "items": { "type": "string" }, "description": "Globs that matched no tracked file." }
+      }
+    },
+    "unproven_must": {
+      "type": "object",
+      "description": "A must rule that a tool checks and that lacks a flag or a pass example its enforcer can run: for a rule that runs a command, one with a fixture, or with a path when the command is a whetstone/checks/ script.",
+      "required": ["id", "allowance", "expired", "prove"],
+      "properties": {
+        "id": { "type": "string" },
+        "allowance": {
+          "type": ["object", "null"],
+          "required": ["until", "reason"],
+          "properties": {
+            "until": { "type": "string", "description": "YYYY-MM-DD, the last day it holds." },
+            "reason": { "type": "string" }
+          }
+        },
+        "expired": { "type": "boolean", "description": "true when the allowance's last day is past." },
+        "prove": { "type": "string", "description": "The wh change command that adds the examples." }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "description": "A rule owed a person's decision, with one complete wh command per outcome: a should or tolerate rule past its review date, or any rule with an exclusion past its last day. A quoted <...> in a command is what only a person can say.",
+      "required": ["id", "strength", "enforcer", "reasons", "review_by", "days_overdue", "extend_to", "commands", "tighten_note"],
+      "properties": {
+        "id": { "type": "string" },
+        "strength": { "enum": ["must", "should", "tolerate"], "description": "must only for an expired exclusion." },
+        "enforcer": { "type": "string", "description": "The enforcer's kind." },
+        "reasons": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Stable words. review_date: its review date is past. expired_exclusion: one of its exclusions is past its last day and still excludes. Later versions may add others." },
+        "review_by": { "type": ["string", "null"], "description": "YYYY-MM-DD." },
+        "days_overdue": { "type": ["integer", "null"] },
+        "extend_to": { "type": "string", "description": "YYYY-MM-DD, the date the extend command moves the review to and the renew command the exclusions: today plus the rulebook's review period." },
+        "expired_exclusions": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Only with expired_exclusion: the rule's exclusions past their last day.",
+          "items": {
+            "type": "object",
+            "required": ["glob", "reason", "until"],
+            "properties": {
+              "glob": { "type": "string" },
+              "reason": { "type": "string" },
+              "until": { "type": "string", "description": "YYYY-MM-DD, the last day it was meant to hold." }
+            }
+          }
+        },
+        "commands": {
+          "type": "object",
+          "required": ["promote", "tighten", "extend", "retire"],
+          "properties": {
+            "promote": { "type": ["string", "null"], "description": "Null for a rubric rule, which never blocks, and for a must rule, which blocks already." },
+            "tighten": { "type": "string", "description": "A preview: it writes nothing. It repeats the rule's exclusions, which --exclude replaces, and replays the last 50 commits when the check can be replayed." },
+            "extend": { "type": ["string", "null"], "description": "Null when the review date is not past." },
+            "retire": { "type": "string" },
+            "renew_exclusions": { "type": "string", "description": "Only with expired_exclusion: gives every expired exclusion the last day extend_to, keeping its reason." },
+            "drop_exclusions": { "type": "string", "description": "Only with expired_exclusion: takes every expired exclusion off the rule and keeps the others." }
+          }
+        },
+        "tighten_note": { "type": "string", "description": "What can be narrowed." }
+      }
+    },
+    "decision_facts": {
+      "description": "wh explain decisions data.decisions[]: a decision with raw facts to decide on, never a score. A fact that cannot be read is null.",
+      "allOf": [{ "$ref": "#/$defs/decision" }],
+      "type": "object",
+      "required": ["statement", "review_note", "age_days", "trajectory", "last_flagged", "retire_candidate"],
+      "properties": {
+        "statement": { "type": "string" },
+        "review_note": { "type": ["string", "null"] },
+        "age_days": { "type": ["integer", "null"], "minimum": 0, "description": "Days since the commit that first held the rule; null before it is committed." },
+        "trajectory": { "type": "object", "description": "The rule's trajectory, as wh explain <rule id> carries it." },
+        "stalled": { "const": true, "description": "Only for a tolerate rule past its review date whose count has not fallen since stalled_since. Its counts are in trajectory.tolerate_history." },
+        "stalled_since": { "type": "string", "description": "Only with stalled: YYYY-MM-DD, the day of the commit that last set the review date or, when no commit holds that date, one review period before today." },
+        "last_flagged": { "type": ["object", "null"], "description": "As data.last_flagged of wh explain <rule id>." },
+        "retire_candidate": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/retire_candidate" }] },
+        "rubric": { "$ref": "#/$defs/rubric_facts" },
+        "history": { "type": "object", "description": "Only with --history: the report wh check --history gives, which for a rule that cannot be replayed says why in not_replayable." }
+      }
+    },
+    "rubric_facts": {
+      "type": "object",
+      "description": "Only for a rubric rule: what Git and the rulebook say of each criterion, in raw counts.",
+      "required": ["calibration", "criteria", "graduated"],
+      "properties": {
+        "calibration": {
+          "type": "object",
+          "description": "The calibration recorded on the rubric. date, judge and samples are absent with never.",
+          "required": ["state"],
+          "properties": {
+            "state": { "enum": ["never", "stale", "current"], "description": "never: none is recorded. stale: the scope or a criterion changed since it was measured." },
+            "date": { "type": "string", "description": "YYYY-MM-DD." },
+            "judge": { "type": "string" },
+            "samples": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "criteria": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["criterion", "question", "anchors", "escaped", "added_later", "calibration"],
+            "properties": {
+              "criterion": { "type": "integer", "minimum": 1, "description": "The criterion's number, from 1." },
+              "question": { "type": "string" },
+              "anchors": { "type": "integer", "minimum": 0, "description": "Its examples." },
+              "escaped": { "type": "integer", "minimum": 0, "description": "The anchors a correction added." },
+              "added_later": { "type": ["integer", "null"], "minimum": 0, "description": "The anchors added after the commit that first held the question; null before it is committed. A reworded question counts as a new criterion." },
+              "calibration": {
+                "type": ["object", "null"],
+                "description": "The criterion's counts in the recorded calibration, stale or not; null when it has none.",
+                "required": ["criterion", "agree", "disagree", "flags", "flags_confirmed", "unsure"]
+              },
+              "read_for_pattern": { "const": true, "description": "Its anchors may show a pattern a hard rule could hold: three or more came from corrections, or a current calibration counts no disagreement and no flag. Absent otherwise." }
+            }
+          }
+        },
+        "graduated": {
+          "type": "array",
+          "description": "The criteria a hard rule took over, in the order they left.",
+          "items": {
+            "type": "object",
+            "required": ["question", "rule"],
+            "properties": {
+              "question": { "type": "string" },
+              "rule": { "type": "string" },
+              "anchors_carried": { "type": "integer", "minimum": 0, "description": "Its anchors that became examples of the hard rule; 0 when a person holds that the rule replaces it. Absent when it was not recorded." }
+            }
+          }
+        }
+      }
+    },
+    "graduation": {
+      "type": "object",
+      "description": "wh change --graduate data.graduation: a rubric's criterion moved into a hard rule.",
+      "required": ["rule", "rubric", "criterion", "question", "carried", "not_carried", "rubric_retired", "diff"],
+      "properties": {
+        "rule": { "type": "string", "description": "The hard rule." },
+        "rubric": { "type": "string" },
+        "criterion": { "type": "integer", "minimum": 1, "description": "Its number before it left; those after it move down by one." },
+        "question": { "type": "string" },
+        "carried": { "type": "array", "items": { "$ref": "#/$defs/graduated_anchor" }, "description": "The anchors now among the hard rule's examples. Empty only when a person ran the request." },
+        "not_carried": { "type": "array", "items": { "$ref": "#/$defs/graduated_anchor" }, "description": "The anchors no tool can read there, each with why." },
+        "rubric_retired": { "type": "boolean", "description": "true when the criterion was the rubric's last." },
+        "retired_reason": { "type": "string", "description": "Only with rubric_retired." },
+        "diff": {
+          "type": "object",
+          "description": "The rubric before and after; after is null when it is retired. The hard rule's own is data.diff.",
+          "required": ["before", "after"]
+        }
+      }
+    },
+    "graduated_anchor": {
+      "type": "object",
+      "description": "A rubric example as the rulebook holds it, with its number in the criterion.",
+      "required": ["anchor", "input", "expected", "reason"],
+      "properties": {
+        "anchor": { "type": "integer", "minimum": 1 },
+        "input": { "type": "string" },
+        "expected": { "enum": ["pass", "flag"] },
+        "reason": { "type": "string" },
+        "path": { "type": "string" },
+        "escaped": { "type": "string" },
+        "why": { "type": "string", "description": "Only in not_carried." }
+      }
+    },
+    "tolerate_slack": {
+      "type": "object",
+      "description": "A tolerate rule that holds a higher count than its enforcer found over the whole tree; wh change --ratchet lowers it.",
+      "required": ["id", "tolerated", "measured"],
+      "properties": {
+        "id": { "type": "string" },
+        "tolerated": { "type": "integer", "minimum": 1, "description": "The count the rule holds." },
+        "measured": { "type": "integer", "minimum": 0, "description": "The breaks found." }
+      }
+    },
+    "ratchet_rule": {
+      "type": "object",
+      "description": "What wh change --ratchet did (or, with --preview, would do) with one tolerate rule.",
+      "required": ["id", "tolerated", "measured", "outcome"],
+      "properties": {
+        "id": { "type": "string" },
+        "tolerated": { "type": "integer", "minimum": 0, "description": "The count the rule held before." },
+        "measured": { "type": ["integer", "null"], "minimum": 0, "description": "The breaks its enforcer found over the whole tree; null when it gave no count." },
+        "outcome": {
+          "enum": ["lowered", "written_as_must", "held", "above", "not_measured", "not_lowered"],
+          "description": "lowered: tolerated is now measured. written_as_must: no break was found. held: the counts match. above: more were found, so the rule is untouched and the check fails it. not_measured: there is no count, for the reason in why, such as a command that ended with a status other than 1. not_lowered: fewer were found, but the rule cannot be written, for the reason in why."
+        },
+        "why": { "type": "string", "description": "Only with not_measured and not_lowered." },
+        "proof_allowance": {
+          "type": "object",
+          "description": "Only with written_as_must, for a rule that lacks proof: how long it may block unproven.",
+          "required": ["until", "reason"],
+          "properties": {
+            "until": { "type": "string", "description": "YYYY-MM-DD, the last day it holds." },
+            "reason": { "type": "string" }
+          }
+        }
+      }
+    },
+    "expired_exclusion": {
+      "type": "object",
+      "description": "A rule's exclusion past its last day.",
+      "required": ["rule", "glob", "until", "reason"],
+      "properties": {
+        "rule": { "type": "string" },
+        "glob": { "type": "string" },
+        "until": { "type": "string", "description": "YYYY-MM-DD, the last day it was meant to hold." },
+        "reason": { "type": "string" }
+      }
+    },
+    "rule_trajectory": {
+      "type": "object",
+      "description": "Raw facts about a rule over time, never a score. Its other members are read from the rulebook's commits and the working tree.",
+      "required": ["fought", "escapes"],
+      "properties": {
+        "caught": {
+          "type": ["object", "null"],
+          "description": "The commits the rule flagged whose flag a later commit fixed, among the last 50. Null when a replay cannot say: the rule is not replayable, the clone is shallow, a script did not finish within 3 seconds, or the rule gave no verdict at HEAD or at any commit in its scope. Absent where no replay is run (wh dash and bare wh).",
+          "required": ["count", "newest", "commits_inspected"],
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "newest": {
+              "type": ["object", "null"],
+              "required": ["commit", "at", "subject"],
+              "properties": {
+                "commit": { "type": "string" },
+                "at": { "type": "string" },
+                "subject": { "type": "string" }
+              }
+            },
+            "commits_inspected": { "type": "integer", "minimum": 0, "description": "At most 50." }
+          }
+        },
+        "fought": {
+          "type": "object",
+          "description": "How often the rule was excused. An exclusion added after the rule was written is in both of the first two counts, so they never add up.",
+          "required": ["exclusions", "narrowing_edits", "suppressions"],
+          "properties": {
+            "exclusions": { "type": "integer", "minimum": 0, "description": "The exclusions the rule names now." },
+            "narrowing_edits": { "type": "integer", "minimum": 0, "description": "The commits since the rule was written that added an exclusion or a when_flagged.unsure entry." },
+            "suppressions": { "type": ["integer", "null"], "minimum": 0, "description": "The inline suppressions of its code in scope; null for an enforcer that has none to count." }
+          }
+        },
+        "escapes": {
+          "type": "object",
+          "description": "The rule's examples that a correction added (escaped in the rulebook): what it missed until then. A correction commonly adds a flag and a pass example, and each counts.",
+          "required": ["count", "by_criterion"],
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "by_criterion": {
+              "type": ["array", "null"],
+              "items": { "type": "integer", "minimum": 0 },
+              "description": "For a rubric, the count of each criterion in order; null for any other rule."
+            }
+          }
+        }
       }
     },
     "superseded_prose": {
@@ -156,9 +426,12 @@
       "required": ["rule", "reason", "why", "retire", "instead"],
       "properties": {
         "rule": { "type": "string", "description": "The rule worth retiring." },
-        "reason": { "enum": ["duplicate", "scope_rot", "fought_not_followed"], "description": "duplicate: it runs the same check (enforcer, paths, exclusions and mode) as the rule in of, unless that check is a whetstone/checks/ script that reads $WH_RULE; scope_rot: it reads no file in the repository, so it cannot flag; fought_not_followed: a lint rule whose exact-code inline suppressions in scope (suppressions) outnumber the files in scope that carry none (held)." },
-        "suppressions": { "type": "integer", "minimum": 0, "description": "For fought_not_followed: the inline suppressions of its code in scope." },
-        "held": { "type": "integer", "minimum": 0, "description": "For fought_not_followed: the files in scope that carry no suppression." },
+        "reason": { "enum": ["duplicate", "scope_rot", "fought_not_followed"], "description": "duplicate: it runs the same check (enforcer, paths, exclusions and mode) as the rule in of, unless that check is a whetstone/checks/ script that reads $WH_RULE; scope_rot: it reads no file in the repository, so it cannot flag; fought_not_followed: a lint rule whose exact-code inline suppressions in scope (suppressions) outnumber the files in scope that carry none (held), or an AST or whetstone/checks/ script rule that at least two commits narrowed after it was written (narrowing_edits) and whose exclusions added since (exclusions) take more files out of its scope (excluded) than it still reads (held)." },
+        "suppressions": { "type": "integer", "minimum": 0, "description": "For fought_not_followed on a lint rule: the inline suppressions of its code in scope." },
+        "held": { "type": "integer", "minimum": 0, "description": "For fought_not_followed: the files in scope that carry no suppression, or that an AST or script rule still reads." },
+        "exclusions": { "type": "integer", "minimum": 0, "description": "For fought_not_followed on an AST or script rule: the exclusions added since it was written." },
+        "narrowing_edits": { "type": "integer", "minimum": 0, "description": "For fought_not_followed on an AST or script rule: the commits that narrowed it after it was written." },
+        "excluded": { "type": "integer", "minimum": 0, "description": "For fought_not_followed on an AST or script rule: the files those exclusions take out of its scope." },
         "of": { "type": "string", "description": "For a duplicate: the rule already running the same check." },
         "why": { "type": "string", "description": "The reason as a sentence, with its evidence." },
         "retire": { "type": "string", "description": "The wh change --retire command a person runs to retire it." },

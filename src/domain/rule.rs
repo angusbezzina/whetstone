@@ -3,7 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{require_text, safe_relative_path, DomainError};
+use super::{require_text, safe_relative_path, DomainError, RecordId};
+use crate::date::Date;
 
 pub const RULE_SCHEMA_V2: &str = "whetstone.rule.v2";
 pub const MAX_RULE_EXAMPLES: usize = 32;
@@ -40,7 +41,8 @@ impl Strength {
     }
 }
 
-/// The most criteria a rubric holds, and the fewest.
+/// The most criteria a rubric is written with, and the fewest. One whose
+/// criteria graduated into hard rules holds fewer.
 pub const RUBRIC_CRITERIA: std::ops::RangeInclusive<usize> = 3..=7;
 const MAX_RUBRIC_SCOPE: usize = 200;
 const MAX_RUBRIC_QUESTION: usize = 300;
@@ -58,6 +60,95 @@ pub struct Criterion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsure: Option<String>,
     pub examples: Vec<RuleExample>,
+}
+
+/// A question that left the rubric, and the hard rule that took it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Graduated {
+    pub question: String,
+    pub rule: RecordId,
+    /// How many of its anchors the hard rule took as examples. With none,
+    /// only the person who graduated it holds that the rule replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchors_carried: Option<u32>,
+}
+
+/// How a host's judge compared with people on a set of changes: whole
+/// numbers a person commits, measured outside Whetstone, which ran no judge
+/// and holds no single verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Calibration {
+    pub date: Date,
+    /// The digest of the scope and criteria that were judged
+    /// ([`crate::rulebook::criteria_digest`]); once the rubric's own differs,
+    /// the calibration is stale.
+    pub criteria_digest: String,
+    /// The judge that was measured, by the name the host gives it.
+    pub judge: String,
+    /// The changes judged.
+    pub samples: u32,
+    pub criteria: Vec<CriterionCalibration>,
+}
+
+/// One criterion's counts in a [`Calibration`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CriterionCalibration {
+    /// The criterion's number in the rubric, from 1.
+    pub criterion: usize,
+    /// The changes on which the judge and the person agreed.
+    pub agree: u32,
+    pub disagree: u32,
+    /// The changes the judge flagged, and those of them a person confirmed.
+    pub flags: u32,
+    pub flags_confirmed: u32,
+    /// The changes the judge gave no answer for.
+    pub unsure: u32,
+}
+
+impl Calibration {
+    fn validate(&self) -> Result<(), DomainError> {
+        if !one_line(&self.judge) {
+            return Err(DomainError::InvalidField(
+                "a rubric calibration names its judge in one line of at most 200 bytes",
+            ));
+        }
+        super::ContentDigest::new(self.criteria_digest.as_str())?;
+        if self.samples == 0 || self.criteria.is_empty() {
+            return Err(DomainError::InvalidField(
+                "a rubric calibration counts at least one sample of at least one criterion",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for counted in &self.criteria {
+            if !(1..=*RUBRIC_CRITERIA.end()).contains(&counted.criterion)
+                || !seen.insert(counted.criterion)
+            {
+                return Err(DomainError::InvalidField(
+                    "a rubric calibration counts each criterion once, by its number",
+                ));
+            }
+            let counts = [
+                counted.agree,
+                counted.disagree,
+                counted.flags,
+                counted.unsure,
+            ];
+            if counts.iter().any(|count| *count > self.samples) {
+                return Err(DomainError::InvalidField(
+                    "no count of a rubric calibration is over its samples",
+                ));
+            }
+            if counted.flags_confirmed > counted.flags {
+                return Err(DomainError::InvalidField(
+                    "a rubric calibration confirms at most the flags it counts",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The one mechanical check that holds a rule.
@@ -84,6 +175,12 @@ pub enum Enforcer {
         /// What of a change the rubric judges.
         scope: String,
         criteria: Vec<Criterion>,
+        /// The criteria a hard rule took over, in the order they left.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        graduated: Vec<Graduated>,
+        /// The last calibration recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        calibration: Option<Box<Calibration>>,
     },
 }
 
@@ -111,6 +208,22 @@ impl Enforcer {
     /// Whether this is soft validation, judged by a host.
     pub fn is_rubric(&self) -> bool {
         matches!(self, Self::Rubric { .. })
+    }
+
+    /// The enforcer as a host reads it before it judges: a rubric without
+    /// the criteria that left it and without what its judge was measured at.
+    pub fn as_judged(&self) -> Self {
+        match self {
+            Self::Rubric {
+                scope, criteria, ..
+            } => Self::Rubric {
+                scope: scope.clone(),
+                criteria: criteria.clone(),
+                graduated: Vec::new(),
+                calibration: None,
+            },
+            other => other.clone(),
+        }
     }
 
     /// Whether pre-commit runs the enforcer on the staged index: an AST
@@ -158,17 +271,31 @@ impl Enforcer {
             }
             Self::Formatter { tool } => require_text(tool),
             Self::Test { command } | Self::Validator { command } => require_text(command),
-            Self::Rubric { scope, criteria } => {
+            Self::Rubric {
+                scope,
+                criteria,
+                graduated,
+                calibration,
+            } => {
                 require_text(scope)?;
                 if scope.chars().count() > MAX_RUBRIC_SCOPE {
                     return Err(DomainError::InvalidField(
                         "a rubric scope is at most 200 characters",
                     ));
                 }
-                if !RUBRIC_CRITERIA.contains(&criteria.len()) {
+                if criteria.is_empty()
+                    || criteria.len() > *RUBRIC_CRITERIA.end()
+                    || criteria.len() + graduated.len() < *RUBRIC_CRITERIA.start()
+                {
                     return Err(DomainError::InvalidField(
-                        "a rubric has three to seven criteria",
+                        "a rubric has three to seven criteria, less those that graduated",
                     ));
+                }
+                for left in graduated {
+                    require_text(&left.question)?;
+                }
+                if let Some(calibration) = calibration {
+                    calibration.validate()?;
                 }
                 for criterion in criteria {
                     require_text(&criterion.question)?;
@@ -199,6 +326,7 @@ impl Enforcer {
                     for example in &criterion.examples {
                         require_text(&example.input)?;
                         require_text(&example.reason)?;
+                        example.validate_escaped()?;
                         if example.input.chars().count() > MAX_RUBRIC_EXAMPLE_INPUT {
                             return Err(DomainError::InvalidField(
                                 "a rubric example input is at most 1500 characters",
@@ -249,6 +377,190 @@ pub struct RuleExample {
     /// the example's actual verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixture: Option<String>,
+    /// For an example a correction added, because the rule had missed what
+    /// a reviewer corrected: the commit it came from (its full id), or
+    /// [`ESCAPED_IN_A_PATCH`] for a patch file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escaped: Option<String>,
+}
+
+const MAX_REASON: usize = 200;
+
+/// Days from the day a should or tolerate rule is written to the day it is
+/// to be decided by, when the rulebook names none.
+pub const DEFAULT_REVIEW_DAYS: u32 = 30;
+pub const MAX_REVIEW_DAYS: u32 = 365;
+
+/// Whether `reason` is one line of text, at most 200 bytes.
+fn one_line(reason: &str) -> bool {
+    !reason.trim().is_empty() && reason.len() <= MAX_REASON && !reason.contains(['\n', '\r'])
+}
+
+/// What an example's `escaped` says when the correction was a patch file,
+/// which names no commit.
+pub const ESCAPED_IN_A_PATCH: &str = "patch";
+
+impl RuleExample {
+    fn validate_escaped(&self) -> Result<(), DomainError> {
+        let commit = |text: &str| {
+            matches!(text.len(), 40 | 64)
+                && text
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        match self.escaped.as_deref() {
+            Some(text) if text != ESCAPED_IN_A_PATCH && !commit(text) => {
+                Err(DomainError::InvalidField(
+                    "an example's escaped is the full id of the commit its correction came from, or the word patch",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A path or glob a rule never applies to and, when someone said so, why
+/// and until when. One with neither is written as the plain glob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exclusion {
+    pub glob: String,
+    /// One line: why the rule does not apply there.
+    pub reason: Option<String>,
+    /// The last day it is meant to hold; only with a reason. After it the
+    /// exclusion is named as expired and still excludes.
+    pub until: Option<Date>,
+}
+
+impl Exclusion {
+    pub fn expired(&self, today: Date) -> bool {
+        self.until.is_some_and(|until| until < today)
+    }
+
+    /// The glob with its reason and date, when it has them.
+    pub fn line(&self) -> String {
+        match (&self.reason, self.until) {
+            (Some(reason), Some(until)) => format!("{} (until {until}: {reason})", self.glob),
+            (Some(reason), None) => format!("{} ({reason})", self.glob),
+            (None, _) => self.glob.clone(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), DomainError> {
+        if self.reason.is_none() && self.until.is_some() {
+            return Err(DomainError::InvalidField(
+                "an exclusion with an until date gives its reason",
+            ));
+        }
+        if self
+            .reason
+            .as_deref()
+            .is_some_and(|reason| !one_line(reason))
+        {
+            return Err(DomainError::InvalidField(
+                "an exclusion's reason is one line of at most 200 bytes",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl From<String> for Exclusion {
+    fn from(glob: String) -> Self {
+        Self {
+            glob,
+            reason: None,
+            until: None,
+        }
+    }
+}
+
+impl From<&str> for Exclusion {
+    fn from(glob: &str) -> Self {
+        Self::from(glob.to_string())
+    }
+}
+
+/// An exclusion's object form in the file.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReasonedExclusion {
+    glob: String,
+    reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<Date>,
+}
+
+impl Serialize for Exclusion {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.reason {
+            None => serializer.serialize_str(&self.glob),
+            Some(reason) => ReasonedExclusion {
+                glob: self.glob.clone(),
+                reason: reason.clone(),
+                until: self.until,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Exclusion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Exclusion;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a glob, or an object with a glob, a reason and an until date")
+            }
+            fn visit_str<E>(self, glob: &str) -> Result<Exclusion, E> {
+                Ok(glob.into())
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Exclusion, A::Error> {
+                let given = ReasonedExclusion::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                Ok(Exclusion {
+                    glob: given.glob,
+                    reason: Some(given.reason),
+                    until: given.until,
+                })
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// A must rule's leave to block without proof: until when, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProofAllowance {
+    /// The last day it holds.
+    pub until: Date,
+    /// One line: why the rule blocks before its examples prove it.
+    pub reason: String,
+}
+
+impl ProofAllowance {
+    /// The allowance in words.
+    pub fn line(&self) -> String {
+        format!("May block unproven until {}: {}", self.until, self.reason)
+    }
+
+    pub fn expired(&self, today: Date) -> bool {
+        self.until < today
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), DomainError> {
+        if !one_line(&self.reason) {
+            return Err(DomainError::InvalidField(
+                "a proof_allowance reason is one line of at most 200 bytes",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -838,6 +1150,16 @@ pub struct Rule {
     pub enforcer: Enforcer,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<RuleExample>,
+    /// For a must rule: how long it may block before its examples prove it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof_allowance: Option<ProofAllowance>,
+    /// For a should or tolerate rule: the last day before a person owes it a
+    /// decision (promote, tighten, extend or retire).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_by: Option<Date>,
+    /// Why `review_by` was last moved later, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_note: Option<String>,
     pub source: RuleSource,
     /// The campaign the rule serves: one the rulebook holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -849,7 +1171,7 @@ pub struct Rule {
     /// says. Absent means [`DEFAULT_EXCLUDE`]; an empty list excludes
     /// nothing, so the file keeps the difference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exclude: Option<Vec<String>>,
+    pub exclude: Option<Vec<Exclusion>>,
     /// Whether the rule checks the tree or only a change; absent means tree.
     #[serde(default, skip_serializing_if = "RuleMode::is_tree")]
     pub mode: RuleMode,
@@ -926,12 +1248,37 @@ impl Rule {
                 ));
             }
         }
+        if let Some(allowance) = &self.proof_allowance {
+            if self.strength != Strength::Must {
+                return Err(DomainError::InvalidField(
+                    "only a must rule carries a proof_allowance",
+                ));
+            }
+            allowance.validate()?;
+        }
+        if self.strength == Strength::Must
+            && (self.review_by.is_some() || self.review_note.is_some())
+        {
+            return Err(DomainError::InvalidField(
+                "a must rule carries no review_by and no review_note",
+            ));
+        }
+        if self
+            .review_note
+            .as_deref()
+            .is_some_and(|note| !one_line(note))
+        {
+            return Err(DomainError::InvalidField(
+                "a review_note is one line of at most 200 bytes",
+            ));
+        }
         if self.examples.len() > MAX_RULE_EXAMPLES {
             return Err(DomainError::InvalidField("a rule has at most 32 examples"));
         }
         for example in &self.examples {
             require_text(&example.input)?;
             require_text(&example.reason)?;
+            example.validate_escaped()?;
             if let Some(path) = &example.path {
                 if !safe_relative_path(path) {
                     return Err(DomainError::InvalidField(
@@ -954,8 +1301,14 @@ impl Rule {
         }
         bounded_paths(&self.paths)?;
         if let Some(exclude) = &self.exclude {
-            bounded_paths(exclude)?;
-            if covers_everything(exclude) {
+            let globs = self
+                .exclusions()
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            bounded_paths(&globs)?;
+            exclude.iter().try_for_each(Exclusion::validate)?;
+            if covers_everything(&globs) {
                 return Err(DomainError::InvalidField(
                     "an exclude path covers every file; a rule that applies nowhere is a rule to retire",
                 ));
@@ -965,6 +1318,121 @@ impl Rule {
             require_text(reference)?;
         }
         self.when_flagged.validate()
+    }
+
+    /// Whether the rule blocks with nothing to show that it can tell a break
+    /// from its absence: a must rule a tool checks, without both a flag and a
+    /// pass example its enforcer can run. Whether the examples it has behave
+    /// is [`crate::proof`]'s to say.
+    pub fn lacks_proof(&self) -> bool {
+        self.strength == Strength::Must
+            && !self.enforcer.is_rubric()
+            && !self.missing_examples().is_empty()
+    }
+
+    /// The rule's examples: its own, or a rubric's criteria's.
+    pub fn all_examples(&self) -> impl Iterator<Item = &RuleExample> {
+        let criteria = match &self.enforcer {
+            Enforcer::Rubric { criteria, .. } => criteria.as_slice(),
+            _ => &[],
+        };
+        self.examples
+            .iter()
+            .chain(criteria.iter().flat_map(|criterion| &criterion.examples))
+    }
+
+    /// [`Rule::all_examples`], to change.
+    pub fn all_examples_mut(&mut self) -> impl Iterator<Item = &mut RuleExample> {
+        let criteria = match &mut self.enforcer {
+            Enforcer::Rubric { criteria, .. } => criteria.as_mut_slice(),
+            _ => &mut [],
+        };
+        self.examples.iter_mut().chain(
+            criteria
+                .iter_mut()
+                .flat_map(|criterion| &mut criterion.examples),
+        )
+    }
+
+    /// Whether the rule's enforcer can run `example`: every AST example is
+    /// source text it reads; a command rule's example needs a fixture
+    /// directory, or a path for a script that reads `WH_PATHS`. An example
+    /// it cannot run is prose for a reader, and proves nothing.
+    pub fn can_run(&self, example: &RuleExample) -> bool {
+        match self.enforcer {
+            Enforcer::Ast { .. } => true,
+            _ => example.fixture.is_some() || (self.enforcer.is_script() && example.path.is_some()),
+        }
+    }
+
+    /// The kinds of example the rule has none of that its enforcer can run.
+    pub fn missing_examples(&self) -> Vec<ExampleVerdict> {
+        [ExampleVerdict::Flag, ExampleVerdict::Pass]
+            .into_iter()
+            .filter(|kind| {
+                !self
+                    .examples
+                    .iter()
+                    .any(|example| example.expected == *kind && self.can_run(example))
+            })
+            .collect()
+    }
+
+    /// [`Rule::missing_examples`] in words: a flag example, a pass example or
+    /// both, and that the enforcer has to run it when the rule holds one of
+    /// that kind it cannot.
+    pub fn missing_proof(&self) -> String {
+        let missing = self.missing_examples();
+        let kinds = match missing.as_slice() {
+            [ExampleVerdict::Flag] => "a flag example",
+            [ExampleVerdict::Pass] => "a pass example",
+            _ => "a flag and a pass example",
+        };
+        let prose = self
+            .examples
+            .iter()
+            .any(|example| missing.contains(&example.expected));
+        format!(
+            "{kinds}{}",
+            if prose { " its enforcer can run" } else { "" }
+        )
+    }
+
+    /// This rule, allowed to block unproven until `until` for `reason` when
+    /// it lacks proof and holds no allowance.
+    pub fn allowed_until(mut self, until: Date, reason: &str) -> Self {
+        if self.lacks_proof() {
+            self.proof_allowance.get_or_insert_with(|| ProofAllowance {
+                until,
+                reason: reason.into(),
+            });
+        }
+        self
+    }
+
+    /// Whether the rule lacks proof and no allowance covers it on `today`.
+    pub fn owes_proof(&self, today: Date) -> bool {
+        self.lacks_proof()
+            && self
+                .proof_allowance
+                .as_ref()
+                .map_or(true, |allowance| allowance.expired(today))
+    }
+
+    /// This rule, to be decided by `date` unless it is must or already has
+    /// a date.
+    pub fn to_decide_by(mut self, date: Date) -> Self {
+        if self.strength != Strength::Must {
+            self.review_by.get_or_insert(date);
+        }
+        self
+    }
+
+    /// Days since the rule's review date, when that day is past.
+    pub fn review_overdue(&self, today: Date) -> Option<i64> {
+        self.review_by
+            .map(|date| today.days_since(date))
+            .filter(|days| *days > 0)
     }
 
     /// Whether this rule applies to a repository-relative path: one its
@@ -987,9 +1455,29 @@ impl Rule {
     /// [`DEFAULT_EXCLUDE`] when it has none.
     pub fn exclusions(&self) -> Vec<&str> {
         match &self.exclude {
-            Some(exclude) => exclude.iter().map(String::as_str).collect(),
+            Some(exclude) => exclude.iter().map(|entry| entry.glob.as_str()).collect(),
             None => DEFAULT_EXCLUDE.to_vec(),
         }
+    }
+
+    /// This rule's own exclusions that say why they are there.
+    pub fn reasoned_exclusions(&self) -> Vec<Exclusion> {
+        self.exclude
+            .iter()
+            .flatten()
+            .filter(|entry| entry.reason.is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// This rule's exclusions whose last day is before `today`, in the
+    /// rule's order. They still exclude.
+    pub fn expired_exclusions(&self, today: Date) -> Vec<&Exclusion> {
+        self.exclude
+            .iter()
+            .flatten()
+            .filter(|entry| entry.expired(today))
+            .collect()
     }
 
     /// Whether `path` is one this rule's exclusions take out of scope.

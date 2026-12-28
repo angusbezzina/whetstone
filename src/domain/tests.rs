@@ -4,6 +4,9 @@ fn rule(enforcer: Enforcer) -> Rule {
     Rule {
         schema: RULE_SCHEMA_V2.into(),
         tolerated: None,
+        proof_allowance: None,
+        review_by: None,
+        review_note: None,
         campaign: None,
         statement: "No raw colours".into(),
         rationale: "The design system owns colour".into(),
@@ -15,6 +18,7 @@ fn rule(enforcer: Enforcer) -> Rule {
             reason: "A literal colour".into(),
             path: Some("src/app.css".into()),
             fixture: None,
+            escaped: None,
         }],
         source: RuleSource::owner(),
         paths: vec!["src/**".into()],
@@ -324,6 +328,7 @@ fn edit_budget_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
                 reason: "ok".into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             },
             RuleExample {
                 input: "fn bad() {}".into(),
@@ -331,12 +336,15 @@ fn edit_budget_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
                 reason: "bad".into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             },
         ],
     };
     let mut rubric = rule(Enforcer::Rubric {
         scope: "diff".into(),
         criteria: vec![criterion.clone(), criterion.clone(), criterion],
+        graduated: Vec::new(),
+        calibration: None,
     });
     rubric.strength = Strength::Should;
     rubric.examples.clear();
@@ -400,6 +408,7 @@ fn rubric_rule() -> Rule {
                 reason: "ok".into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             },
             RuleExample {
                 input: "fn bad() {}".into(),
@@ -407,12 +416,15 @@ fn rubric_rule() -> Rule {
                 reason: "bad".into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             },
         ],
     };
     let mut rubric = rule(Enforcer::Rubric {
         scope: "diff".into(),
         criteria: vec![criterion.clone(), criterion.clone(), criterion],
+        graduated: Vec::new(),
+        calibration: None,
     });
     rubric.strength = Strength::Should;
     rubric.examples.clear();

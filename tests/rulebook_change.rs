@@ -130,7 +130,11 @@ fn rule_definition(strength: &str) -> String {
             "language": "rust",
             "query": "((macro_invocation macro: (identifier) @name) @match (#eq? @name \"dbg\"))"
         },
-        "paths": ["src/**"]
+        "paths": ["src/**"],
+        "examples": [
+            {"input": "fn f() { dbg!(1); }\n", "expected": "flag", "reason": "A debug macro."},
+            {"input": "fn f() {}\n", "expected": "pass", "reason": "Nothing left."}
+        ]
     })
     .to_string()
 }
@@ -565,10 +569,11 @@ fn a_draft_runs_its_fixtures_and_a_failing_example_is_refused() {
 
 #[cfg(unix)]
 #[test]
-fn a_rule_without_examples_is_written_and_told_it_has_no_evidence() {
+fn a_should_rule_without_examples_is_written_and_told_it_has_no_evidence() {
     let repo = Repo::new();
     with_mission(&repo);
-    let response = draft_rule(&repo, "must");
+    let definition = dbg_rule(json!([])).replace("\"must\"", "\"should\"");
+    let response = change_rule(&repo, &definition, &[]);
     assert_eq!(response["state"], "success", "{response:#}");
     assert_eq!(response["data"]["fixtures"][0]["state"], "no_evidence");
     assert!(response["summary"]
@@ -582,7 +587,8 @@ fn a_rule_without_examples_is_written_and_told_it_has_no_evidence() {
         .any(|action| action
             .as_str()
             .is_some_and(|action| action.contains("--record-id rule.no-dbg")
-                && action.contains("\"expected\":\"flag\""))));
+                && action.contains("--add-flag-example")
+                && action.contains("--add-pass-example"))));
 }
 
 #[cfg(unix)]
@@ -665,6 +671,14 @@ fn every_enforcer_kind_is_drafted_previewed_and_edited_with_flags_only() {
             "must",
         ];
         args.extend(flags.iter().copied());
+        if id != "rule.ast" {
+            args.extend([
+                "--unproven-until",
+                "9999-12-31",
+                "--unproven-reason",
+                "Not what is tested.",
+            ]);
+        }
         let mut preview = args.clone();
         preview.push("--preview");
         let previewed = repo.wh(&preview);
@@ -699,6 +713,15 @@ fn every_enforcer_kind_is_drafted_previewed_and_edited_with_flags_only() {
         assert_eq!(after["strength"], "should");
         let mut expected = drafted.clone();
         expected["strength"] = json!("should");
+        // Leave to block unproven goes with the strength that needs it.
+        expected
+            .as_object_mut()
+            .expect("rule")
+            .remove("proof_allowance");
+        // A rule that no longer blocks is on trial from the day it stops.
+        let review_by = after["review_by"].as_str().expect("a review date");
+        assert!(review_by.parse::<whetstone::date::Date>().is_ok());
+        expected["review_by"] = json!(review_by);
         assert_eq!(after, expected, "{id}: only the strength changed");
     }
     let script = repo.rulebook()["rules"]

@@ -41,10 +41,12 @@ expansion is frozen.
    - **Aligned Sections (no borders between them, no Changelog on Home):**
      1. **Issues** (`!` amber glyph for health issues, white `◦` for drafts;
         omitted when clean).
-     2. **Categories** (when a repo defines `>= 2` categories) **or
+     2. **Decisions** (rules past their review date or with an expired
+        exclusion; omitted when none).
+     3. **Categories** (when a repo defines `>= 2` categories) **or
         Principles** directly (when a repo defines `0–1` categories), with
         `✓` checkmarks on verified counts (`✓ 1/1 verified`).
-     3. **Retired** at the bottom (omitted when empty).
+     4. **Retired** at the bottom (omitted when empty).
    - Column widths fit the rows on screen dynamically so every section locks
      onto identical vertical rails with zero dead void and proper
      singular/plural grammar (`1 principle · 1 rule`).

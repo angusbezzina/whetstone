@@ -3,7 +3,8 @@
 //! - Home & Setup: 5-row animated 5r×7c levitating diamond logo header +
 //!   Option A capitalized editorial project title (`W H E T S T O N E`) +
 //!   mission + narrow bordered revolving `CAMPAIGNS ▸` ticker + strictly
-//!   aligned sections (`Issues`, `Categories` or `Principles`, `Retired`).
+//!   aligned sections (`Issues`, `Decisions`, `Categories` or
+//!   `Principles`, `Retired`).
 //! - Off Home: compact 1-line breadcrumb header (no repeated 5-row logo).
 //! - Pre-wrapped prose with exact hanging indents so left-gutter whitespace
 //!   never breaks across wrapped lines.
@@ -495,7 +496,7 @@ fn render_home_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usiz
     }
 
     // 3. Strictly aligned sections (NO borders between sections, NO Changelog on Home):
-    //    Issues -> Categories (if >= 2) or Principles (if 0-1) -> Retired
+    //    Issues -> Decisions -> Categories (if >= 2) or Principles (if 0-1) -> Retired
     let targets = app.targets();
     let chaps = chapters(&app.page);
     let multi_cat = has_multiple_categories(&app.page);
@@ -539,6 +540,25 @@ fn render_home_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usiz
                     meta: "draft".into(),
                     meta_style: theme.draft(),
                 });
+            }
+            PageTarget::Decision(rule_id) => {
+                let owed = app.page.decisions_owed.iter().find(|d| d.id == *rule_id);
+                if let (Some(decision), Some(rule)) = (owed, find_rule(&app.page, rule_id)) {
+                    table_rows.push(TableRow {
+                        section,
+                        selected,
+                        glyph: "!",
+                        glyph_style: theme.warn(),
+                        title: rule.statement.clone(),
+                        title_struck: false,
+                        sub: format!("{} · {}", decision.strength, decision.id),
+                        meta: decision.days_overdue.map_or_else(
+                            || "exclusion expired".into(),
+                            |days| format!("{} overdue", plural(days as usize, "day", "days")),
+                        ),
+                        meta_style: theme.warn(),
+                    });
+                }
             }
             PageTarget::Category(cat_id) => {
                 if let Some(chap) = chaps.iter().find(|c| c.id == *cat_id) {
@@ -634,6 +654,7 @@ fn render_home_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usiz
 fn section_name_for_home(target: &PageTarget, multi_cat: bool) -> &'static str {
     match target {
         PageTarget::HealthItem(_) | PageTarget::PendingDraft(_) => "Issues",
+        PageTarget::Decision(_) => "Decisions",
         PageTarget::Category(_) => "Categories",
         PageTarget::Principle { .. } => "Principles",
         PageTarget::Rule { .. } => {
@@ -1166,8 +1187,39 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
     push_row(&mut lines, "Scope", scope_row, scope_value);
     if !r.exclude.is_empty() {
         let except_row = (r.rubric.is_none()).then_some(RuleRow::Except);
-        let except_value = path_list_lines(&r.exclude, "", None, value_w, theme.dim(), theme);
+        let except = r
+            .exclude
+            .iter()
+            .map(|glob| {
+                r.exclusion_reasons
+                    .iter()
+                    .find(|entry| entry.glob == *glob)
+                    .map_or_else(|| glob.clone(), crate::domain::Exclusion::line)
+            })
+            .collect::<Vec<_>>();
+        let except_value = path_list_lines(&except, "", None, value_w, theme.dim(), theme);
         push_row(&mut lines, "Except", except_row, except_value);
+    }
+    if let Some(review) = &r.review {
+        let style = if review.days_overdue.is_some() {
+            theme.warn()
+        } else {
+            theme.dim()
+        };
+        push_row(
+            &mut lines,
+            "Review",
+            None,
+            styled_lines(&review.line(), value_w, style),
+        );
+    }
+    if let Some(line) = crate::projection::decisions::expired_line(&r.expired_exclusions) {
+        push_row(
+            &mut lines,
+            "Expired",
+            None,
+            styled_lines(&line, value_w, theme.warn()),
+        );
     }
     if let Some(prose) = &r.source.prose {
         push_row(
@@ -1241,8 +1293,12 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
                     );
                     vec![vec![Span::styled(truncate(&text, value_w), theme.fg())]]
                 }
-                LastFlaggedNote::NotFlagged { commits_inspected } => {
-                    let text = not_in_last(*commits_inspected).replacen('n', "N", 1);
+                LastFlaggedNote::NotFlagged {
+                    commits_inspected,
+                    commits_no_verdict,
+                } => {
+                    let text =
+                        not_in_last(*commits_inspected, *commits_no_verdict).replacen('n', "N", 1);
                     vec![vec![Span::styled(text, theme.dim())]]
                 }
                 LastFlaggedNote::NotReplayed { command } => {
@@ -1368,6 +1424,16 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
             Span::styled(pad_right("Test Cases", LABEL_W), theme.bold()),
             Span::styled(ex_summary, ex_style),
         ]));
+        if let Some(allowance) = &r.proof_allowance {
+            push_wrapped_styled_prefix(
+                &mut lines,
+                &allowance.line(),
+                value_w,
+                Span::raw(format!("  {}", pad_right("", LABEL_W))),
+                Span::raw(format!("  {}", pad_right("", LABEL_W))),
+                theme.dim(),
+            );
+        }
 
         if let Some(proof) = &r.proof {
             let status_col = 8usize;

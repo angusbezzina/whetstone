@@ -4,7 +4,7 @@
 
 use crate::domain::{AgentReach, EditBudget, Enforcer, ExampleVerdict, RuleExample, RuleMode};
 
-use super::{BatchField, ChangeDefinition, ChangeKind, ChangeRequest, RuleFields};
+use super::{AllowanceField, BatchField, ChangeDefinition, ChangeKind, ChangeRequest, RuleFields};
 
 /// Quote `value` for a POSIX shell: plain words stay as they are, anything
 /// else is single-quoted.
@@ -48,6 +48,9 @@ pub fn change_command(request: &ChangeRequest) -> Option<String> {
             Some(if strict { "true" } else { "false" }),
         );
     }
+    if request.ratchet {
+        flag("ratchet", None);
+    }
     if let Some(kind) = request.kind {
         flag(
             "kind",
@@ -87,6 +90,15 @@ pub fn change_command(request: &ChangeRequest) -> Option<String> {
         if request.append_examples {
             flag("append-examples", None);
         }
+        if let Some(criterion) = request.append_criterion {
+            flag("append-criterion", Some(&criterion.to_string()));
+        }
+    }
+    if let Some(spec) = &request.graduate {
+        flag("graduate", Some(spec));
+    }
+    if let Some(file) = &request.calibration {
+        flag("calibration", Some(file.to_str()?));
     }
     if let Some(name) = &request.template {
         flag("template", Some(name));
@@ -201,7 +213,9 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
         Some(Enforcer::Formatter { tool }) => flag("formatter", tool),
         Some(Enforcer::Test { command }) => flag("test", command),
         Some(Enforcer::Validator { command }) => flag("validator", command),
-        Some(Enforcer::Rubric { scope, criteria }) => {
+        Some(Enforcer::Rubric {
+            scope, criteria, ..
+        }) => {
             flag("rubric-scope", scope);
             for criterion in criteria {
                 flag("criterion", &criterion.question);
@@ -230,8 +244,35 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
     }
     match fields.exclude.as_deref() {
         Some([]) => flag("exclude", "none"),
-        Some(globs) => globs.iter().for_each(|glob| flag("exclude", glob)),
+        Some(exclusions) => {
+            exclusions
+                .iter()
+                .for_each(|entry| flag("exclude", &entry.glob));
+            let shared = &exclusions[0];
+            // One reason and one date go to every --exclude of a request.
+            if exclusions
+                .iter()
+                .any(|entry| (&entry.reason, entry.until) != (&shared.reason, shared.until))
+            {
+                return None;
+            }
+            if let Some(reason) = &shared.reason {
+                flag("exclude-reason", reason);
+            }
+            if let Some(until) = shared.until {
+                flag("exclude-until", &until.to_string());
+            }
+        }
         None => {}
+    }
+    if let Some(renewed) = &fields.renew_exclude {
+        for glob in &renewed.globs {
+            flag("renew-exclude", glob);
+        }
+        if let Some(reason) = &renewed.reason {
+            flag("exclude-reason", reason);
+        }
+        flag("exclude-until", &renewed.until.to_string());
     }
     if let Some(mode) = fields.mode {
         flag(
@@ -294,6 +335,9 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
     }
     if let Some(criterion_added) = &fields.add_criterion_examples {
         for item in criterion_added {
+            if item.example.escaped.is_some() || item.example.path.is_some() {
+                return None;
+            }
             let (kind, default) = match item.example.expected {
                 ExampleVerdict::Pass => ("add-criterion-pass", "The answer is yes."),
                 ExampleVerdict::Flag => ("add-criterion-flag", "The answer is no."),
@@ -310,12 +354,41 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
             args.push(quote(&value));
         }
     }
+    match &fields.proof_allowance {
+        Some(AllowanceField::Given(allowance)) => args.extend([
+            "--unproven-until".into(),
+            allowance.until.to_string(),
+            "--unproven-reason".into(),
+            quote(&allowance.reason),
+        ]),
+        Some(AllowanceField::Cleared(_)) => {
+            args.extend(["--unproven-until".into(), "none".into()]);
+        }
+        None => {}
+    }
+    if let Some(date) = fields.review_by {
+        args.extend(["--review-by".into(), date.to_string()]);
+    }
+    if let Some(reason) = &fields.review_note {
+        args.extend(["--review-reason".into(), quote(reason)]);
+    }
+    if let Some(days) = fields.review_days {
+        args.push("--review-days".into());
+        args.push(
+            days.held()
+                .map_or_else(|| "default".to_string(), |days| days.to_string()),
+        );
+    }
     Some(())
 }
 
 /// Examples as flags, kind by kind: the inputs, then each one's path and
 /// reason in the same order. Fixture examples follow the inputs.
 fn example_flags(examples: &[RuleExample], args: &mut Vec<String>, append: bool) -> Option<()> {
+    // Only --from-diff says which commit an example came from.
+    if examples.iter().any(|example| example.escaped.is_some()) {
+        return None;
+    }
     let prefix = if append { "add-" } else { "" };
     for (verdict, kind) in [
         (ExampleVerdict::Flag, "flag"),

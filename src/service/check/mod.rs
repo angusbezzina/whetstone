@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::date::Date;
 use crate::domain::{ContentDigest, Enforcer, RecordId, Rule, RuleMode, Strength};
 use crate::gates::{ArtifactFailure, FileSet, GateOutcome, GateState};
 use crate::layout::ProjectLayout;
@@ -25,11 +26,14 @@ use super::{
     RequiredSnapshot, ServiceEvidence, ServiceResponse, ServiceState,
 };
 
+pub(crate) mod decisions;
+pub(crate) mod exclusions;
 pub(crate) mod findings;
 mod fixes;
 pub(crate) mod history;
-mod proofs;
+pub(crate) mod proofs;
 mod report;
+pub(crate) mod slack;
 
 pub(crate) use report::{code_tree_digest, Finding, SnapshotBinding};
 use report::{CheckReport, CheckResult, CheckState, EvidencePointer, RuleReference};
@@ -179,6 +183,10 @@ fn invalid(summary: &str) -> ServiceResponse {
 }
 
 pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
+    let today = match Date::today() {
+        Ok(today) => today,
+        Err(error) => return invalid(&error),
+    };
     if request.rules.len() > MAX_RULE_FILTERS || request.exclude_rules.len() > MAX_RULE_FILTERS {
         return invalid(&format!(
             "A check accepts at most {MAX_RULE_FILTERS} rule filters."
@@ -336,7 +344,12 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             );
         }
         let jobs = request.jobs.unwrap_or_else(default_jobs);
-        return proofs::fixtures_response(request_id, layout, &rulebook, &proving, jobs);
+        let mut response =
+            proofs::fixtures_response(request_id, layout, &rulebook, &proving, jobs, today);
+        proofs::attach_unproven(&mut response, &rulebook, &request, today);
+        exclusions::attach_expired(&mut response, &rulebook, &request, today);
+        decisions::attach(&mut response, &rulebook, &request, today);
+        return response;
     }
     // Build the working FileSet and at most one repository FileSet for the
     // entire check (reused by gates, coverage, suppressions and retire).
@@ -538,7 +551,11 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             };
             let elapsed = started.elapsed().as_millis() as u64 + extra_elapsed;
             if let Some(tolerated) = tolerated {
-                outcome = outcome.tolerated(tolerated, request.gate_mode == GateMode::Scan);
+                outcome = outcome.tolerated(
+                    &selected.rule.enforcer,
+                    tolerated,
+                    request.gate_mode == GateMode::Scan,
+                );
             }
             outcome.duration_ms = outcome.elapsed_ms.max(elapsed);
             outcome.files_in_scope =
@@ -599,6 +616,9 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         let mut response = nothing_ran(request_id, &request, &rulebook, &selection, &outcomes);
         attach_findings(&mut response, scan_findings.as_ref());
         attach_judgement(&mut response, &rulebook, &request, &selection);
+        proofs::attach_unproven(&mut response, &rulebook, &request, today);
+        exclusions::attach_expired(&mut response, &rulebook, &request, today);
+        decisions::attach(&mut response, &rulebook, &request, today);
         return response;
     }
     let required = results.iter().any(|result| result.required);
@@ -722,6 +742,12 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         "rulebook": rulebook_json(&rulebook),
         "selection": selection_json(&request, &selection),
     });
+    if request.ci {
+        let failed = failed_must(&outcomes);
+        if !failed.is_empty() {
+            response.data["failed_must"] = json!(failed);
+        }
+    }
     if let Some(coverage) = &coverage {
         response.data["coverage"] = coverage_json(coverage);
     }
@@ -734,10 +760,25 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         let started = std::time::Instant::now();
         let finder = proofs::line_finder(&project);
         let jobs = request.jobs.unwrap_or_else(default_jobs);
-        let gates = proofs::run(layout, &finder, &to_prove, jobs);
+        let gates = proofs::run(layout, &finder, &to_prove, jobs, today);
         proofs::fold(&mut response, gates, started.elapsed().as_secs_f64());
     }
+    slack::attach(&mut response, &selection.rules, &outcomes);
+    proofs::attach_unproven(&mut response, &rulebook, &request, today);
+    exclusions::attach_expired(&mut response, &rulebook, &request, today);
+    decisions::attach(&mut response, &rulebook, &request, today);
     response
+}
+
+/// The blocking rules (must, and tolerate above its count) that flagged the
+/// code, sorted. A rule that reached no verdict or lacks proof fails a check
+/// too, but caught nothing.
+fn failed_must(outcomes: &[GateOutcome]) -> BTreeSet<&str> {
+    outcomes
+        .iter()
+        .filter(|outcome| outcome.state == GateState::Fail && outcome.strength.blocks())
+        .map(|outcome| outcome.id.as_str())
+        .collect()
 }
 
 /// The breaks in the chain from principle to rule, as the envelope carries
@@ -872,7 +913,9 @@ pub(crate) fn judgement_json(rulebook: &Rulebook, item: &SelectedJudgement) -> V
     let selected = &item.selected;
     let rule = &selected.rule;
     let (scope, criteria) = match &rule.enforcer {
-        Enforcer::Rubric { scope, criteria } => (scope.as_str(), criteria.as_slice()),
+        Enforcer::Rubric {
+            scope, criteria, ..
+        } => (scope.as_str(), criteria.as_slice()),
         _ => ("", &[][..]),
     };
     let category = rulebook.category_for(rule);
@@ -887,6 +930,7 @@ pub(crate) fn judgement_json(rulebook: &Rulebook, item: &SelectedJudgement) -> V
         "id": selected.id.as_str(),
         "rule": selected.id.as_str(),
         "rule_digest": selected.digest.as_str(),
+        "criteria_digest": crate::rulebook::criteria_digest(scope, criteria),
         "statement": rule.statement,
         "rationale": rule.rationale,
         "strength": rule.strength.label(),
