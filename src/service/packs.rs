@@ -544,6 +544,7 @@ fn starter_rule(
                 reason: reason.into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             })
             .collect(),
         source: RuleSource {

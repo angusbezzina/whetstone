@@ -319,9 +319,16 @@ fn packed_principle(book: &Rulebook, id: &str) -> Option<PackedPrinciple> {
 /// paths only when asked for.
 fn packed_rule(book: &Rulebook, entry: &RuleEntry, keep: bool) -> PackedRule {
     let mut rule = entry.rule.clone();
-    // Leave to block unproven, and a review date, are one repository's, not
-    // the pack's.
+    // Leave to block unproven is one repository's, not the pack's; so are
+    // why and until when it excludes a path, and the commits its corrections
+    // came from.
     rule.proof_allowance = None;
+    for exclusion in rule.exclude.iter_mut().flatten() {
+        (exclusion.reason, exclusion.until) = (None, None);
+    }
+    for example in rule.all_examples_mut() {
+        example.escaped = None;
+    }
     rule.review_by = None;
     rule.review_note = None;
     if let Some(served) = book.principle_for(&entry.rule) {

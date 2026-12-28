@@ -1562,6 +1562,66 @@ fn inline_editors_wrap_whetstone_chrome_and_edit_mission_principles_and_rules() 
 }
 
 #[test]
+fn the_exclusion_editor_keeps_the_reason_and_date_of_the_entries_it_does_not_change() {
+    let temp = rich_repo();
+    let root = temp.path();
+    let book_path = root.join("whetstone/rulebook.json");
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(&book_path).expect("read")).expect("json")
+    };
+    let reasoned =
+        serde_json::json!({"glob": "src/old/**", "reason": "Rewrite due.", "until": "9999-12-31"});
+    let mut book = read();
+    let held = book["rules"]
+        .as_array_mut()
+        .expect("rules")
+        .iter_mut()
+        .find(|rule| rule["id"] == "rule.no-dbg")
+        .expect("the rule");
+    held["exclude"] = serde_json::json!([reasoned, "src/gone/**"]);
+    std::fs::write(&book_path, book.to_string()).expect("write");
+
+    let page = whetstone::service::load_page(root).expect("load page");
+    let mut app = App::from_page(
+        root.to_path_buf(),
+        page,
+        false,
+        ActorKind::Person,
+        Theme { color: true },
+        Animator::settled(),
+    );
+    open_rule(&mut app, "rule.no-dbg");
+    let shown = render_text(&app, 104, 40);
+    assert!(
+        shown.contains("src/old/** (until 9999-12-31: Rewrite due.)"),
+        "{shown}"
+    );
+    app.handle_key(key(KeyCode::Char('e')));
+    let Overlay::InlineEditor(form) = &mut app.overlay else {
+        panic!("expected InlineEditor overlay");
+    };
+    form.active = form
+        .fields
+        .iter()
+        .position(|field| field.key == "exclude")
+        .expect("the field");
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for ch in "src/old/**, src/new/**".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, Overlay::None);
+    let rule = read()["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .find(|rule| rule["id"] == "rule.no-dbg")
+        .cloned()
+        .expect("the rule");
+    assert_eq!(rule["exclude"], serde_json::json!([reasoned, "src/new/**"]));
+}
+
+#[test]
 fn category_inline_editor_sets_and_clears_multiple_owners_and_search_matches_any_owner() {
     let temp = rich_repo();
     let root = temp.path();

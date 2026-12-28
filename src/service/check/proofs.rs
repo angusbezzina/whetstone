@@ -328,7 +328,7 @@ pub(crate) fn attach_unproven(
         .rules
         .iter()
         .filter(|entry| entry.rule.lacks_proof())
-        .filter(|entry| asked_about(request, entry.id.as_str()))
+        .filter(|entry| request.names(entry.id.as_str()))
         .map(|entry| {
             let id = entry.id.as_str();
             (id, &entry.rule, proof::prove_command(id, &entry.rule))

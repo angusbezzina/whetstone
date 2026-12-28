@@ -176,7 +176,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         Ok(decisions) => decisions,
         Err(error) => return unknown_response("explain", request_id, error),
     };
-    let (trajectory, retire_candidates) = {
+    let (mut trajectory, retire_candidates) = {
         let (log, versions) = log_and_versions(root);
         let files = crate::gates::FileSet::repository(root)
             .unwrap_or_default()
@@ -188,7 +188,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         let candidates = crate::retire::candidates(
             &book,
             &|entry| crate::coverage::files_in_scope_in_fileset(&entry.rule, &files) > 0,
-            &|entry| crate::retire::fought(&entry.rule, &files),
+            &crate::retire::fought_in(root, &files),
             &|script| crate::retire::script_reads_rule_id(root, script),
         )
         .into_iter()
@@ -202,7 +202,11 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         trajectory.confirm_rises(&rule_id, root);
         (trajectory, candidates)
     };
-    let last_flagged = super::check::history::last_flagged(root, &entry.id, rule);
+    let super::check::history::Recent {
+        last_flagged,
+        caught,
+    } = super::check::history::recent(root, &entry.id, rule);
+    trajectory.caught = Some(caught);
     let lifecycle = lifecycle(root, entry);
     let principle = principle_of(&book, rule);
     let proof = crate::proof::read(&layout, &entry.id, rule, entry.digest.as_str());
@@ -245,6 +249,10 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     });
     if let Some(allowance) = &rule.proof_allowance {
         rule_json["proof_allowance"] = json!(allowance);
+    }
+    let reasoned = rule.reasoned_exclusions();
+    if !reasoned.is_empty() {
+        rule_json["exclusion_reasons"] = json!(reasoned);
     }
     let review = Review::of(rule, today);
     if let (Some(rule), Value::Object(review)) = (rule_json.as_object_mut(), json!(review)) {
@@ -1419,7 +1427,14 @@ fn render_text(
         if exclusions.is_empty() {
             "nothing".to_string()
         } else {
-            exclusions.join(", ")
+            match &rule.exclude {
+                Some(own) => own
+                    .iter()
+                    .map(crate::domain::Exclusion::line)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                None => exclusions.join(", "),
+            }
         },
         if rule.exclude.is_none() {
             " (the default)"

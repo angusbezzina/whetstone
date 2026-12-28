@@ -200,6 +200,7 @@ impl Enforcer {
                     for example in &criterion.examples {
                         require_text(&example.input)?;
                         require_text(&example.reason)?;
+                        example.validate_escaped()?;
                         if example.input.chars().count() > MAX_RUBRIC_EXAMPLE_INPUT {
                             return Err(DomainError::InvalidField(
                                 "a rubric example input is at most 1500 characters",
@@ -250,6 +251,11 @@ pub struct RuleExample {
     /// the example's actual verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixture: Option<String>,
+    /// For an example a correction added, because the rule had missed what
+    /// a reviewer corrected: the commit it came from (its full id), or
+    /// [`ESCAPED_IN_A_PATCH`] for a patch file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escaped: Option<String>,
 }
 
 const MAX_REASON: usize = 200;
@@ -262,6 +268,143 @@ pub const MAX_REVIEW_DAYS: u32 = 365;
 /// Whether `reason` is one line of text, at most 200 bytes.
 fn one_line(reason: &str) -> bool {
     !reason.trim().is_empty() && reason.len() <= MAX_REASON && !reason.contains(['\n', '\r'])
+}
+
+/// What an example's `escaped` says when the correction was a patch file,
+/// which names no commit.
+pub const ESCAPED_IN_A_PATCH: &str = "patch";
+
+impl RuleExample {
+    fn validate_escaped(&self) -> Result<(), DomainError> {
+        let commit = |text: &str| {
+            matches!(text.len(), 40 | 64)
+                && text
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        match self.escaped.as_deref() {
+            Some(text) if text != ESCAPED_IN_A_PATCH && !commit(text) => {
+                Err(DomainError::InvalidField(
+                    "an example's escaped is the full id of the commit its correction came from, or the word patch",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A path or glob a rule never applies to and, when someone said so, why
+/// and until when. One with neither is written as the plain glob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exclusion {
+    pub glob: String,
+    /// One line: why the rule does not apply there.
+    pub reason: Option<String>,
+    /// The last day it is meant to hold; only with a reason. After it the
+    /// exclusion is named as expired and still excludes.
+    pub until: Option<Date>,
+}
+
+impl Exclusion {
+    pub fn expired(&self, today: Date) -> bool {
+        self.until.is_some_and(|until| until < today)
+    }
+
+    /// The glob with its reason and date, when it has them.
+    pub fn line(&self) -> String {
+        match (&self.reason, self.until) {
+            (Some(reason), Some(until)) => format!("{} (until {until}: {reason})", self.glob),
+            (Some(reason), None) => format!("{} ({reason})", self.glob),
+            (None, _) => self.glob.clone(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), DomainError> {
+        if self.reason.is_none() && self.until.is_some() {
+            return Err(DomainError::InvalidField(
+                "an exclusion with an until date gives its reason",
+            ));
+        }
+        if self
+            .reason
+            .as_deref()
+            .is_some_and(|reason| !one_line(reason))
+        {
+            return Err(DomainError::InvalidField(
+                "an exclusion's reason is one line of at most 200 bytes",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl From<String> for Exclusion {
+    fn from(glob: String) -> Self {
+        Self {
+            glob,
+            reason: None,
+            until: None,
+        }
+    }
+}
+
+impl From<&str> for Exclusion {
+    fn from(glob: &str) -> Self {
+        Self::from(glob.to_string())
+    }
+}
+
+/// An exclusion's object form in the file.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReasonedExclusion {
+    glob: String,
+    reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<Date>,
+}
+
+impl Serialize for Exclusion {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.reason {
+            None => serializer.serialize_str(&self.glob),
+            Some(reason) => ReasonedExclusion {
+                glob: self.glob.clone(),
+                reason: reason.clone(),
+                until: self.until,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Exclusion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Exclusion;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a glob, or an object with a glob, a reason and an until date")
+            }
+            fn visit_str<E>(self, glob: &str) -> Result<Exclusion, E> {
+                Ok(glob.into())
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Exclusion, A::Error> {
+                let given = ReasonedExclusion::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                Ok(Exclusion {
+                    glob: given.glob,
+                    reason: Some(given.reason),
+                    until: given.until,
+                })
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// A must rule's leave to block without proof: until when, and why.
@@ -902,7 +1045,7 @@ pub struct Rule {
     /// says. Absent means [`DEFAULT_EXCLUDE`]; an empty list excludes
     /// nothing, so the file keeps the difference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exclude: Option<Vec<String>>,
+    pub exclude: Option<Vec<Exclusion>>,
     /// Whether the rule checks the tree or only a change; absent means tree.
     #[serde(default, skip_serializing_if = "RuleMode::is_tree")]
     pub mode: RuleMode,
@@ -1009,6 +1152,7 @@ impl Rule {
         for example in &self.examples {
             require_text(&example.input)?;
             require_text(&example.reason)?;
+            example.validate_escaped()?;
             if let Some(path) = &example.path {
                 if !safe_relative_path(path) {
                     return Err(DomainError::InvalidField(
@@ -1031,8 +1175,14 @@ impl Rule {
         }
         bounded_paths(&self.paths)?;
         if let Some(exclude) = &self.exclude {
-            bounded_paths(exclude)?;
-            if covers_everything(exclude) {
+            let globs = self
+                .exclusions()
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            bounded_paths(&globs)?;
+            exclude.iter().try_for_each(Exclusion::validate)?;
+            if covers_everything(&globs) {
                 return Err(DomainError::InvalidField(
                     "an exclude path covers every file; a rule that applies nowhere is a rule to retire",
                 ));
@@ -1052,6 +1202,30 @@ impl Rule {
         self.strength == Strength::Must
             && !self.enforcer.is_rubric()
             && !self.missing_examples().is_empty()
+    }
+
+    /// The rule's examples: its own, or a rubric's criteria's.
+    pub fn all_examples(&self) -> impl Iterator<Item = &RuleExample> {
+        let criteria = match &self.enforcer {
+            Enforcer::Rubric { criteria, .. } => criteria.as_slice(),
+            _ => &[],
+        };
+        self.examples
+            .iter()
+            .chain(criteria.iter().flat_map(|criterion| &criterion.examples))
+    }
+
+    /// [`Rule::all_examples`], to change.
+    pub fn all_examples_mut(&mut self) -> impl Iterator<Item = &mut RuleExample> {
+        let criteria = match &mut self.enforcer {
+            Enforcer::Rubric { criteria, .. } => criteria.as_mut_slice(),
+            _ => &mut [],
+        };
+        self.examples.iter_mut().chain(
+            criteria
+                .iter_mut()
+                .flat_map(|criterion| &mut criterion.examples),
+        )
     }
 
     /// The kinds of example the rule has none of.
@@ -1111,9 +1285,29 @@ impl Rule {
     /// [`DEFAULT_EXCLUDE`] when it has none.
     pub fn exclusions(&self) -> Vec<&str> {
         match &self.exclude {
-            Some(exclude) => exclude.iter().map(String::as_str).collect(),
+            Some(exclude) => exclude.iter().map(|entry| entry.glob.as_str()).collect(),
             None => DEFAULT_EXCLUDE.to_vec(),
         }
+    }
+
+    /// This rule's own exclusions that say why they are there.
+    pub fn reasoned_exclusions(&self) -> Vec<Exclusion> {
+        self.exclude
+            .iter()
+            .flatten()
+            .filter(|entry| entry.reason.is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// This rule's exclusions whose last day is before `today`, in the
+    /// rule's order. They still exclude.
+    pub fn expired_exclusions(&self, today: Date) -> Vec<&Exclusion> {
+        self.exclude
+            .iter()
+            .flatten()
+            .filter(|entry| entry.expired(today))
+            .collect()
     }
 
     /// Whether `path` is one this rule's exclusions take out of scope.

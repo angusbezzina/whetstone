@@ -18,6 +18,7 @@ fn rule(enforcer: Enforcer) -> Rule {
             reason: "A literal colour".into(),
             path: Some("src/app.css".into()),
             fixture: None,
+            escaped: None,
         }],
         source: RuleSource::owner(),
         paths: vec!["src/**".into()],
@@ -327,6 +328,7 @@ fn edit_budget_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
                 reason: "ok".into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             },
             RuleExample {
                 input: "fn bad() {}".into(),
@@ -334,6 +336,7 @@ fn edit_budget_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
                 reason: "bad".into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             },
         ],
     };
@@ -403,6 +406,7 @@ fn rubric_rule() -> Rule {
                 reason: "ok".into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             },
             RuleExample {
                 input: "fn bad() {}".into(),
@@ -410,6 +414,7 @@ fn rubric_rule() -> Rule {
                 reason: "bad".into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             },
         ],
     };

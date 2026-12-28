@@ -1080,6 +1080,7 @@ impl App {
                                     reason,
                                     path: None,
                                     fixture: None,
+                                    escaped: None,
                                 });
                             }
                             let label = if flag { "flag" } else { "pass" };
@@ -1105,6 +1106,7 @@ impl App {
                                         reason: "Satisfies this criterion.".into(),
                                         path: None,
                                         fixture: None,
+                                        escaped: None,
                                     },
                                     RuleExample {
                                         input: "// failing example".into(),
@@ -1112,6 +1114,7 @@ impl App {
                                         reason: "Violates this criterion.".into(),
                                         path: None,
                                         fixture: None,
+                                        escaped: None,
                                     },
                                 ],
                             });

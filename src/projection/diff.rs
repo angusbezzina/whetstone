@@ -7,6 +7,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::domain::Exclusion;
+
 /// One field of one entry, before and after, as display text. `None` is a
 /// field that is absent on that side.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -106,6 +108,17 @@ pub fn display(field: &str, value: &Value) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
+        Value::Array(items) if field == "exclude" => {
+            let exclusions =
+                serde_json::from_value::<Vec<Exclusion>>(Value::Array(items.clone())).ok()?;
+            Some(
+                exclusions
+                    .iter()
+                    .map(Exclusion::line)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        }
         Value::Object(object) if field == "enforcer" => {
             let kind = object.get("kind").and_then(Value::as_str).unwrap_or("?");
             let detail = ["tool", "command", "query"]

@@ -8,9 +8,9 @@ use clap::{Args, ValueEnum};
 
 use crate::date::Date;
 use crate::domain::{
-    AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict, Measure,
-    OrDefault, ProofAllowance, RecordId, RuleExample, RuleMode, Strength, Unsure, YieldsTo,
-    MAX_REVIEW_DAYS,
+    AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict, Exclusion,
+    Measure, OrDefault, ProofAllowance, RecordId, RuleExample, RuleMode, Strength, Unsure,
+    YieldsTo, MAX_REVIEW_DAYS,
 };
 use crate::service::{
     AllowanceField, BatchField, CriterionExampleAppend, HierarchyFields, RuleFields,
@@ -539,6 +539,59 @@ pub(super) struct RuleFlags {
         help_heading = "Review"
     )]
     review_days: Option<OrDefault<u32>>,
+    /// With --exclude: why the rule does not apply there, in one line,
+    /// written on every --exclude given. A glob given again with no reason
+    /// keeps the one it had.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        requires = "exclude",
+        help_heading = "Rule shape"
+    )]
+    exclude_reason: Option<String>,
+    /// With --exclude-reason: the last day the exclusion is meant to hold
+    /// (YYYY-MM-DD). After it wh check names the exclusion, which still
+    /// excludes.
+    #[arg(
+        long,
+        value_name = "DATE",
+        requires = "exclude_reason",
+        help_heading = "Rule shape"
+    )]
+    exclude_until: Option<String>,
+}
+
+/// The exclusions `--exclude`, `--exclude-reason` and `--exclude-until`
+/// give; `none` excludes nothing.
+fn exclusions(
+    globs: Vec<String>,
+    reason: Option<String>,
+    until: Option<String>,
+) -> Result<Option<Vec<Exclusion>>, String> {
+    let until = until
+        .map(|until| until.trim().parse::<Date>())
+        .transpose()
+        .map_err(|error| format!("--exclude-until: {error}."))?;
+    let reason = reason.map(|reason| reason.trim().to_string());
+    match globs.as_slice() {
+        [] => Ok(None),
+        [none] if none == "none" => match reason {
+            None => Ok(Some(Vec::new())),
+            Some(_) => {
+                Err("--exclude none excludes nothing, so it takes no --exclude-reason.".into())
+            }
+        },
+        _ => Ok(Some(
+            globs
+                .into_iter()
+                .map(|glob| Exclusion {
+                    glob,
+                    reason: reason.clone(),
+                    until,
+                })
+                .collect(),
+        )),
+    }
 }
 
 fn parse_date(value: &str) -> Result<Date, String> {
@@ -623,6 +676,7 @@ fn examples(
                 .unwrap_or_else(|| default_reason.into()),
             path: paths.get(index).or(paths.first()).cloned(),
             fixture: None,
+            escaped: None,
         });
     }
     for (offset, fixture) in fixtures.iter().enumerate() {
@@ -635,6 +689,7 @@ fn examples(
                 .unwrap_or_else(|| default_reason.into()),
             path: None,
             fixture: Some(fixture.trim_end_matches('/').to_string()),
+            escaped: None,
         });
     }
     Ok(out)
@@ -693,6 +748,7 @@ fn rubric(
                 reason: reason.into(),
                 path: None,
                 fixture: None,
+                escaped: None,
             });
         }
     }
@@ -739,6 +795,7 @@ fn parse_criterion_append(
             reason,
             path: None,
             fixture: None,
+            escaped: None,
         },
     })
 }
@@ -865,11 +922,7 @@ impl RuleFlags {
             tolerated: self.tolerate,
             enforcer,
             paths: (!self.paths.is_empty()).then_some(self.paths),
-            exclude: match self.exclude.as_slice() {
-                [] => None,
-                [none] if none == "none" => Some(Vec::new()),
-                _ => Some(self.exclude),
-            },
+            exclude: exclusions(self.exclude, self.exclude_reason, self.exclude_until)?,
             mode: self.mode.map(|mode| match mode {
                 ModeArg::Tree => RuleMode::Tree,
                 ModeArg::Change => RuleMode::Change,

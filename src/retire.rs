@@ -10,7 +10,11 @@
 //! - **scope rot**: it reads no file in the repository, so it cannot flag.
 //! - **fought, not followed**: a lint rule whose exact-code inline
 //!   suppressions in scope outnumber the files in scope that hold it with
-//!   none, so the code turns it off more often than it keeps it.
+//!   none, so the code turns it off more often than it keeps it. An AST rule
+//!   or a `whetstone/checks/` script rule has no inline suppression; it is
+//!   named when it was narrowed in at least [`NARROWED_AGAIN`] commits after
+//!   it was written and the exclusions added since take more files out of
+//!   its scope than it still reads.
 //!
 //! A rule drafted into the working rulebook and not yet accepted is judged
 //! like any other, and `wh change` refuses a draft that would repeat a held
@@ -33,11 +37,64 @@ pub enum Reason {
     Duplicate { of: String },
     /// It reads no file in the repository.
     ScopeRot,
-    /// A lint rule suppressed inline more often than it is held: its
-    /// `suppressions` in scope outnumber the `held` files in scope that
-    /// carry none.
-    FoughtNotFollowed { suppressions: usize, held: usize },
+    /// A rule excused in more places than it is held.
+    FoughtNotFollowed(Fought),
 }
+
+/// The evidence that a rule is fought, in raw counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Fought {
+    /// A lint rule: its `suppressions` in scope outnumber the `held` files
+    /// in scope that carry none.
+    Suppressed { suppressions: usize, held: usize },
+    /// An AST or script rule: the `exclusions` added since it was written,
+    /// which narrowed it in `narrowing_edits` commits, take the `excluded`
+    /// files out of its scope, more than the `held` files it still reads.
+    Narrowed {
+        exclusions: usize,
+        narrowing_edits: usize,
+        excluded: usize,
+        held: usize,
+    },
+}
+
+impl Fought {
+    /// The counts as a clause: `is suppressed 3 times and held in 1 file`.
+    pub fn clause(&self) -> String {
+        let (excused, held) = match self {
+            Self::Suppressed { suppressions, held } => (
+                format!("is suppressed {}", counted(*suppressions, "time", "times")),
+                held,
+            ),
+            Self::Narrowed { excluded, held, .. } => (
+                format!("excludes {}", counted(*excluded, "file", "files")),
+                held,
+            ),
+        };
+        format!("{excused} and held in {}", counted(*held, "file", "files"))
+    }
+
+    fn why(&self) -> String {
+        match self {
+            Self::Suppressed { suppressions, held } => format!(
+                "the code suppresses it inline {suppressions} {} and holds it in only {held} {} in scope with no suppression, so it is fought more than followed",
+                if *suppressions == 1 { "time" } else { "times" },
+                if *held == 1 { "file" } else { "files" }
+            ),
+            Self::Narrowed { exclusions, narrowing_edits, excluded, held } => format!(
+                "{narrowing_edits} commits narrowed it after it was written, and the {} added since {} {} out of its scope against {held} it still reads, so it is fought more than followed",
+                counted(*exclusions, "exclusion", "exclusions"),
+                if *exclusions == 1 { "takes" } else { "take" },
+                counted(*excluded, "file", "files")
+            ),
+        }
+    }
+}
+
+/// The fewest commits that narrow an AST or script rule after it was written
+/// for it to be called fought: one is a scope set right.
+pub const NARROWED_AGAIN: usize = 2;
 
 /// One rule worth retiring, with its reason and what to run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -106,7 +163,7 @@ pub fn script_reads_rule_id(project_root: &Path, script: &str) -> bool {
 /// A lint rule's exact-code inline suppressions in scope and the files in
 /// scope that carry none, when the suppressions outnumber those files; `None`
 /// for any other rule.
-pub fn fought(rule: &Rule, files: &crate::gates::FileSet) -> Option<(usize, usize)> {
+fn suppressed(rule: &Rule, files: &crate::gates::FileSet) -> Option<Fought> {
     let crate::domain::Enforcer::Lint { code, .. } = &rule.enforcer else {
         return None;
     };
@@ -132,17 +189,75 @@ pub fn fought(rule: &Rule, files: &crate::gates::FileSet) -> Option<(usize, usiz
             held += 1;
         }
     }
-    (suppressions > held).then_some((suppressions, held))
+    (suppressions > held).then_some(Fought::Suppressed { suppressions, held })
+}
+
+/// How an AST or script rule's exclusions excuse more than it holds, when
+/// they do (see [`Fought::Narrowed`]); `None` for any other rule. `history`
+/// is read only once the files alone could name the rule.
+fn narrowed<'a>(
+    id: &str,
+    rule: &Rule,
+    files: &crate::gates::FileSet,
+    history: impl FnOnce() -> &'a [Option<Value>],
+) -> Option<Fought> {
+    let exclude = rule.exclude.as_deref().unwrap_or_default();
+    if !rule.enforcer.runs_staged() || exclude.is_empty() {
+        return None;
+    }
+    let whole = Rule {
+        exclude: Some(Vec::new()),
+        ..rule.clone()
+    };
+    let covered = files
+        .paths()
+        .filter(|path| !crate::wire::is_generated(path) && crate::coverage::in_scope(&whole, path))
+        .collect::<Vec<_>>();
+    let (excluded, held): (Vec<_>, Vec<_>) =
+        covered.into_iter().partition(|path| rule.excludes(path));
+    if excluded.len() <= held.len() {
+        return None;
+    }
+    let narrowing = crate::projection::trajectory::Narrowing::read(id, history())?;
+    let (first, added): (Vec<_>, Vec<_>) = exclude
+        .iter()
+        .map(|entry| entry.glob.as_str())
+        .partition(|glob| narrowing.at_first.iter().any(|held| held == glob));
+    let first = crate::domain::PathPatterns::new(first);
+    let excluded = excluded.iter().filter(|path| !first.matches(path)).count();
+    (narrowing.edits >= NARROWED_AGAIN && excluded > held.len()).then_some(Fought::Narrowed {
+        exclusions: added.len(),
+        narrowing_edits: narrowing.edits,
+        excluded,
+        held: held.len(),
+    })
+}
+
+/// The evidence that each rule is fought, if it is, read from `files` and,
+/// for a rule whose exclusions could name it, the rulebook's commits.
+pub fn fought_in<'a>(
+    project_root: &'a Path,
+    files: &'a crate::gates::FileSet,
+) -> impl Fn(&RuleEntry) -> Option<Fought> + 'a {
+    let versions = std::cell::OnceCell::new();
+    move |entry| {
+        suppressed(&entry.rule, files).or_else(|| {
+            narrowed(entry.id.as_str(), &entry.rule, files, || {
+                versions
+                    .get_or_init(|| crate::service::rulebook_versions(project_root))
+                    .as_slice()
+            })
+        })
+    }
 }
 
 /// The rules in `book` worth retiring, in rulebook order. `reads_files` says
-/// whether a rule reads at least one repository file, and `fought` gives a
-/// lint rule's suppressions and held files when the first outnumber the
-/// second (see [`fought`]).
+/// whether a rule reads at least one repository file, and `fought` gives the
+/// evidence that a rule is fought, when it is (see [`fought_in`]).
 pub fn candidates(
     book: &Rulebook,
     reads_files: &dyn Fn(&RuleEntry) -> bool,
-    fought: &dyn Fn(&RuleEntry) -> Option<(usize, usize)>,
+    fought: &dyn Fn(&RuleEntry) -> Option<Fought>,
     reads_rule_id: &dyn Fn(&str) -> bool,
 ) -> Vec<Candidate> {
     let mut named = Vec::new();
@@ -186,19 +301,20 @@ pub fn candidates(
             });
             continue;
         }
-        if let Some((suppressions, held)) = fought(entry) {
+        if let Some(evidence) = fought(entry) {
+            let narrowed = matches!(evidence, Fought::Narrowed { .. });
             named.push(Candidate {
                 rule: id.to_string(),
-                reason: Reason::FoughtNotFollowed { suppressions, held },
-                why: format!(
-                    "the code suppresses it inline {suppressions} {} and holds it in only {held} {} in scope with no suppression, so it is fought more than followed",
-                    if suppressions == 1 { "time" } else { "times" },
-                    if held == 1 { "file" } else { "files" }
-                ),
+                why: evidence.why(),
+                reason: Reason::FoughtNotFollowed(evidence),
                 retire,
-                instead: format!(
-                    "wh change --kind rule --record-id {id} --exclude <glob> (narrow it to where it holds)"
-                ),
+                instead: if narrowed {
+                    format!("wh change --kind rule --record-id {id} --path <glob> (name only where it holds)")
+                } else {
+                    format!(
+                        "wh change --kind rule --record-id {id} --exclude <glob> (narrow it to where it holds)"
+                    )
+                },
             });
         }
     }
@@ -225,7 +341,7 @@ pub fn in_files(
                 !crate::wire::is_generated(path) && crate::coverage::in_scope(&entry.rule, path)
             })
         },
-        &|entry| fought(&entry.rule, files),
+        &fought_in(project_root, files),
         &|script| script_reads_rule_id(project_root, script),
     )
 }
@@ -245,7 +361,7 @@ pub fn from_coverage(
                 .as_u64()
                 .map_or(true, |count| count > 0)
         },
-        &|entry| fought(&entry.rule, files),
+        &fought_in(project_root, files),
         &|script| script_reads_rule_id(project_root, script),
     )
 }
@@ -269,10 +385,16 @@ pub fn sentence(candidates: &[Candidate]) -> Option<String> {
         .map(|candidate| match &candidate.reason {
             Reason::Duplicate { of } => format!("{} (duplicates {of})", candidate.rule),
             Reason::ScopeRot => format!("{} (reads no file)", candidate.rule),
-            Reason::FoughtNotFollowed { suppressions, held } => format!(
+            Reason::FoughtNotFollowed(Fought::Suppressed { suppressions, held }) => format!(
                 "{} (suppressed {}, held in {})",
                 candidate.rule,
                 counted(*suppressions, "time", "times"),
+                counted(*held, "file", "files")
+            ),
+            Reason::FoughtNotFollowed(Fought::Narrowed { excluded, held, .. }) => format!(
+                "{} (excludes {}, held in {})",
+                candidate.rule,
+                counted(*excluded, "file", "files"),
                 counted(*held, "file", "files")
             ),
         })
@@ -499,15 +621,20 @@ mod tests {
         let found = candidates(
             &book,
             &|_| true,
-            &|entry| (entry.id.as_str() == "rule.fought").then_some((3, 1)),
+            &|entry| {
+                (entry.id.as_str() == "rule.fought").then_some(Fought::Suppressed {
+                    suppressions: 3,
+                    held: 1,
+                })
+            },
             &|_| false,
         );
         assert_eq!(
             found[0].reason,
-            Reason::FoughtNotFollowed {
+            Reason::FoughtNotFollowed(Fought::Suppressed {
                 suppressions: 3,
                 held: 1
-            }
+            })
         );
         assert!(found[0].why.contains("3 times"), "{}", found[0].why);
         assert_eq!(to_json(&found)[0]["reason"], "fought_not_followed");
@@ -541,12 +668,18 @@ mod tests {
             "paths": ["src/**"],
         }))
         .expect("rule");
-        assert_eq!(fought(&lint, &files), Some((3, 1)));
+        assert_eq!(
+            suppressed(&lint, &files),
+            Some(Fought::Suppressed {
+                suppressions: 3,
+                held: 1
+            })
+        );
         write("src/d.rs", "fn e() {}\n");
         write("src/e.rs", "fn f() {}\n");
         let more = ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs"].map(String::from);
         assert_eq!(
-            fought(&lint, &crate::gates::FileSet::working(root, &more)),
+            suppressed(&lint, &crate::gates::FileSet::working(root, &more)),
             None
         );
     }

@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::date::Date;
 use crate::domain::{
-    Campaign, Category, FlagDefaults, Principle, PrincipleSource, ProofAllowance, Purpose,
-    RecordId, Rule, RuleSource, Strength, WhenFlagged, RULE_SCHEMA_V2,
+    Campaign, Category, Exclusion, FlagDefaults, Principle, PrincipleSource, ProofAllowance,
+    Purpose, RecordId, Rule, RuleSource, Strength, WhenFlagged, RULE_SCHEMA_V2,
 };
 use crate::layout::ProjectLayout;
 use crate::probe::ProbeReport;
@@ -458,6 +458,7 @@ fn from_diff(
                 reason: format!("What the reviewer corrected in {spec}."),
                 path: Some(hunk.path.clone()),
                 fixture: None,
+                escaped: None,
             });
         }
         if !hunk.after.trim().is_empty() {
@@ -467,6 +468,7 @@ fn from_diff(
                 reason: format!("The correction in {spec}."),
                 path: Some(hunk.path.clone()),
                 fixture: None,
+                escaped: None,
             });
         }
     }
@@ -527,7 +529,19 @@ fn from_diff(
                 );
             }
             let mut merged = fields.add_examples.take().unwrap_or_default();
-            merged.extend(examples.clone());
+            let escaped = match escaped_in(root, spec) {
+                Ok(escaped) => escaped,
+                Err(question) => return ask(request_id, question),
+            };
+            merged.extend(
+                examples
+                    .iter()
+                    .cloned()
+                    .map(|example| crate::domain::RuleExample {
+                        escaped: Some(escaped.clone()),
+                        ..example
+                    }),
+            );
             fields.add_examples = Some(merged);
         } else if fields.examples.is_none() && !is_rubric {
             fields.examples = Some(examples.clone());
@@ -671,6 +685,10 @@ fn append_criterion(
             format!("{id} has {criteria} criteria, numbered 1 to {criteria}; --append-criterion {criterion} names none of them (wh explain {id})."),
         );
     }
+    let escaped = match escaped_in(root, spec) {
+        Ok(escaped) => escaped,
+        Err(question) => return ask(request_id, question),
+    };
     let mut appended = Vec::new();
     for hunk in hunks.iter().take(MAX_DIFF_HUNKS) {
         for (lines, expected, side) in [
@@ -694,6 +712,7 @@ fn append_criterion(
                     reason: format!("{reason} ({side}, {spec}, {})", hunk.path),
                     path: None,
                     fixture: None,
+                    escaped: Some(escaped.clone()),
                 },
             });
         }
@@ -915,6 +934,26 @@ fn diff_text(root: &Path, spec: &str) -> Result<String, String> {
     };
     git(root, &args)
         .map_err(|error| format!("{spec} is not a commit, a range or a patch file here: {error}"))
+}
+
+/// What an example a correction added says it escaped in: the full id of
+/// the commit `spec` names (a range's newest), or
+/// [`crate::domain::ESCAPED_IN_A_PATCH`] for a patch file.
+fn escaped_in(root: &Path, spec: &str) -> Result<String, String> {
+    if root.join(spec).is_file() {
+        return Ok(crate::domain::ESCAPED_IN_A_PATCH.into());
+    }
+    let newest = match spec.split_once("..") {
+        Some((_, end)) => end.trim_start_matches('.'),
+        None => spec,
+    };
+    let newest = if newest.is_empty() { "HEAD" } else { newest };
+    git(
+        root,
+        &["rev-parse", "--verify", &format!("{newest}^{{commit}}")],
+    )
+    .map(|id| id.trim().to_string())
+    .map_err(|error| format!("The commit {spec} names could not be read: {error}"))
 }
 
 /// One hunk: the file, the lines it took out and the lines it put in.
@@ -1165,7 +1204,7 @@ pub(super) fn probe_changed(root: &Path, after: &Rulebook, known: &[Probed]) -> 
                     old.id == entry.id
                         && old.rule.enforcer == entry.rule.enforcer
                         && old.rule.paths == entry.rule.paths
-                        && old.rule.exclude == entry.rule.exclude
+                        && old.rule.exclusions() == entry.rule.exclusions()
                 })
             })
         })
@@ -1658,9 +1697,7 @@ fn duplicate_made(root: &Path, after: &Rulebook) -> Option<(String, String)> {
         .into_iter()
         .filter_map(|candidate| match candidate.reason {
             crate::retire::Reason::Duplicate { of } => Some((candidate.rule, of)),
-            crate::retire::Reason::ScopeRot | crate::retire::Reason::FoughtNotFollowed { .. } => {
-                None
-            }
+            crate::retire::Reason::ScopeRot | crate::retire::Reason::FoughtNotFollowed(_) => None,
         })
         .collect::<Vec<_>>()
     };
@@ -2553,7 +2590,10 @@ fn rule_of(
         }
     }
     let paths = fields.paths.clone().unwrap_or(paths);
-    let exclude = fields.exclude.clone().map_or(exclude, Some);
+    let exclude = match fields.exclude.clone() {
+        Some(given) => Some(exclusions_after(given, exclude.as_deref(), current)?),
+        None => exclude,
+    };
     let mode = fields.mode.unwrap_or(mode);
     let when_flagged = fields.applied_to(when_flagged);
     let source = &source;
@@ -2688,6 +2728,43 @@ fn rule_of(
             error => format!("The rule is not valid: {error}"),
         })?;
     Ok(rule)
+}
+
+/// The exclusions a rule holds after an edit that gives them: one given with
+/// no reason keeps the reason and date `held` has for its glob. A date that
+/// is new to the rule is not yet past.
+fn exclusions_after(
+    given: Vec<Exclusion>,
+    held: Option<&[Exclusion]>,
+    current: Option<&Rule>,
+) -> Result<Vec<Exclusion>, String> {
+    let today = Date::today()?;
+    let after = keeping_reasons(given, held);
+    let kept = current.and_then(|rule| rule.exclude.as_deref());
+    if let Some((exclusion, until)) = after
+        .iter()
+        .filter(|entry| entry.expired(today) && !kept.is_some_and(|kept| kept.contains(entry)))
+        .find_map(|entry| Some((entry, entry.until?)))
+    {
+        return Err(format!(
+            "--exclude-until {until} for {} is already past (today is {today}); give a later date, or leave it out.",
+            exclusion.glob
+        ));
+    }
+    Ok(after)
+}
+
+/// `given`, each entry with no reason taking the one `held` has for its glob.
+fn keeping_reasons(given: Vec<Exclusion>, held: Option<&[Exclusion]>) -> Vec<Exclusion> {
+    given
+        .into_iter()
+        .map(|entry| {
+            held.filter(|_| entry.reason.is_none())
+                .and_then(|held| held.iter().find(|kept| kept.glob == entry.glob))
+                .cloned()
+                .unwrap_or(entry)
+        })
+        .collect()
 }
 
 /// The proof allowance a rule holds after an edit: the one given, or else
@@ -2956,8 +3033,8 @@ fn conflicts(
         "--exclude",
         fields
             .exclude
-            .as_ref()
-            .is_some_and(|value| Some(value) != exclude.as_ref()),
+            .clone()
+            .is_some_and(|value| Some(keeping_reasons(value, exclude.as_deref())) != *exclude),
     );
     clash("--mode", fields.mode.is_some_and(|value| value != *mode));
     clash(

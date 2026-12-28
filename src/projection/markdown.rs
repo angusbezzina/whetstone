@@ -352,7 +352,16 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
     } else {
         rule.exclude
             .iter()
-            .map(|p| format!("`{p}`"))
+            .map(|glob| {
+                match rule
+                    .exclusion_reasons
+                    .iter()
+                    .find(|entry| entry.glob == *glob)
+                {
+                    Some(entry) => format!("`{glob}`{}", &entry.line()[glob.len()..]),
+                    None => format!("`{glob}`"),
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };

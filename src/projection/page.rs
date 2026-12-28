@@ -618,6 +618,10 @@ pub struct RuleView {
     /// Git-derived over-time movement and live scope / inline suppression facts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trajectory: Option<super::trajectory::RuleTrajectory>,
+    /// Why, and until when, the rule excludes the paths it gives a reason
+    /// for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclusion_reasons: Vec<crate::domain::Exclusion>,
     /// `explain`, `fixtures` and `retire`: the terminal's way to do what the
     /// row offers.
     pub commands: Commands,
@@ -930,13 +934,8 @@ fn health(input: &PageInput<'_>, book: Option<&Rulebook>) -> Health {
                         crate::retire::Reason::ScopeRot => {
                             format!("{} reads no file", candidate.rule)
                         }
-                        crate::retire::Reason::FoughtNotFollowed { suppressions, held } => {
-                            format!(
-                                "{} is suppressed {} and held in {}",
-                                candidate.rule,
-                                crate::retire::counted(*suppressions, "time", "times"),
-                                crate::retire::counted(*held, "file", "files")
-                            )
+                        crate::retire::Reason::FoughtNotFollowed(fought) => {
+                            format!("{} {}", candidate.rule, fought.clause())
                         }
                     })
                     .collect::<Vec<_>>()
@@ -1480,6 +1479,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 proof_allowance: rule.proof_allowance.clone(),
                 review: super::decisions::Review::of(rule, input.today),
                 trajectory: input.trajectories.get(id).cloned(),
+                exclusion_reasons: rule.reasoned_exclusions(),
                 commands: Commands::from([
                     ("explain", format!("wh explain {id}")),
                     ("fixtures", crate::proof::rerun_command(id)),

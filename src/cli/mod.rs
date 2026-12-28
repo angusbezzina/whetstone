@@ -344,7 +344,9 @@ enum Command {
         /// `annotations` prints each flag as a GitHub workflow command
         /// (::error for must, ::warning for should), only on lines the change
         /// touched when --base is given; must flags outside them get one
-        /// ::error per rule that names where they are.
+        /// ::error per rule that names where they are. With --ci the last
+        /// lines are `whetstone/policy failed: <rule id>`, one per blocking
+        /// rule that flagged.
         #[arg(long, value_enum)]
         format: Option<CheckFormatArg>,
         /// Per-rule time bound in seconds (default 900).
@@ -844,6 +846,17 @@ pub fn run() -> i32 {
                             )
                         );
                         println!("{}", response.summary);
+                        // One stable line per rule, for the workflow to keep.
+                        for id in response.data["failed_must"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                        {
+                            println!(
+                                "whetstone/policy failed: {}",
+                                id.as_str().unwrap_or_default()
+                            );
+                        }
                     }
                     return response.state.exit_code();
                 }

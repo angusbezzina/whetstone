@@ -34,6 +34,20 @@ pub struct FlaggedCommitSample {
     pub outcome: &'static str,
 }
 
+/// Why a rule cannot be replayed over history.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NotReplayable {
+    /// A linter, a formatter, a rubric, or a test or validator that is not a
+    /// `whetstone/checks/` script.
+    EnforcerKind,
+    /// The script gave no verdict on any commit it was run over: it needs
+    /// more than the files a commit touched (tags, a base, other files).
+    CommandNotSelfContained,
+    /// The program the rule's command starts is not here.
+    ToolMissing,
+}
+
 /// Empirical backtest report for one rule across recent Git history.
 #[derive(Debug, Clone, Serialize)]
 pub struct HistoryReport {
@@ -46,7 +60,8 @@ pub struct HistoryReport {
     pub commits_inspected: usize,
     pub commits_in_scope: usize,
     pub commits_flagged: usize,
-    /// `commits_flagged / commits_in_scope`, or `None` when no commit touched files in scope.
+    /// The flagged share of the commits in scope that gave a verdict, or
+    /// `None` when none did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub historical_flag_rate: Option<f64>,
     /// Commits introducing a match that was later removed (not present on HEAD).
@@ -60,9 +75,19 @@ pub struct HistoryReport {
     /// not `samples` (capped, oldest first) still holds it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_flagged: Option<LastFlagged>,
+    /// Why the rule is not `replayable`, as a stable word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_replayable: Option<NotReplayable>,
+    /// Commits in scope at which the rule reached no verdict, which is
+    /// neither a flag nor a pass.
+    pub commits_no_verdict: usize,
+    /// The newest commit `commits_fixed_later` counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_fixed_later: Option<LastFlagged>,
 }
 
-/// The newest commit in a replay's window at which the rule flagged.
+/// One commit a replay names: the newest in its window at which the rule
+/// flagged, or whose flag a later commit fixed.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct LastFlagged {
     pub commit: String,
@@ -70,7 +95,52 @@ pub struct LastFlagged {
     pub subject: String,
 }
 
+impl LastFlagged {
+    fn at(commit: &CommitEntry) -> Self {
+        Self {
+            commit: commit.sha[..commit.sha.len().min(12)].to_string(),
+            at: commit.date.clone(),
+            subject: commit.subject.clone(),
+        }
+    }
+}
+
 impl HistoryReport {
+    /// A report that counts nothing yet, or nothing at all for the `reason`
+    /// given.
+    fn empty(id: &RecordId, rule: &Rule, requested: usize) -> Self {
+        Self {
+            rule: id.as_str().to_string(),
+            enforcer: rule.enforcer.kind(),
+            replayable: true,
+            reason: None,
+            commits_requested: requested,
+            commits_inspected: 0,
+            commits_in_scope: 0,
+            commits_flagged: 0,
+            historical_flag_rate: None,
+            commits_fixed_later: 0,
+            commits_survived_to_head: 0,
+            truncated: false,
+            duration_ms: 0,
+            samples: Vec::new(),
+            last_flagged: None,
+            not_replayable: None,
+            commits_no_verdict: 0,
+            last_fixed_later: None,
+        }
+    }
+
+    /// The report, saying why the rule cannot be replayed.
+    fn refused(self, why: NotReplayable, reason: String) -> Self {
+        Self {
+            replayable: false,
+            reason: Some(reason),
+            not_replayable: Some(why),
+            ..self
+        }
+    }
+
     pub fn summary_line(&self) -> String {
         if !self.replayable {
             return format!(
@@ -91,8 +161,12 @@ impl HistoryReport {
             .as_ref()
             .map(|last| format!(", last at {} ({})", short_sha(&last.commit), day(&last.at)))
             .unwrap_or_default();
+        let no_verdict = match self.commits_no_verdict {
+            0 => String::new(),
+            count => format!(", {count} gave no verdict"),
+        };
         format!(
-            "{}: {}/{} commits in scope, {}/{} flagged ({}){last}, {} fixed later, {} survived to HEAD ({} ms)",
+            "{}: {}/{} commits in scope, {}/{} flagged ({}){last}, {} fixed later, {} survived to HEAD{no_verdict} ({} ms)",
             self.rule,
             self.commits_in_scope,
             self.commits_inspected,
@@ -135,7 +209,7 @@ fn replay_rule_within(
 ) -> Result<HistoryReport, String> {
     let started = Instant::now();
     let requested = limit.clamp(1, MAX_HISTORY_COMMITS);
-    let enforcer_kind = rule.enforcer.kind();
+    let empty = HistoryReport::empty(id, rule, requested);
 
     if !rule.enforcer.runs_staged() {
         let reason = if rule.enforcer.is_rubric() {
@@ -145,47 +219,26 @@ fn replay_rule_within(
             )
         } else {
             format!(
-                "Git history replay applies only to content-pure AST and whetstone/checks/ script rules, not `{enforcer_kind}` enforcers (which depend on toolchain/build state). Run `wh check --rule {}` on the current tree or use `--base` on CI.",
+                "Git history replay applies only to content-pure AST and whetstone/checks/ script rules, not `{}` enforcers (which depend on toolchain/build state). Run `wh check --rule {}` on the current tree or use `--base` on CI.",
+                empty.enforcer,
                 id.as_str()
             )
         };
-        return Ok(HistoryReport {
-            rule: id.as_str().to_string(),
-            enforcer: enforcer_kind,
-            replayable: false,
-            reason: Some(reason),
-            commits_requested: requested,
-            commits_inspected: 0,
-            commits_in_scope: 0,
-            commits_flagged: 0,
-            historical_flag_rate: None,
-            commits_fixed_later: 0,
-            commits_survived_to_head: 0,
-            truncated: false,
-            duration_ms: started.elapsed().as_millis() as u64,
-            samples: Vec::new(),
-            last_flagged: None,
-        });
+        return Ok(empty.refused(NotReplayable::EnforcerKind, reason));
+    }
+
+    if let Err(error) = replayed_program(project_root, rule) {
+        return Ok(empty.refused(
+            NotReplayable::ToolMissing,
+            format!("Git history cannot be replayed: {error}"),
+        ));
     }
 
     let commits = recent_commits(project_root, requested)?;
     if commits.is_empty() {
         return Ok(HistoryReport {
-            rule: id.as_str().to_string(),
-            enforcer: enforcer_kind,
-            replayable: true,
             reason: Some("Repository has no commits on HEAD yet.".into()),
-            commits_requested: requested,
-            commits_inspected: 0,
-            commits_in_scope: 0,
-            commits_flagged: 0,
-            historical_flag_rate: None,
-            commits_fixed_later: 0,
-            commits_survived_to_head: 0,
-            truncated: false,
-            duration_ms: started.elapsed().as_millis() as u64,
-            samples: Vec::new(),
-            last_flagged: None,
+            ..empty
         });
     }
 
@@ -229,13 +282,13 @@ fn replay_rule_within(
             head_map.insert(path.clone(), bytes.clone());
         }
     }
-    let head_signatures: BTreeSet<(String, String)> = if head_map.is_empty() {
-        BTreeSet::new()
+    // `None` when the rule reaches no verdict there, so what became of a
+    // flag cannot be told.
+    let head_signatures: Option<BTreeSet<(String, String)>> = if head_map.is_empty() {
+        Some(BTreeSet::new())
     } else {
         eval_blobs(project_root, id, rule, head_map)?
-            .into_iter()
-            .map(failure_signature)
-            .collect()
+            .map(|failures| failures.into_iter().map(failure_signature).collect())
     };
 
     // Reconstruct per-commit blob maps in newest-first order, then evaluate oldest -> newest
@@ -262,6 +315,8 @@ fn replay_rule_within(
     let mut seen_signatures: BTreeSet<(String, String)> = BTreeSet::new();
     let mut samples: Vec<FlaggedCommitSample> = Vec::new();
     let mut last_flagged: Option<LastFlagged> = None;
+    let mut commits_no_verdict = 0usize;
+    let mut last_fixed_later: Option<LastFlagged> = None;
 
     // Walk oldest -> newest.
     for (commit, map) in per_commit_blobs.into_iter().rev() {
@@ -274,16 +329,15 @@ fn replay_rule_within(
             break;
         }
         commits_in_scope += 1;
-        let failures = eval_blobs(project_root, id, rule, map)?;
+        let Some(failures) = eval_blobs(project_root, id, rule, map)? else {
+            commits_no_verdict += 1;
+            continue;
+        };
         if failures.is_empty() {
             continue;
         }
         commits_flagged += 1;
-        last_flagged = Some(LastFlagged {
-            commit: commit.sha[..commit.sha.len().min(12)].to_string(),
-            at: commit.date.clone(),
-            subject: commit.subject.clone(),
-        });
+        last_flagged = Some(LastFlagged::at(commit));
         let sigs: BTreeSet<(String, String)> =
             failures.iter().cloned().map(failure_signature).collect();
         let newly_introduced: Vec<(String, String)> =
@@ -292,15 +346,19 @@ fn replay_rule_within(
 
         let outcome = if newly_introduced.is_empty() {
             "pre_existing"
-        } else if newly_introduced
-            .iter()
-            .any(|sig| head_signatures.contains(sig))
-        {
-            commits_survived_to_head += 1;
-            "survived_to_head"
         } else {
-            commits_fixed_later += 1;
-            "fixed_later"
+            match &head_signatures {
+                None => "no_verdict_at_head",
+                Some(head) if newly_introduced.iter().any(|sig| head.contains(sig)) => {
+                    commits_survived_to_head += 1;
+                    "survived_to_head"
+                }
+                Some(_) => {
+                    commits_fixed_later += 1;
+                    last_fixed_later = Some(LastFlagged::at(commit));
+                    "fixed_later"
+                }
+            }
         };
 
         if samples.len() < 20 {
@@ -314,26 +372,32 @@ fn replay_rule_within(
         }
     }
 
-    let historical_flag_rate =
-        (commits_in_scope > 0).then_some(commits_flagged as f64 / commits_in_scope as f64);
-
-    Ok(HistoryReport {
-        rule: id.as_str().to_string(),
-        enforcer: enforcer_kind,
-        replayable: true,
-        reason: None,
-        commits_requested: requested,
+    let judged = commits_in_scope - commits_no_verdict;
+    let report = HistoryReport {
         commits_inspected: commits.len(),
         commits_in_scope,
         commits_flagged,
-        historical_flag_rate,
+        historical_flag_rate: (judged > 0).then_some(commits_flagged as f64 / judged as f64),
         commits_fixed_later,
         commits_survived_to_head,
         truncated,
         duration_ms: started.elapsed().as_millis() as u64,
         samples,
         last_flagged,
-    })
+        commits_no_verdict,
+        last_fixed_later,
+        ..empty
+    };
+    if commits_no_verdict == 0 || judged > 0 {
+        return Ok(report);
+    }
+    Ok(report.refused(
+        NotReplayable::CommandNotSelfContained,
+        format!(
+            "The script reached no verdict at any of the {commits_no_verdict} commit(s) it was run over: a replay gives it only the files a commit touched, with no Git history. Run `wh check --rule {}` on the current tree instead.",
+            id.as_str()
+        ),
+    ))
 }
 
 /// How many commits `wh explain <rule>` and the dashboard's rule view replay
@@ -358,8 +422,13 @@ pub enum LastFlaggedNote {
         subject: String,
         commits_inspected: usize,
     },
-    /// An AST or script rule that flagged at none of the commits inspected.
-    NotFlagged { commits_inspected: usize },
+    /// An AST or script rule that flagged at none of the commits inspected;
+    /// `commits_no_verdict` of them gave no verdict.
+    NotFlagged {
+        commits_inspected: usize,
+        #[serde(skip_serializing_if = "is_zero")]
+        commits_no_verdict: usize,
+    },
     /// A `whetstone/checks/` script whose replay did not finish within
     /// `LAST_FLAGGED_SCRIPT_BUDGET`, so the window would be incomplete;
     /// `command` replays it in full.
@@ -380,9 +449,13 @@ impl LastFlaggedNote {
                 short_sha(commit),
                 day(at)
             ),
-            Self::NotFlagged { commits_inspected } => {
-                format!("Last flagged: {}.", not_in_last(*commits_inspected))
-            }
+            Self::NotFlagged {
+                commits_inspected,
+                commits_no_verdict,
+            } => format!(
+                "Last flagged: {}.",
+                not_in_last(*commits_inspected, *commits_no_verdict)
+            ),
             Self::NotReplayed { command } => {
                 format!("Last flagged: the script took too long to replay here; run {command}")
             }
@@ -390,13 +463,22 @@ impl LastFlaggedNote {
     }
 }
 
-/// `not in the last N commits`, singular for one.
-pub fn not_in_last(commits: usize) -> String {
-    if commits == 1 {
-        "not in the last commit".into()
+/// `not in the last N commits`, singular for one, and how many of them gave
+/// no verdict when any did.
+pub fn not_in_last(commits: usize, no_verdict: usize) -> String {
+    let mut text = if commits == 1 {
+        "not in the last commit".to_string()
     } else {
         format!("not in the last {commits} commits")
+    };
+    if no_verdict > 0 {
+        text.push_str(&format!(", {no_verdict} of which gave no verdict"));
     }
+    text
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// The first seven characters of a commit id.
@@ -409,52 +491,90 @@ fn day(at: &str) -> &str {
     at.get(..10).unwrap_or(at)
 }
 
-/// When `rule` last flagged in the last `LAST_FLAGGED_WINDOW` commits. An
-/// AST rule and a `whetstone/checks/` script rule are replayed (a script
-/// within `LAST_FLAGGED_SCRIPT_BUDGET`, else it gets the command that
-/// replays it); every other enforcer gets nothing. Nothing either outside a
-/// Git repository, in a shallow clone, without commits or when the replay
-/// fails. `wh explain <rule>` and the dashboard both call this, so they say
-/// the same thing.
-pub fn last_flagged(project_root: &Path, id: &RecordId, rule: &Rule) -> Option<LastFlaggedNote> {
-    last_flagged_within(project_root, id, rule, LAST_FLAGGED_SCRIPT_BUDGET)
+/// The commits a rule caught in the last `LAST_FLAGGED_WINDOW` commits: ones
+/// it flagged whose flag a later commit fixed.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Caught {
+    pub count: usize,
+    pub newest: Option<LastFlagged>,
+    /// How many commits were read: the count says nothing of older ones.
+    pub commits_inspected: usize,
 }
 
-/// [`last_flagged`] with the script budget given, so a test can force the
+/// What one replay of the last `LAST_FLAGGED_WINDOW` commits says of a rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Recent {
+    pub last_flagged: Option<LastFlaggedNote>,
+    /// `None` when the replay cannot say: the rule is not replayable or its
+    /// script did not finish in time.
+    pub caught: Option<Caught>,
+}
+
+/// When `rule` last flagged and what it caught in the last
+/// `LAST_FLAGGED_WINDOW` commits, from one replay. An AST rule and a
+/// `whetstone/checks/` script rule are replayed (a script within
+/// `LAST_FLAGGED_SCRIPT_BUDGET`, else it gets the command that replays it);
+/// every other enforcer gets nothing. Nothing either outside a Git
+/// repository, in a shallow clone, without commits or when the replay
+/// fails.
+pub fn recent(project_root: &Path, id: &RecordId, rule: &Rule) -> Recent {
+    recent_within(project_root, id, rule, LAST_FLAGGED_SCRIPT_BUDGET)
+}
+
+/// When `rule` last flagged ([`recent`]). `wh explain <rule>` and the
+/// dashboard both read it there, so they say the same thing.
+pub fn last_flagged(project_root: &Path, id: &RecordId, rule: &Rule) -> Option<LastFlaggedNote> {
+    recent(project_root, id, rule).last_flagged
+}
+
+/// [`recent`] with the script budget given, so a test can force the
 /// fallback without depending on timing.
-fn last_flagged_within(
+fn recent_within(
     project_root: &Path,
     id: &RecordId,
     rule: &Rule,
     script_budget: Duration,
-) -> Option<LastFlaggedNote> {
+) -> Recent {
     if !rule.enforcer.runs_staged() || !full_history(project_root) {
-        return None;
+        return Recent::default();
     }
-    let report =
-        replay_rule_within(project_root, id, rule, LAST_FLAGGED_WINDOW, script_budget).ok()?;
+    let Ok(report) = replay_rule_within(project_root, id, rule, LAST_FLAGGED_WINDOW, script_budget)
+    else {
+        return Recent::default();
+    };
     if report.truncated {
-        return Some(LastFlaggedNote::NotReplayed {
-            command: format!(
-                "wh check --rule {} --history {LAST_FLAGGED_WINDOW}",
-                id.as_str()
-            ),
-        });
+        return Recent {
+            last_flagged: Some(LastFlaggedNote::NotReplayed {
+                command: format!(
+                    "wh check --rule {} --history {LAST_FLAGGED_WINDOW}",
+                    id.as_str()
+                ),
+            }),
+            caught: None,
+        };
     }
     if !report.replayable || report.commits_inspected == 0 {
-        return None;
+        return Recent::default();
     }
-    Some(match report.last_flagged {
-        Some(last) => LastFlaggedNote::Flagged {
-            commit: last.commit,
-            at: last.at,
-            subject: last.subject,
+    Recent {
+        caught: Some(Caught {
+            count: report.commits_fixed_later,
+            newest: report.last_fixed_later,
             commits_inspected: report.commits_inspected,
-        },
-        None => LastFlaggedNote::NotFlagged {
-            commits_inspected: report.commits_inspected,
-        },
-    })
+        }),
+        last_flagged: Some(match report.last_flagged {
+            Some(last) => LastFlaggedNote::Flagged {
+                commit: last.commit,
+                at: last.at,
+                subject: last.subject,
+                commits_inspected: report.commits_inspected,
+            },
+            None => LastFlaggedNote::NotFlagged {
+                commits_inspected: report.commits_inspected,
+                commits_no_verdict: report.commits_no_verdict,
+            },
+        }),
+    }
 }
 
 /// Whether `project_root` is in a Git repository with its full history.
@@ -480,26 +600,46 @@ fn failure_signature(failure: ArtifactFailure) -> (String, String) {
     (path, failure.message.trim().to_string())
 }
 
+/// Whether the script a rule names and the program that starts it are here;
+/// an AST rule needs neither.
+fn replayed_program(project_root: &Path, rule: &Rule) -> Result<(), String> {
+    if let Some(script) = rule.enforcer.script() {
+        if !project_root.join(script).is_file() {
+            return Err(format!(
+                "The script {script} does not exist in the repository."
+            ));
+        }
+    }
+    let Some(command) = rule.enforcer.command() else {
+        return Ok(());
+    };
+    match crate::gates::parse_command(command)?.first() {
+        Some(argv) => crate::gates::resolve_program(project_root, &argv[0]).map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// What the rule flags in `blobs`, or `None` when it reaches no verdict.
 fn eval_blobs(
     project_root: &Path,
     id: &RecordId,
     rule: &Rule,
     blobs: BTreeMap<String, Vec<u8>>,
-) -> Result<Vec<ArtifactFailure>, String> {
+) -> Result<Option<Vec<ArtifactFailure>>, String> {
     match &rule.enforcer {
         Enforcer::Ast { query, language } => {
             let fileset = FileSet::from_contents(Source::Staged, blobs);
             let run = crate::gates::ast::run_query(&fileset, query, language.as_deref(), |path| {
                 rule.applies_to(path)
             })?;
-            Ok(run.failures)
+            Ok(Some(run.failures))
         }
         Enforcer::Validator { command } | Enforcer::Test { command }
             if rule.enforcer.is_script() =>
         {
             eval_script_on_blobs(project_root, id, command, &blobs)
         }
-        _ => Ok(Vec::new()),
+        _ => Ok(None),
     }
 }
 
@@ -532,10 +672,10 @@ fn eval_script_on_blobs(
     id: &RecordId,
     command: &str,
     blobs: &BTreeMap<String, Vec<u8>>,
-) -> Result<Vec<ArtifactFailure>, String> {
+) -> Result<Option<Vec<ArtifactFailure>>, String> {
     let sequences = crate::gates::parse_command(command)?;
     let Some(argv) = sequences.first() else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let scratch = ScratchDir::create()?;
     let mut paths_list = String::new();
@@ -588,10 +728,11 @@ fn eval_script_on_blobs(
                     .wait_with_output()
                     .map_err(|e| format!("reading script output failed: {e}"))?;
                 if status.success() {
-                    return Ok(Vec::new());
+                    return Ok(Some(Vec::new()));
                 }
-                if status.code() == Some(crate::gates::NO_VERDICT_EXIT) {
-                    return Ok(Vec::new());
+                // A script killed by a signal has no exit code and said nothing.
+                if matches!(status.code(), None | Some(crate::gates::NO_VERDICT_EXIT)) {
+                    return Ok(None);
                 }
                 let combined = format!(
                     "{}\n{}",
@@ -616,13 +757,13 @@ fn eval_script_on_blobs(
                         message: first_line,
                     });
                 }
-                return Ok(failures);
+                return Ok(Some(failures));
             }
             Ok(None) => {
                 if start.elapsed() > SCRIPT_PER_COMMIT_TIMEOUT {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -858,7 +999,9 @@ mod tests {
 
         let book = crate::rulebook::load(root).expect("rulebook");
         let entry = book.rules.first().expect("rule");
-        let fallback = last_flagged_within(root, &entry.id, &entry.rule, Duration::ZERO);
+        let recent = recent_within(root, &entry.id, &entry.rule, Duration::ZERO);
+        assert_eq!(recent.caught, None);
+        let fallback = recent.last_flagged;
         assert_eq!(
             fallback,
             Some(LastFlaggedNote::NotReplayed {
@@ -872,7 +1015,8 @@ mod tests {
         assert_eq!(
             last_flagged(root, &entry.id, &entry.rule),
             Some(LastFlaggedNote::NotFlagged {
-                commits_inspected: 1
+                commits_inspected: 1,
+                commits_no_verdict: 0,
             })
         );
     }

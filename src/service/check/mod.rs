@@ -27,6 +27,7 @@ use super::{
 };
 
 pub(crate) mod decisions;
+pub(crate) mod exclusions;
 pub(crate) mod findings;
 mod fixes;
 pub(crate) mod history;
@@ -346,6 +347,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         let mut response =
             proofs::fixtures_response(request_id, layout, &rulebook, &proving, jobs, today);
         proofs::attach_unproven(&mut response, &rulebook, &request, today);
+        exclusions::attach_expired(&mut response, &rulebook, &request, today);
         decisions::attach(&mut response, &rulebook, &request, today);
         return response;
     }
@@ -611,6 +613,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         attach_findings(&mut response, scan_findings.as_ref());
         attach_judgement(&mut response, &rulebook, &request, &selection);
         proofs::attach_unproven(&mut response, &rulebook, &request, today);
+        exclusions::attach_expired(&mut response, &rulebook, &request, today);
         decisions::attach(&mut response, &rulebook, &request, today);
         return response;
     }
@@ -735,6 +738,12 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         "rulebook": rulebook_json(&rulebook),
         "selection": selection_json(&request, &selection),
     });
+    if request.ci {
+        let failed = failed_must(&outcomes);
+        if !failed.is_empty() {
+            response.data["failed_must"] = json!(failed);
+        }
+    }
     if let Some(coverage) = &coverage {
         response.data["coverage"] = coverage_json(coverage);
     }
@@ -752,8 +761,20 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
     }
     slack::attach(&mut response, &selection.rules, &outcomes);
     proofs::attach_unproven(&mut response, &rulebook, &request, today);
+    exclusions::attach_expired(&mut response, &rulebook, &request, today);
     decisions::attach(&mut response, &rulebook, &request, today);
     response
+}
+
+/// The blocking rules (must, and tolerate above its count) that flagged the
+/// code, sorted. A rule that reached no verdict or lacks proof fails a check
+/// too, but caught nothing.
+fn failed_must(outcomes: &[GateOutcome]) -> BTreeSet<&str> {
+    outcomes
+        .iter()
+        .filter(|outcome| outcome.state == GateState::Fail && outcome.strength.blocks())
+        .map(|outcome| outcome.id.as_str())
+        .collect()
 }
 
 /// The breaks in the chain from principle to rule, as the envelope carries
