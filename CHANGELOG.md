@@ -9,6 +9,8 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-28
+
 ### Added
 
 - **Must rules without proof are named.** `wh check` lists each must rule
