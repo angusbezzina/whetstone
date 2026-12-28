@@ -141,6 +141,55 @@ pub fn rerun_command(id: &str) -> String {
     format!("wh check --fixtures --rule {id}")
 }
 
+/// The flags that give `rule` the kinds of example it has none of, in the
+/// form its enforcer runs: source text for an AST query, text at a path for
+/// a `whetstone/checks/` script, and a small project for any other command.
+/// `append` keeps the examples a rule in the rulebook has; fixture flags
+/// always replace them, so there both kinds are named.
+pub fn example_flags(rule: &Rule, append: bool) -> String {
+    let script = rule.enforcer.is_script();
+    let text = script || matches!(rule.enforcer, Enforcer::Ast { .. });
+    let missing = rule.missing_examples();
+    let kinds = [ExampleVerdict::Flag, ExampleVerdict::Pass]
+        .into_iter()
+        .filter(|kind| {
+            if text {
+                missing.is_empty() || missing.contains(kind)
+            } else {
+                append
+                    || !rule
+                        .examples
+                        .iter()
+                        .any(|example| example.expected == *kind && example.fixture.is_some())
+            }
+        });
+    let add = if append { "add-" } else { "" };
+    kinds
+        .map(|kind| {
+            let kind = verdict_label(kind);
+            if !text {
+                return format!("--{kind}-fixture '<directory it must {kind}>'");
+            }
+            let path = if script {
+                format!(" --{kind}-path '<file>'")
+            } else {
+                String::new()
+            };
+            format!("--{add}{kind}-example '<code it must {kind}>'{path}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The command that proves a rule in the rulebook: the kinds of example it
+/// has none of.
+pub fn prove_command(id: &str, rule: &Rule) -> String {
+    format!(
+        "wh change --kind rule --record-id {id} {}",
+        example_flags(rule, true)
+    )
+}
+
 /// Whether `example` can run against `rule`'s enforcer: every AST example
 /// can; a command rule's example needs a fixture directory, or a path for a
 /// script that reads `WH_PATHS`.

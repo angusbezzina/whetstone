@@ -11,6 +11,7 @@ use std::path::Path;
 use serde_json::json;
 
 use crate::compile::{self, Candidate};
+use crate::date::Date;
 use crate::domain::{
     Batch, Enforcer, ExampleVerdict, ProseSource, RecordId, Rule, RuleExample, RuleSource,
     RuleSourceKind, Strength, RULE_SCHEMA_V2,
@@ -18,10 +19,12 @@ use crate::domain::{
 use crate::layout::ProjectLayout;
 use crate::rulebook::{self, RuleEntry, Rulebook, RulebookError, RULEBOOK_PATH};
 
-use super::change::{draft, probes_json, rulebook_unreadable, Probed, Probing};
+use super::change::{
+    draft, given_allowance, probes_json, rulebook_unreadable, Probed, Probing, LACKS_PROOF,
+};
 use super::check::findings;
-use super::command_line::quote;
-use super::{ChangeKind, ChangeRequest, ServiceResponse, ServiceState};
+use super::command_line::{change_command, quote};
+use super::{AllowanceField, ChangeKind, ChangeRequest, RuleFields, ServiceResponse, ServiceState};
 
 /// Where the candidates came from, for rationales and provenance.
 struct Origin {
@@ -51,6 +54,7 @@ struct Tally {
     not_validatable: usize,
     needs_enforcer: usize,
     already_covered: usize,
+    lacks_proof: usize,
 }
 
 fn needs(request_id: String, question: String) -> ServiceResponse {
@@ -166,12 +170,17 @@ pub(super) fn compile(
     let page = &found[start - 1..end];
     let remaining = found.len() - end;
 
+    let allowance = match Date::today().and_then(|today| given_allowance(request, today)) {
+        Ok(allowance) => allowance,
+        Err(question) => return needs(request_id, question),
+    };
     let mut after = book.clone();
     let mut taken = BTreeSet::new();
     let mut tallies = inputs.iter().map(|_| Tally::default()).collect::<Vec<_>>();
     let mut drafts = Vec::new();
     let mut probes = Vec::new();
     let mut unvalidated = Vec::new();
+    let mut lacks_proof = Vec::new();
     let mut needs_enforcer = Vec::new();
     let mut already = Vec::new();
     for (index, candidate) in page {
@@ -245,6 +254,29 @@ pub(super) fn compile(
             tally.needs_enforcer += 1;
             continue;
         }
+        // A must rule without both examples is left out, not drafted: prose
+        // and a finding seldom show what the rule must pass.
+        if rule.lacks_proof() && allowance.is_none() {
+            lacks_proof.push(json!({
+                "file": origin.label,
+                "line": candidate.line,
+                "end_line": candidate.end_line,
+                "prose": candidate.prose,
+                "record_id": id.as_str(),
+                "strength": candidate.strength.label(),
+                "enforcer": rule.enforcer,
+                "inferred": candidate.inferred,
+                "paths": rule.paths,
+                "reason": LACKS_PROOF,
+                "next": draft_command(&id, &rule, origin),
+            }));
+            tally.lacks_proof += 1;
+            continue;
+        }
+        let rule = Rule {
+            proof_allowance: allowance.clone().filter(|_| rule.lacks_proof()),
+            ..rule
+        };
         let report = crate::probe::probe(layout, &id, &rule);
         let summary = json!({
             "file": origin.label,
@@ -285,6 +317,9 @@ pub(super) fn compile(
                 "needs_enforcer": tally.needs_enforcer,
                 "already_covered": tally.already_covered,
             });
+            if tally.lacks_proof > 0 {
+                entry["lacks_proof"] = json!(tally.lacks_proof);
+            }
             if let Some(why) = &input.skipped {
                 entry["skipped"] = json!(why);
             }
@@ -300,6 +335,12 @@ pub(super) fn compile(
         needs_enforcer.len(),
         already.len()
     );
+    if !lacks_proof.is_empty() {
+        summary.push_str(&format!(
+            " {} left out because {LACKS_PROOF} (data.lacks_proof[].next drafts each; --unproven-until <YYYY-MM-DD> --unproven-reason <why> lets them block unproven until then).",
+            lacks_proof.len()
+        ));
+    }
     if continue_command.is_some() {
         summary.push_str(&format!(
             " {remaining} more candidate(s) follow, from candidate {}: data.continue is the command that goes on.",
@@ -314,7 +355,7 @@ pub(super) fn compile(
         summary.push_str(&format!(" {skipped} file(s) skipped (data.files)."));
     }
     let data = |written: bool| {
-        json!({
+        let mut data = json!({
             "source": label,
             "path": RULEBOOK_PATH,
             "candidates": page.len(),
@@ -330,16 +371,27 @@ pub(super) fn compile(
             "already": already,
             "preview_only": request.preview,
             "written": written,
-        })
+        });
+        if !lacks_proof.is_empty() {
+            data["lacks_proof"] = json!(lacks_proof);
+        }
+        data
     };
     if drafts.is_empty() {
         let mut response =
             ServiceResponse::new(request_id, "change", ServiceState::NeedsInput, summary);
         response.blocking_questions =
             vec!["Name an enforcer for each rule that needs one, then draft it with wh change --kind rule.".into()];
-        if let Some(command) = &continue_command {
-            response.permitted_actions = vec![command.clone()];
+        if !lacks_proof.is_empty() {
+            response.blocking_questions.push(
+                "Give each rule left out for lack of proof a flag and a pass example (data.lacks_proof[].next).".into(),
+            );
         }
+        response.permitted_actions = lacks_proof
+            .iter()
+            .filter_map(|entry| entry["next"].as_str().map(str::to_owned))
+            .chain(continue_command.clone())
+            .collect();
         response.data = data(false);
         return response;
     }
@@ -351,6 +403,7 @@ pub(super) fn compile(
         Probing {
             allow_unvalidated: request.allow_unvalidated,
             known: &probes,
+            repeat: None,
         },
         summary.clone(),
         summary,
@@ -370,6 +423,33 @@ pub(super) fn compile(
     super::change::set_data(&mut response, data(!request.preview));
     response.data["probes"] = probes_json(&probed);
     response
+}
+
+/// The command that drafts a rule left out for lack of proof, with its
+/// missing examples to fill in.
+fn draft_command(id: &RecordId, rule: &Rule, origin: &Origin) -> Option<String> {
+    let reads_text = matches!(rule.enforcer, Enforcer::Ast { .. }) || rule.enforcer.is_script();
+    let command = change_command(&ChangeRequest {
+        kind: Some(ChangeKind::Rule),
+        record_id: Some(id.as_str().to_string()),
+        content: Some(rule.statement.clone()),
+        rationale: Some(rule.rationale.clone()),
+        source_prose: (origin.kind == RuleSourceKind::Prose && origin.label != GIVEN_TEXT)
+            .then(|| rule.source.reference.clone())
+            .flatten(),
+        rule: Some(Box::new(RuleFields {
+            strength: Some(rule.strength),
+            enforcer: Some(rule.enforcer.clone()),
+            paths: (!rule.paths.is_empty()).then(|| rule.paths.clone()),
+            examples: (reads_text && !rule.examples.is_empty()).then(|| rule.examples.clone()),
+            ..RuleFields::default()
+        })),
+        ..ChangeRequest::default()
+    })?;
+    Some(format!(
+        "{command} {}",
+        crate::proof::example_flags(rule, false)
+    ))
 }
 
 /// A candidate that needs an enforcer, or (with `suggested`) whose
@@ -470,6 +550,18 @@ fn continue_command(request: &ChangeRequest, start: usize) -> String {
     }
     if request.allow_unvalidated {
         command.push("--allow-unvalidated".into());
+    }
+    if let Some(AllowanceField::Given(allowance)) = request
+        .rule
+        .as_deref()
+        .and_then(|fields| fields.proof_allowance.as_ref())
+    {
+        command.extend([
+            "--unproven-until".into(),
+            allowance.until.to_string(),
+            "--unproven-reason".into(),
+            quote(&allowance.reason),
+        ]);
     }
     if request.preview {
         command.push("--preview".into());
@@ -656,6 +748,7 @@ fn rule_of(candidate: &Candidate, enforcer: Enforcer, origin: &Origin) -> Rule {
     Rule {
         schema: RULE_SCHEMA_V2.into(),
         tolerated: None,
+        proof_allowance: None,
         campaign: None,
         statement: statement.clone(),
         rationale: match origin.kind {

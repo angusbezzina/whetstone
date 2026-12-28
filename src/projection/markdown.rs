@@ -417,6 +417,9 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
             let _ = writeln!(out, "  - Unsure (`{target}`): {}", unsure.reason);
         }
     }
+    if let Some(allowance) = &rule.proof_allowance {
+        let _ = writeln!(out, "  - {}", allowance.line());
+    }
     if let Some(trajectory) = &rule.trajectory {
         let _ = writeln!(out, "  - Trajectory: {}", trajectory.summary_line());
     }

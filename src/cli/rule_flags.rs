@@ -8,9 +8,11 @@ use clap::{Args, ValueEnum};
 
 use crate::domain::{
     AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict, Measure,
-    OrDefault, RecordId, RuleExample, RuleMode, Strength, Unsure, YieldsTo,
+    OrDefault, ProofAllowance, RecordId, RuleExample, RuleMode, Strength, Unsure, YieldsTo,
 };
-use crate::service::{BatchField, CriterionExampleAppend, HierarchyFields, RuleFields};
+use crate::service::{
+    AllowanceField, BatchField, CriterionExampleAppend, HierarchyFields, RuleFields,
+};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(super) enum StrengthArg {
@@ -484,6 +486,51 @@ pub(super) struct RuleFlags {
     /// For a command rule: a directory the command must pass (repeatable).
     #[arg(long = "pass-fixture", value_name = "DIR", help_heading = "Examples")]
     pass_fixtures: Vec<String>,
+    /// The last day a must rule may block without a flag and a pass example
+    /// (YYYY-MM-DD, in the future), with the reason in --unproven-reason;
+    /// `none` clears the one the rule holds. With no --kind and no
+    /// --record-id, it goes to every must rule that lacks proof and has no
+    /// allowance.
+    #[arg(
+        long,
+        value_name = "DATE|none",
+        conflicts_with_all = ["accept", "withdraw", "retire", "export_pack", "require_served"],
+        help_heading = "Examples"
+    )]
+    unproven_until: Option<String>,
+    /// With --unproven-until: why, in one line, the rule blocks before its
+    /// examples prove it.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        requires = "unproven_until",
+        help_heading = "Examples"
+    )]
+    unproven_reason: Option<String>,
+}
+
+/// The proof allowance `--unproven-until` and `--unproven-reason` give.
+fn allowance(
+    until: Option<&str>,
+    reason: Option<String>,
+) -> Result<Option<AllowanceField>, String> {
+    match (until.map(str::trim), reason) {
+        (None, _) => Ok(None),
+        (Some("none"), None) => Ok(Some(AllowanceField::CLEARED)),
+        (Some("none"), Some(_)) => Err(
+            "--unproven-until none clears the allowance, so it takes no --unproven-reason.".into(),
+        ),
+        (Some(_), None) => Err(
+            "--unproven-until needs --unproven-reason <TEXT>: why the rule blocks before its examples prove it."
+                .into(),
+        ),
+        (Some(until), Some(reason)) => Ok(Some(AllowanceField::Given(ProofAllowance {
+            until: until
+                .parse()
+                .map_err(|error| format!("--unproven-until: {error}."))?,
+            reason: reason.trim().to_string(),
+        }))),
+    }
 }
 
 fn text_or_file(value: &str) -> Result<String, String> {
@@ -756,6 +803,7 @@ impl RuleFlags {
                 reason: self.unsure_reason.clone().unwrap_or_default(),
             }]
         });
+        let proof_allowance = allowance(self.unproven_until.as_deref(), self.unproven_reason)?;
         let fields = RuleFields {
             strength: self.strength.map(|strength| match strength {
                 StrengthArg::Must => Strength::Must,
@@ -801,6 +849,7 @@ impl RuleFlags {
             add_examples,
             add_criterion_examples: (!add_criterion_examples.is_empty())
                 .then_some(add_criterion_examples),
+            proof_allowance,
         };
         Ok((!fields.is_empty()).then_some(fields))
     }

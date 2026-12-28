@@ -170,6 +170,16 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
             "unsure": [{"paths": ["tests/**"], "exclude": ["tests/golden/**"], "matching": "fixture", "reason": "fixtures may flag"}]
         }
     });
+    // Only a must rule holds an allowance, and only a tolerate rule a count.
+    let unproven_rule = json!({
+        "id": "rule.unproven",
+        "statement": "It blocks before it is proven.",
+        "rationale": "The schema and the reader agree.",
+        "strength": "must",
+        "enforcer": {"kind": "test", "command": "cargo test"},
+        "proof_allowance": {"until": "2027-01-31", "reason": "Fixtures follow."},
+        "source": {"kind": "owner"}
+    });
     let full_principle = json!({
         "id": "principle.prove-it-works",
         "statement": "Prove it works.",
@@ -195,7 +205,7 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
             {"id": "security", "owners": ["@sec-a", "@sec-b"], "statement": "How the code stays safe."}
         ],
         "principles": [full_principle, ship],
-        "rules": [full_rule],
+        "rules": [full_rule, unproven_rule],
         "retired": [{"id": "rule.retired", "reason": "Superseded by rule.full."}],
         "require_served": true
     });
@@ -238,7 +248,14 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
     ];
     let mut rule_properties = keys(&defs["rule"]["properties"]);
     rule_properties.retain(|key| !flat.iter().any(|(name, _)| name == key));
-    assert_eq!(rule_properties, keys(&book["rules"][0]));
+    assert_eq!(
+        rule_properties,
+        &keys(&book["rules"][0]) | &keys(&book["rules"][1])
+    );
+    assert_eq!(
+        keys(&defs["proof_allowance"]["properties"]),
+        keys(&book["rules"][1]["proof_allowance"])
+    );
     assert_eq!(
         keys(&defs["when_flagged"]["properties"]),
         keys(&book["rules"][0]["when_flagged"])

@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::{
-    ActorKind, AgentReach, EditBudget, Enforcer, OrDefault, RuleExample, RuleSource, Strength,
-    WhenFlagged,
+    ActorKind, AgentReach, EditBudget, Enforcer, OrDefault, ProofAllowance, RuleExample,
+    RuleSource, Strength, WhenFlagged,
 };
 use crate::layout::{LayoutError, ProjectLayout};
 
@@ -307,6 +307,29 @@ pub struct RuleFields {
     pub add_examples: Option<Vec<RuleExample>>,
     /// Examples to append onto specific criteria of an existing soft rubric.
     pub add_criterion_examples: Option<Vec<CriterionExampleAppend>>,
+    /// How long a must rule may block without proof, or `none` to clear it.
+    /// Alone, with no rule named, it goes to every must rule that lacks
+    /// proof and has none.
+    pub proof_allowance: Option<AllowanceField>,
+}
+
+/// An edit's proof allowance: one to hold, or `none` to clear the one held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AllowanceField {
+    Given(ProofAllowance),
+    Cleared(NoneWord),
+}
+
+/// The word `none` in an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoneWord {
+    None,
+}
+
+impl AllowanceField {
+    pub const CLEARED: Self = Self::Cleared(NoneWord::None);
 }
 
 impl RuleFields {
@@ -468,7 +491,7 @@ pub struct ChangeRequest {
     /// it (`agent_reason`); a refusal quotes it.
     pub agent_reason: Option<String>,
     /// Write a rule even when its probe says the enforcer cannot be checked
-    /// on this repository.
+    /// on this repository. It never waives a must rule's proof.
     pub allow_unvalidated: bool,
     /// The principle the rule serves, by a principle id held in the
     /// rulebook; written as the rule's source.

@@ -1368,6 +1368,16 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
             Span::styled(pad_right("Test Cases", LABEL_W), theme.bold()),
             Span::styled(ex_summary, ex_style),
         ]));
+        if let Some(allowance) = &r.proof_allowance {
+            push_wrapped_styled_prefix(
+                &mut lines,
+                &allowance.line(),
+                value_w,
+                Span::raw(format!("  {}", pad_right("", LABEL_W))),
+                Span::raw(format!("  {}", pad_right("", LABEL_W))),
+                theme.dim(),
+            );
+        }
 
         if let Some(proof) = &r.proof {
             let status_col = 8usize;

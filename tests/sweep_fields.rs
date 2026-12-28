@@ -189,6 +189,10 @@ fn a_rules_sweep_fields_are_set_through_change_into_the_rulebook() {
     ] {
         let mut definition = rule(strength, None);
         definition["paths"] = json!([paths]);
+        definition["examples"] = json!([
+            {"input": "print(1)\n", "expected": "flag", "reason": "It prints."},
+            {"input": "x = 1\n", "expected": "pass", "reason": "It does not."},
+        ]);
         let drafted = draft_rule(root, id, "Print is a smell.", definition);
         assert_eq!(drafted["state"], "success", "{drafted}");
     }

@@ -671,8 +671,8 @@ fn rule_definitions_hold_one_strength_and_one_enforcer() {
         "Keep project work aligned.",
     ]);
     let rulebook = std::fs::read(repo.root.join("whetstone/rulebook.json")).expect("rulebook");
-    let preview = |request_id: &str, definition: &str| {
-        repo.wh(&[
+    let preview = |request_id: &str, definition: &str, extra: &[&str]| {
+        let mut args = vec![
             "change",
             "--request-id",
             request_id,
@@ -689,7 +689,9 @@ fn rule_definitions_hold_one_strength_and_one_enforcer() {
             "--preview",
             // The shape of the definition is under test, not the probe.
             "--allow-unvalidated",
-        ])
+        ];
+        args.extend_from_slice(extra);
+        repo.wh(&args)
     };
     let enforcers = [
         r#"{"kind":"ast","query":"(identifier) @match","language":"python"}"#,
@@ -702,7 +704,11 @@ fn rule_definitions_hold_one_strength_and_one_enforcer() {
         for (offset, enforcer) in enforcers.iter().enumerate() {
             let definition =
                 format!(r#"{{"type":"rule","strength":"{strength}","enforcer":{enforcer}}}"#);
-            let output = preview(&format!("family-{index}-{offset}"), &definition);
+            let output = preview(
+                &format!("family-{index}-{offset}"),
+                &definition,
+                if strength == "must" { &UNPROVEN } else { &[] },
+            );
             assert_eq!(
                 output.status.code(),
                 Some(5),
@@ -767,7 +773,7 @@ fn rule_definitions_hold_one_strength_and_one_enforcer() {
     .enumerate()
     {
         let definition = format!(r#"{{"type":"rule","strength":"must","enforcer":{enforcer}}}"#);
-        let output = preview(&format!("invalid-{index}"), &definition);
+        let output = preview(&format!("invalid-{index}"), &definition, &[]);
         assert_eq!(output.status.code(), Some(6), "{enforcer} was accepted");
         assert_eq!(json(&output)["state"], "needs_input");
     }
@@ -996,6 +1002,15 @@ fn a_check_of_only_should_rules_lists_the_flag() {
     );
 }
 
+/// Leave for a must rule without examples to block, for tests about
+/// something else.
+const UNPROVEN: [&str; 4] = [
+    "--unproven-until",
+    "9999-12-31",
+    "--unproven-reason",
+    "Not what is tested.",
+];
+
 const UNWRAP_QUERY: &str = r#"((call_expression function: (field_expression field: (field_identifier) @method)) @match (#eq? @method \"unwrap\"))"#;
 
 /// Draft `rule.probed` with this definition through `wh change`.
@@ -1031,7 +1046,7 @@ fn every_rule_is_probed_before_it_is_written_and_what_cannot_be_checked_here_is_
     let matching = format!(
         r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"ast","query":"{UNWRAP_QUERY}","language":"rust"}},"paths":["src/**"]}}"#
     );
-    let shown = draft_probed(&repo, &matching, &["--preview"]);
+    let shown = draft_probed(&repo, &matching, &[&UNPROVEN[..], &["--preview"]].concat());
     assert_eq!(shown["state"], "needs_decision", "{shown}");
     let report = &shown["data"]["probes"][0]["probe"];
     assert_eq!(shown["data"]["probes"][0]["record_id"], "rule.probed");
@@ -1088,7 +1103,7 @@ fn every_rule_is_probed_before_it_is_written_and_what_cannot_be_checked_here_is_
     }
 
     // The matching rule is written, with its probe.
-    let written = draft_probed(&repo, &matching, &[]);
+    let written = draft_probed(&repo, &matching, &UNPROVEN);
     assert_eq!(written["state"], "success", "{written}");
     assert_eq!(written["data"]["probes"][0]["probe"]["matched"], 1);
     assert!(written["summary"]
@@ -1113,11 +1128,15 @@ fn every_rule_is_probed_before_it_is_written_and_what_cannot_be_checked_here_is_
     assert_eq!(reworded["state"], "success", "{reworded}");
     assert_eq!(reworded["data"]["probes"], serde_json::json!([]));
 
-    // With --allow-unvalidated a rule that cannot be checked here is written.
+    // With --allow-unvalidated, and an allowance to block unproven, a rule that cannot be checked here is written.
     let empty = format!(
         r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"ast","query":"{UNWRAP_QUERY}"}},"paths":["lib/**"]}}"#
     );
-    let allowed = draft_probed(&repo, &empty, &["--allow-unvalidated"]);
+    let allowed = draft_probed(
+        &repo,
+        &empty,
+        &[&UNPROVEN[..], &["--allow-unvalidated"]].concat(),
+    );
     assert_eq!(allowed["state"], "success", "{allowed}");
     assert_eq!(allowed["data"]["probes"][0]["probe"]["validatable"], false);
 }
@@ -1721,14 +1740,26 @@ fn prose_compiles_into_probed_drafts_and_candidates_that_need_an_enforcer() {
     let before = repo.rulebook().expect("rulebook");
 
     // A preview shows everything and writes nothing.
-    let preview = repo.wh_json(&["change", "--from-file", "CONTRIBUTING.md", "--preview"]);
+    let preview = repo.wh_json(
+        &[
+            &["change", "--from-file", "CONTRIBUTING.md", "--preview"],
+            &UNPROVEN[..],
+        ]
+        .concat(),
+    );
     assert_eq!(preview["state"], "needs_decision", "{preview}");
     assert_eq!(preview["data"]["candidates"], 6, "{preview}");
     assert_eq!(preview["data"]["written"], false);
     assert_eq!(preview["data"]["drafts"].as_array().map(Vec::len), Some(3));
     assert_eq!(repo.rulebook().expect("rulebook"), before);
 
-    let compiled = repo.wh_json(&["change", "--kind", "rule", "--from-file", "CONTRIBUTING.md"]);
+    let compiled = repo.wh_json(
+        &[
+            &["change", "--kind", "rule", "--from-file", "CONTRIBUTING.md"],
+            &UNPROVEN[..],
+        ]
+        .concat(),
+    );
     assert_eq!(compiled["state"], "success", "{compiled}");
     let data = &compiled["data"];
     let drafts = data["drafts"].as_array().expect("drafts");
@@ -1835,11 +1866,16 @@ fn a_recurring_finding_becomes_a_must_draft_with_the_flagged_line_as_its_example
         "--from-finding",
         "rule.unwrap-advice@src/core/main.rs:3",
         "--preview",
+        "--unproven-until",
+        "9999-12-31",
+        "--unproven-reason",
+        "A pass example follows.",
     ]);
     assert_eq!(located["state"], "needs_decision", "{located}");
     assert_eq!(located["data"]["drafts"][0]["probe"]["validatable"], true);
 
-    let drafted = repo.wh_json(&["change", "--from-finding", &fingerprint]);
+    let drafted =
+        repo.wh_json(&[&["change", "--from-finding", &fingerprint], &UNPROVEN[..]].concat());
     assert_eq!(drafted["state"], "success", "{drafted}");
     let draft = &drafted["data"]["drafts"][0];
     assert_eq!(draft["strength"], "must");
@@ -1932,6 +1968,10 @@ fn the_dashboard_shows_where_the_rulebook_is_thin_and_exports_a_static_page() {
         "A panic is not an error message.",
         "--definition",
         &rust,
+        "--unproven-until",
+        "9999-12-31",
+        "--unproven-reason",
+        "Not what is tested.",
     ]);
     let dead = format!(
         r#"{{"type":"rule","strength":"should","enforcer":{{"kind":"ast","query":"{UNWRAP_QUERY}","language":"rust"}},"paths":["lib/**"]}}"#

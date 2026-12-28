@@ -268,6 +268,9 @@
             "$ref": "#/$defs/rule_example"
           }
         },
+        "proof_allowance": {
+          "$ref": "#/$defs/proof_allowance"
+        },
         "source": {
           "$ref": "#/$defs/rule_source"
         },
@@ -649,6 +652,28 @@
           "description": "Soft validation: 3 to 7 yes/no questions a host judges. Its proof state is judged_by_host; it never passes or blocks a check."
         }
       ]
+    },
+    "proof_allowance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "until",
+        "reason"
+      ],
+      "description": "For a must rule, and only for one: its leave to block without both a flag and a pass example. wh change drops it when the rule has both.",
+      "properties": {
+        "until": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "The last day it holds, a calendar date written YYYY-MM-DD; after it wh check --ci fails."
+        },
+        "reason": {
+          "$ref": "#/$defs/nonempty",
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$",
+          "description": "One line of at most 200 bytes: why the rule blocks before its examples prove it."
+        }
+      }
     },
     "rule_example": {
       "type": "object",

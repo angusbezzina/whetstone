@@ -9,6 +9,10 @@ use serde_json::{json, Value};
 use whetstone::domain::ActorKind;
 use whetstone::service::{ChangeRequest, CommandService, ServiceRequest};
 
+/// What proves the unwrap rule, and what a command rule says of itself: a
+/// must rule travels only with both kinds of example.
+const EXAMPLES: &str = r#"[{"input":"fn f(x: Option<u8>) { x.unwrap(); }\n","expected":"flag","reason":"It panics."},{"input":"fn f() {}\n","expected":"pass","reason":"Nothing to flag."}]"#;
+
 const UNWRAP_QUERY: &str = r#"((call_expression function: (field_expression field: (field_identifier) @method)) @match (#eq? @method \"unwrap\"))"#;
 
 struct Repo {
@@ -140,7 +144,7 @@ impl Repo {
 fn a_pack_round_trips_as_drafts_a_person_accepts_and_a_changed_pack_is_refused() {
     let a = Repo::new(&[("src/main.rs", "fn main() {}\n")]);
     let unwrap = format!(
-        r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"ast","query":"{UNWRAP_QUERY}","language":"rust"}},"paths":["src/**"]}}"#
+        r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"ast","query":"{UNWRAP_QUERY}","language":"rust"}},"paths":["src/**"],"examples":{EXAMPLES}}}"#
     );
     assert_eq!(a.rule("rule.no-unwrap", &unwrap)["state"], "success");
     assert_eq!(a.wh(&["change", "--accept"])["state"], "success");
@@ -639,7 +643,7 @@ fn a_pack_rule_whose_check_the_rulebook_already_runs_is_skipped_by_name() {
     // another id.
     let own = repo.rule(
         "rule.tests-pass",
-        r#"{"type":"rule","strength":"must","enforcer":{"kind":"test","command":"cargo test"}}"#,
+        &format!(r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"test","command":"cargo test"}},"examples":{EXAMPLES}}}"#),
     );
     assert_eq!(own["state"], "success", "{own}");
 
@@ -717,7 +721,7 @@ fn source_repository() -> Repo {
     ]);
     assert_eq!(picked["state"], "success", "{picked}");
     let ast = format!(
-        r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"ast","query":"{UNWRAP_QUERY}","language":"rust"}},"paths":["apps/web/src/**"]}}"#
+        r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"ast","query":"{UNWRAP_QUERY}","language":"rust"}},"paths":["apps/web/src/**"],"examples":{EXAMPLES}}}"#
     );
     let written = repo.wh(&[
         "change",
@@ -735,7 +739,9 @@ fn source_repository() -> Repo {
         "principle.ship-small",
     ]);
     assert_eq!(written["state"], "success", "{written}");
-    let script = r#"{"type":"rule","strength":"must","enforcer":{"kind":"validator","command":"sh scripts/check.sh"},"paths":["apps/web/src/**"]}"#;
+    let script = &format!(
+        r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"validator","command":"sh scripts/check.sh"}},"paths":["apps/web/src/**"],"examples":{EXAMPLES}}}"#
+    );
     let written = repo.wh(&[
         "change",
         "--kind",
@@ -1595,7 +1601,7 @@ fn a_must_rule_that_fails_with_no_location_is_named_and_a_missing_file_refused()
         ("rule.no-script", "node scripts/gone.mjs"),
     ] {
         let definition = format!(
-            r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"validator","command":"{command}"}}}}"#
+            r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"validator","command":"{command}"}},"examples":{EXAMPLES}}}"#
         );
         source.wh(&[
             "change",

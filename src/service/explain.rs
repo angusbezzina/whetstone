@@ -191,7 +191,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     let proof = crate::proof::read(&layout, &entry.id, rule, entry.digest.as_str());
     let (mechanism, command) = crate::gates::mechanism_label(rule);
     let flagged = book.when_flagged(rule);
-    let rule_json = json!({
+    let mut rule_json = json!({
         "id": rule_id,
         "digest": entry.digest,
         "lifecycle": lifecycle,
@@ -226,6 +226,9 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "suppression_count": trajectory.suppression_count,
         "trajectory": trajectory,
     });
+    if let Some(allowance) = &rule.proof_allowance {
+        rule_json["proof_allowance"] = json!(allowance);
+    }
     let chain = crate::projection::brief::chain(&book, rule);
     let trajectory_text = format!(
         "Trajectory: {}\n{}{}",
@@ -245,6 +248,17 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         principle.as_ref(),
         &decisions,
     ) + &proof_text(&proof)
+        + &rule
+            .proof_allowance
+            .as_ref()
+            .map(|allowance| {
+                format!(
+                    "{}\nProve it: {}\n",
+                    allowance.line(),
+                    crate::proof::prove_command(&rule_id, rule)
+                )
+            })
+            .unwrap_or_default()
         + &trajectory_text
         + &chain_text(&chain);
     let mut response = ServiceResponse::new(

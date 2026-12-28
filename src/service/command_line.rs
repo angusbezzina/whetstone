@@ -4,7 +4,7 @@
 
 use crate::domain::{AgentReach, EditBudget, Enforcer, ExampleVerdict, RuleExample, RuleMode};
 
-use super::{BatchField, ChangeDefinition, ChangeKind, ChangeRequest, RuleFields};
+use super::{AllowanceField, BatchField, ChangeDefinition, ChangeKind, ChangeRequest, RuleFields};
 
 /// Quote `value` for a POSIX shell: plain words stay as they are, anything
 /// else is single-quoted.
@@ -309,6 +309,18 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
             args.push(format!("--{kind}"));
             args.push(quote(&value));
         }
+    }
+    match &fields.proof_allowance {
+        Some(AllowanceField::Given(allowance)) => args.extend([
+            "--unproven-until".into(),
+            allowance.until.to_string(),
+            "--unproven-reason".into(),
+            quote(&allowance.reason),
+        ]),
+        Some(AllowanceField::Cleared(_)) => {
+            args.extend(["--unproven-until".into(), "none".into()]);
+        }
+        None => {}
     }
     Some(())
 }

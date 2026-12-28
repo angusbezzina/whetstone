@@ -575,6 +575,9 @@ pub struct RuleView {
     /// run as the page is read; a command rule's come from its last
     /// evidence and are `not_run` without it.
     pub proof: Option<crate::proof::FixtureReport>,
+    /// How long the rule may block before its examples prove it, and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof_allowance: Option<crate::domain::ProofAllowance>,
     /// Git-derived over-time movement and live scope / inline suppression facts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trajectory: Option<super::trajectory::RuleTrajectory>,
@@ -1434,6 +1437,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 history: events(id),
                 edit: rule_edit(id, rule),
                 proof: input.proofs.get(id).cloned(),
+                proof_allowance: rule.proof_allowance.clone(),
                 trajectory: input.trajectories.get(id).cloned(),
                 commands: Commands::from([
                     ("explain", format!("wh explain {id}")),

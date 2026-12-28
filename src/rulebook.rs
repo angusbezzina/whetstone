@@ -19,8 +19,9 @@ use sha2::{Digest, Sha256};
 
 use crate::domain::{
     Campaign, CampaignStatus, Category, ContentDigest, DomainError, Enforcer, FlagDefaults,
-    Measure, Principle, PrincipleSource, Purpose, RecordId, Resolved, Rule, RuleExample, RuleMode,
-    RuleSource, RuleSourceKind, Strength, WhenFlagged, YieldsTo, RULE_SCHEMA_V2,
+    Measure, Principle, PrincipleSource, ProofAllowance, Purpose, RecordId, Resolved, Rule,
+    RuleExample, RuleMode, RuleSource, RuleSourceKind, Strength, WhenFlagged, YieldsTo,
+    RULE_SCHEMA_V2,
 };
 
 pub const RULEBOOK_SCHEMA: &str = "whetstone.rulebook.v1";
@@ -428,6 +429,8 @@ struct RuleFile {
     enforcer: Enforcer,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     examples: Vec<RuleExample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proof_allowance: Option<ProofAllowance>,
     source: RuleSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     campaign: Option<RecordId>,
@@ -453,6 +456,7 @@ impl RuleFile {
             tolerated: self.tolerated,
             enforcer: self.enforcer,
             examples: self.examples,
+            proof_allowance: self.proof_allowance,
             source: self.source,
             campaign: self.campaign,
             paths: self.paths,
@@ -471,6 +475,7 @@ impl RuleFile {
             tolerated: rule.tolerated,
             enforcer: rule.enforcer.clone(),
             examples: rule.examples.clone(),
+            proof_allowance: rule.proof_allowance.clone(),
             source: rule.source.clone(),
             campaign: rule.campaign.clone(),
             paths: rule.paths.clone(),

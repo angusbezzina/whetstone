@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{require_text, safe_relative_path, DomainError};
+use crate::date::Date;
 
 pub const RULE_SCHEMA_V2: &str = "whetstone.rule.v2";
 pub const MAX_RULE_EXAMPLES: usize = 32;
@@ -249,6 +250,42 @@ pub struct RuleExample {
     /// the example's actual verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixture: Option<String>,
+}
+
+const MAX_ALLOWANCE_REASON: usize = 200;
+
+/// A must rule's leave to block without proof: until when, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProofAllowance {
+    /// The last day it holds.
+    pub until: Date,
+    /// One line: why the rule blocks before its examples prove it.
+    pub reason: String,
+}
+
+impl ProofAllowance {
+    /// The allowance in words.
+    pub fn line(&self) -> String {
+        format!("May block unproven until {}: {}", self.until, self.reason)
+    }
+
+    pub fn expired(&self, today: Date) -> bool {
+        self.until < today
+    }
+
+    fn validate(&self) -> Result<(), DomainError> {
+        let reason = self.reason.trim();
+        if reason.is_empty()
+            || self.reason.len() > MAX_ALLOWANCE_REASON
+            || self.reason.contains(['\n', '\r'])
+        {
+            return Err(DomainError::InvalidField(
+                "a proof_allowance reason is one line of at most 200 bytes",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -838,6 +875,9 @@ pub struct Rule {
     pub enforcer: Enforcer,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<RuleExample>,
+    /// For a must rule: how long it may block before its examples prove it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof_allowance: Option<ProofAllowance>,
     pub source: RuleSource,
     /// The campaign the rule serves: one the rulebook holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -926,6 +966,14 @@ impl Rule {
                 ));
             }
         }
+        if let Some(allowance) = &self.proof_allowance {
+            if self.strength != Strength::Must {
+                return Err(DomainError::InvalidField(
+                    "only a must rule carries a proof_allowance",
+                ));
+            }
+            allowance.validate()?;
+        }
         if self.examples.len() > MAX_RULE_EXAMPLES {
             return Err(DomainError::InvalidField("a rule has at most 32 examples"));
         }
@@ -965,6 +1013,37 @@ impl Rule {
             require_text(reference)?;
         }
         self.when_flagged.validate()
+    }
+
+    /// Whether the rule blocks with nothing to show that it can tell a break
+    /// from its absence: a must rule a tool checks, without both a flag and a
+    /// pass example. Whether the examples it has behave is
+    /// [`crate::proof`]'s to say.
+    pub fn lacks_proof(&self) -> bool {
+        self.strength == Strength::Must
+            && !self.enforcer.is_rubric()
+            && !self.missing_examples().is_empty()
+    }
+
+    /// The kinds of example the rule has none of.
+    pub fn missing_examples(&self) -> Vec<ExampleVerdict> {
+        [ExampleVerdict::Flag, ExampleVerdict::Pass]
+            .into_iter()
+            .filter(|kind| {
+                self.examples
+                    .iter()
+                    .all(|example| example.expected != *kind)
+            })
+            .collect()
+    }
+
+    /// Whether the rule lacks proof and no allowance covers it on `today`.
+    pub fn owes_proof(&self, today: Date) -> bool {
+        self.lacks_proof()
+            && self
+                .proof_allowance
+                .as_ref()
+                .map_or(true, |allowance| allowance.expired(today))
     }
 
     /// Whether this rule applies to a repository-relative path: one its

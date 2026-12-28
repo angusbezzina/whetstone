@@ -260,6 +260,8 @@ fn packed_principle(book: &Rulebook, id: &str) -> Option<PackedPrinciple> {
 /// paths only when asked for.
 fn packed_rule(book: &Rulebook, entry: &RuleEntry, keep: bool) -> PackedRule {
     let mut rule = entry.rule.clone();
+    // Leave to block unproven is one repository's, not the pack's.
+    rule.proof_allowance = None;
     if let Some(served) = book.principle_for(&entry.rule) {
         rule.source.reference = Some(served.id.as_str().into());
     }

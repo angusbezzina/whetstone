@@ -8,9 +8,10 @@ use std::process::Command;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::date::Date;
 use crate::domain::{
-    Campaign, Category, FlagDefaults, Principle, PrincipleSource, Purpose, RecordId, Rule,
-    RuleSource, Strength, WhenFlagged, RULE_SCHEMA_V2,
+    Campaign, Category, FlagDefaults, Principle, PrincipleSource, ProofAllowance, Purpose,
+    RecordId, Rule, RuleSource, Strength, WhenFlagged, RULE_SCHEMA_V2,
 };
 use crate::layout::ProjectLayout;
 use crate::probe::ProbeReport;
@@ -21,8 +22,8 @@ use crate::rulebook::{
 };
 
 use super::{
-    bounded_input, bounded_request_id, project_error, unknown_response, ChangeDefinition,
-    ChangeKind, ChangeRequest, ServiceResponse, ServiceState,
+    bounded_input, bounded_request_id, project_error, unknown_response, AllowanceField,
+    ChangeDefinition, ChangeKind, ChangeRequest, ServiceResponse, ServiceState,
 };
 
 /// Every change answers with the `wh change` command line that makes it
@@ -67,9 +68,14 @@ fn respond(request: ChangeRequest) -> ServiceResponse {
         Ok(request_id) => request_id,
         Err(summary) => return unknown_response("change", "invalid-request-id".into(), summary),
     };
+    // A date the environment gives wrongly is reported whatever was asked.
+    let today = match Date::today() {
+        Ok(today) => today,
+        Err(error) => return unknown_response("change", request_id, error),
+    };
     let root = layout.project_root();
     if request.accept {
-        return accept(root, request_id, &request);
+        return accept(root, request_id, &request, today);
     }
     if request.withdraw {
         return withdraw(root, request_id, &request);
@@ -98,12 +104,155 @@ fn respond(request: ChangeRequest) -> ServiceResponse {
     if let Some(name) = request.template.as_deref() {
         return template(root, request_id, name, &request, Vec::new());
     }
+    if allowance_alone(&request) {
+        return adopt_unproven(root, request_id, &request, today);
+    }
     if nothing_asked(&request) {
         if let Some(response) = pending(&layout, request_id.clone()) {
             return response;
         }
     }
     edit(root, request_id, &request)
+}
+
+/// Whether the request is a proof allowance and nothing else, naming no
+/// rule.
+fn allowance_alone(request: &ChangeRequest) -> bool {
+    request.rule.as_deref().is_some_and(|fields| {
+        fields.proof_allowance.is_some()
+            && super::RuleFields {
+                proof_allowance: None,
+                ..fields.clone()
+            }
+            .is_empty()
+    }) && nothing_asked(&ChangeRequest {
+        rule: None,
+        ..request.clone()
+    }) && request.rationale.is_none()
+        && request.source_prose.is_none()
+}
+
+/// The allowance a request gives the rules it writes, checked against
+/// `today`; clearing one is for a rule the request names.
+pub(super) fn given_allowance(
+    request: &ChangeRequest,
+    today: Date,
+) -> Result<Option<ProofAllowance>, String> {
+    match request
+        .rule
+        .as_deref()
+        .and_then(|fields| fields.proof_allowance.as_ref())
+    {
+        None => Ok(None),
+        Some(AllowanceField::Cleared(_)) => Err(
+            "--unproven-until none clears one rule's allowance: name the rule with --kind rule --record-id <id>."
+                .into(),
+        ),
+        Some(AllowanceField::Given(allowance)) if allowance.until <= today => Err(format!(
+            "--unproven-until {} is not in the future (today is {today}); give a later date.",
+            allowance.until
+        )),
+        Some(AllowanceField::Given(allowance)) => Ok(Some(allowance.clone())),
+    }
+}
+
+/// `wh change --unproven-until <date> --unproven-reason <why>` with no rule
+/// named: that allowance on every must rule that lacks proof and has none.
+fn adopt_unproven(
+    root: &Path,
+    request_id: String,
+    request: &ChangeRequest,
+    today: Date,
+) -> ServiceResponse {
+    let allowance = match given_allowance(request, today) {
+        Ok(Some(allowance)) => allowance,
+        Ok(None) => {
+            return ask(
+                request_id,
+                "Give the allowance: --unproven-until <YYYY-MM-DD> --unproven-reason <why>.",
+            )
+        }
+        Err(question) => return ask(request_id, question),
+    };
+    let before = match rulebook::load(root) {
+        Ok(book) => book,
+        Err(error) => return rulebook_unreadable(request_id, &error),
+    };
+    let mut after = before.clone();
+    let mut adopted = Vec::new();
+    let mut ended = Vec::new();
+    for entry in &mut after.rules {
+        if !entry.rule.lacks_proof() {
+            continue;
+        }
+        if let Some(held) = &entry.rule.proof_allowance {
+            if held.expired(today) {
+                ended.push(entry.id.as_str().to_string());
+            }
+            continue;
+        }
+        let rule = Rule {
+            proof_allowance: Some(allowance.clone()),
+            ..entry.rule.clone()
+        };
+        if let Err(error) = rule.validate() {
+            return ask(request_id, format!("The allowance is not valid: {error}."));
+        }
+        match RuleEntry::new(entry.id.clone(), rule) {
+            Ok(rewritten) => *entry = rewritten,
+            Err(error) => return invalid_change(request_id, &error),
+        }
+        adopted.push(entry.id.as_str().to_string());
+    }
+    // An allowance that ended is renewed rule by rule, never in bulk.
+    let ended_note = if ended.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Left alone, because the allowance they hold has ended: {} (prove them, or renew each with --kind rule --record-id <id>).",
+            ended.join(", ")
+        )
+    };
+    let data = json!({
+        "adopted": adopted,
+        "allowance": allowance,
+        "changes": field_changes(Some(&before), &after),
+        "path": RULEBOOK_PATH,
+        "preview_only": request.preview,
+        "written": !request.preview && !adopted.is_empty(),
+    });
+    if adopted.is_empty() {
+        let mut response = ServiceResponse::new(
+            request_id,
+            "change",
+            ServiceState::Success,
+            format!(
+                "No must rule lacks both proof and an allowance; nothing was written.{ended_note}"
+            ),
+        );
+        response.data = data;
+        return response;
+    }
+    let named = format!(
+        "{} must rule(s) that lack proof may block unproven until {}: {}.{ended_note}",
+        adopted.len(),
+        allowance.until,
+        adopted.join(", ")
+    );
+    let (_, mut response, _) = match draft(
+        root,
+        request_id,
+        request.preview,
+        &after,
+        Probing::default(),
+        format!("Review the allowance before it is written to {RULEBOOK_PATH}: {named}"),
+        format!("{named} {RULEBOOK_PATH} holds it as a draft until you accept it, which commits the file."),
+    ) {
+        Ok(drafted) => drafted,
+        Err(response) => return *response,
+    };
+    set_data(&mut response, data);
+    response
 }
 
 /// `wh change --template <name> --param k=v`: the rule a template drafts,
@@ -914,6 +1063,11 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
         request.allow_commands,
     ) + &[
         request.start_at.map(|start| format!("\0start-at {start}")),
+        request
+            .rule
+            .as_deref()
+            .and_then(|fields| fields.proof_allowance.as_ref())
+            .map(|allowance| format!("\0unproven {allowance:?}")),
         request.source_prose.as_ref().map(|spec| format!("\0source-prose {spec}")),
     ]
     .into_iter()
@@ -1058,8 +1212,132 @@ fn unvalidated(request_id: String, probes: &[Probed]) -> ServiceResponse {
     response
 }
 
-/// Run the fixtures of every rule `after` adds or changes (its digest
-/// differs from the rulebook on disk): AST examples in memory, command
+/// Whether two versions of a rule differ in nothing but its proof
+/// allowance, which no example or enforcer reads.
+fn same_but_allowance(old: &Rule, new: &Rule) -> bool {
+    *old == Rule {
+        proof_allowance: old.proof_allowance.clone(),
+        ..new.clone()
+    }
+}
+
+/// The rules `after` adds or changes that would be must with neither proof
+/// nor an allowance that holds on `today`. Clearing a rule's allowance and
+/// nothing else is left to whoever asked: the check names the rule.
+fn unproven_must<'a>(root: &Path, after: &'a Rulebook, today: Date) -> Vec<&'a RuleEntry> {
+    let before = rulebook::load(root).ok();
+    after
+        .rules
+        .iter()
+        .filter(|entry| entry.rule.owes_proof(today))
+        .filter(|entry| {
+            !before.as_ref().is_some_and(|book| {
+                book.rules.iter().any(|old| {
+                    old.id == entry.id
+                        && (old.digest == entry.digest
+                            || (entry.rule.proof_allowance.is_none()
+                                && same_but_allowance(&old.rule, &entry.rule)))
+                })
+            })
+        })
+        .collect()
+}
+
+/// Why a rule drafted among others is left out: it would block unproven.
+pub(super) const LACKS_PROOF: &str = "a must rule needs a flag and a pass example";
+
+/// A request as a command line that more example flags can follow.
+pub(super) struct Repeat {
+    command: String,
+    /// Whether the flags that follow add to examples the rule already has.
+    append: bool,
+}
+
+/// A change refused because it would leave rules must without proof, with
+/// the command that adds the examples: the same request again when flags
+/// can say it, else the rule's own.
+fn blocks_unproven(
+    request_id: String,
+    root: &Path,
+    owing: &[&RuleEntry],
+    repeat: Option<&Repeat>,
+) -> ServiceResponse {
+    const ALLOWANCE: &str = "--unproven-until <YYYY-MM-DD> --unproven-reason <why>";
+    let held = rulebook::load(root).ok();
+    let mut listed = Vec::new();
+    let mut allowances = Vec::new();
+    for entry in owing {
+        let id = entry.id.as_str();
+        let exists = held
+            .as_ref()
+            .is_some_and(|book| book.rules.iter().any(|old| old.id == entry.id));
+        let (prove, allow) = match repeat {
+            Some(repeat) => (
+                format!(
+                    "{} {}",
+                    repeat.command,
+                    crate::proof::example_flags(&entry.rule, repeat.append)
+                ),
+                format!("{} {ALLOWANCE}", repeat.command),
+            ),
+            None if exists => (
+                crate::proof::prove_command(id, &entry.rule),
+                format!("wh change --kind rule --record-id {id} {ALLOWANCE}"),
+            ),
+            None => (
+                format!(
+                    "repeat with a flag and a pass example in {id}'s definition (\"examples\")"
+                ),
+                format!("repeat with {ALLOWANCE}"),
+            ),
+        };
+        listed.push((id, &entry.rule, prove));
+        allowances.push(allow);
+    }
+    allowances.dedup();
+    let mut response = ServiceResponse::new(
+        request_id,
+        "change",
+        ServiceState::NeedsInput,
+        format!(
+            "{} would block with no flag and pass example to prove {}; the rulebook was not changed. Add both, or let {} block unproven until a date with {ALLOWANCE}.",
+            listed
+                .iter()
+                .map(|(id, _, _)| *id)
+                .collect::<Vec<_>>()
+                .join(", "),
+            if listed.len() == 1 { "it" } else { "them" },
+            if listed.len() == 1 { "it" } else { "them" },
+        ),
+    );
+    response.blocking_questions = listed
+        .iter()
+        .map(|(id, _, prove)| {
+            format!("{id} is must and lacks a flag and a pass example. Prove it: {prove}")
+        })
+        .collect();
+    response.permitted_actions = listed
+        .iter()
+        .map(|(_, _, prove)| prove.clone())
+        .chain(allowances)
+        .collect();
+    response.data = json!({
+        "written": false,
+        "unproven_must": listed
+            .iter()
+            .map(|(id, rule, prove)| json!({
+                "id": id,
+                "allowance": rule.proof_allowance,
+                "expired": rule.proof_allowance.is_some(),
+                "prove": prove,
+            }))
+            .collect::<Vec<_>>(),
+    });
+    response
+}
+
+/// Run the fixtures of every rule `after` adds or changes (beyond its proof
+/// allowance): AST examples in memory, command
 /// fixtures in a scratch directory.
 pub(super) fn fixtures_changed(root: &Path, after: &Rulebook) -> Vec<FixtureReport> {
     let before = rulebook::load(root).ok();
@@ -1073,7 +1351,7 @@ pub(super) fn fixtures_changed(root: &Path, after: &Rulebook) -> Vec<FixtureRepo
             !before.as_ref().is_some_and(|book| {
                 book.rules
                     .iter()
-                    .any(|old| old.id == entry.id && old.digest == entry.digest)
+                    .any(|old| old.id == entry.id && same_but_allowance(&old.rule, &entry.rule))
             })
         })
         .map(|entry| crate::proof::run(&layout, &entry.id, &entry.rule, entry.digest.as_str()))
@@ -1205,11 +1483,14 @@ pub(super) struct Probing<'a> {
     pub(super) allow_unvalidated: bool,
     /// Probes this change already ran, reused for the same rule.
     pub(super) known: &'a [Probed],
+    /// The request, for a refusal that says how to complete it.
+    pub(super) repeat: Option<Repeat>,
 }
 
 /// Validate `after` strictly and probe every rule it adds or re-aims, then
 /// write it unless this is a preview. A rule whose probe says it is not
-/// validatable here is not written unless the probing allows it.
+/// validatable here is not written unless the probing allows it, and one
+/// that would be must without proof is not written without an allowance.
 pub(super) fn draft(
     root: &Path,
     request_id: String,
@@ -1236,6 +1517,16 @@ pub(super) fn draft(
             .any(|report| matches!(report.state, ProofState::Failing | ProofState::Unknown))
     {
         return Err(Box::new(unproven(request_id, &probes, &fixtures)));
+    }
+    let today = Date::today()
+        .map_err(|error| Box::new(unknown_response("change", request_id.clone(), error)))?;
+    let owing = unproven_must(root, &checked, today);
+    if !owing.is_empty() {
+        let mut response = blocks_unproven(request_id, root, &owing, probing.repeat.as_ref());
+        response.data["probes"] = probes_json(&probes);
+        response.data["fixtures"] = fixtures_json(&fixtures);
+        response.data["loop"] = loop_json(&probes, &fixtures);
+        return Err(Box::new(response));
     }
     // Agents may merge lets a host merge a fix with no person, so the rule
     // must be proven by its examples; nothing waives it.
@@ -1275,7 +1566,12 @@ pub(super) fn draft(
     let unproven_note = fixtures
         .iter()
         .filter(|report| report.state == ProofState::NoEvidence)
-        .map(|report| report.rule.clone())
+        .filter_map(|report| {
+            checked
+                .rules
+                .iter()
+                .find(|entry| entry.id.as_str() == report.rule)
+        })
         .collect::<Vec<_>>();
     let note = |response: &mut ServiceResponse| {
         response.data = json!({
@@ -1284,12 +1580,17 @@ pub(super) fn draft(
         });
         if !unproven_note.is_empty() {
             response.summary.push_str(&format!(
-                " No example proves {} yet (no_evidence): add a flag and a pass example to its definition's examples.",
-                unproven_note.join(", ")
+                " No example proves {} yet (no_evidence): add a flag and a pass example its enforcer can run.",
+                unproven_note
+                    .iter()
+                    .map(|entry| entry.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
-            for id in &unproven_note {
+            for entry in &unproven_note {
                 response.permitted_actions.push(format!(
-                    "wh change --kind rule --record-id {id} --definition '{{\"type\":\"rule\",\"examples\":[{{\"input\":\"...\",\"expected\":\"flag\",\"reason\":\"...\"}},{{\"input\":\"...\",\"expected\":\"pass\",\"reason\":\"...\"}}]}}' --preview"
+                    "{} --preview",
+                    crate::proof::prove_command(entry.id.as_str(), &entry.rule)
                 ));
             }
         }
@@ -1687,6 +1988,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         Probing {
             allow_unvalidated: request.allow_unvalidated,
             known: &[],
+            repeat: repeatable(request, existing.is_some()),
         },
         format!("Review the exact change to {id} before it is written to {RULEBOOK_PATH}."),
         format!("{RULEBOOK_PATH} now holds the change to {id}. It is a draft until you accept it, which commits the file."),
@@ -1697,20 +1999,8 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
     if let Some(probed) = probes.first() {
         response.summary = format!("{} {}", probed.report.summary, response.summary);
     }
-    // The field-level before and after, as the page's pending band shows it.
-    let as_json = |book: &Rulebook| {
-        rulebook::render(book)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-    };
-    let changes = as_json(&after)
-        .map(|after_json| {
-            crate::projection::diff::diff(before.as_ref().and_then(as_json).as_ref(), &after_json)
-                .into_iter()
-                .filter(|change| change.id == id)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let mut changes = field_changes(before.as_ref(), &after);
+    changes.retain(|change| change.id == id);
     set_data(
         &mut response,
         json!({
@@ -1749,6 +2039,41 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         }
     }
     response
+}
+
+/// The field-level before and after, as the page's pending band shows it.
+fn field_changes(
+    before: Option<&Rulebook>,
+    after: &Rulebook,
+) -> Vec<crate::projection::diff::EntryChange> {
+    let as_json = |book: &Rulebook| {
+        rulebook::render(book)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    };
+    as_json(after)
+        .map(|after| crate::projection::diff::diff(before.and_then(as_json).as_ref(), &after))
+        .unwrap_or_default()
+}
+
+/// The request as a command line that example flags can follow: `None` when
+/// a definition says a new rule whole, since its examples go in it.
+fn repeatable(request: &ChangeRequest, exists: bool) -> Option<Repeat> {
+    if request.definition.is_some() && !exists {
+        return None;
+    }
+    let replaces = request
+        .rule
+        .as_deref()
+        .is_some_and(|fields| fields.examples.is_some());
+    let command = super::command_line::change_command(&ChangeRequest {
+        preview: false,
+        ..request.clone()
+    })?;
+    Some(Repeat {
+        command,
+        append: exists && !replaces,
+    })
 }
 
 /// The principle a change writes: its source is the pack entry the
@@ -2289,12 +2614,17 @@ fn rule_of(
         tolerated,
         enforcer: enforcer.clone(),
         examples: examples.clone(),
+        proof_allowance: None,
         source,
         campaign,
         paths: paths.clone(),
         exclude: exclude.clone(),
         mode: *mode,
         when_flagged,
+    };
+    let rule = Rule {
+        proof_allowance: allowance_after(&rule, request, current)?,
+        ..rule
     };
     // What an agent may do with this rule's flags — and the edit budget it
     // allows — is a person's call: an agent never widens either, by its own
@@ -2320,6 +2650,37 @@ fn rule_of(
             error => format!("The rule is not valid: {error}"),
         })?;
     Ok(rule)
+}
+
+/// The proof allowance a rule holds after an edit: the one given, or else
+/// the one it had. A rule that has proof, or is not must, holds none.
+fn allowance_after(
+    rule: &Rule,
+    request: &ChangeRequest,
+    current: Option<&Rule>,
+) -> Result<Option<ProofAllowance>, String> {
+    let field = request
+        .rule
+        .as_deref()
+        .and_then(|fields| fields.proof_allowance.as_ref());
+    if field == Some(&AllowanceField::CLEARED) {
+        return Ok(None);
+    }
+    let given = given_allowance(request, Date::today()?)?;
+    if rule.lacks_proof() {
+        return Ok(given.or_else(|| current.and_then(|rule| rule.proof_allowance.clone())));
+    }
+    if given.is_some() {
+        return Err(if rule.strength == Strength::Must {
+            "The rule has a flag and a pass example, so it needs no allowance: drop --unproven-until and --unproven-reason.".into()
+        } else {
+            format!(
+                "Only a must rule blocks unproven, and this one is {}: drop --unproven-until and --unproven-reason.",
+                rule.strength.label()
+            )
+        });
+    }
+    Ok(None)
 }
 
 /// The rulebook's defaults after `--kind defaults`: `--agents-may`,
@@ -3000,7 +3361,12 @@ fn files_first(request_id: String, files: Vec<String>) -> ServiceResponse {
 }
 
 /// Accept the drafted edits: commit the rulebook file, and only it.
-fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResponse {
+fn accept(
+    root: &Path,
+    request_id: String,
+    request: &ChangeRequest,
+    today: Date,
+) -> ServiceResponse {
     match uncommitted(root) {
         Ok(true) => {}
         Ok(false) => {
@@ -3041,8 +3407,9 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
         })
         .map(|entry| entry.id.clone())
         .collect::<Vec<_>>();
-    if !at_zero.is_empty() && !request.preview {
-        for entry in &mut current.rules {
+    if !at_zero.is_empty() {
+        let mut as_must = current.clone();
+        for entry in &mut as_must.rules {
             if at_zero.contains(&entry.id) {
                 let mut rule = entry.rule.clone();
                 rule.strength = Strength::Must;
@@ -3053,10 +3420,20 @@ fn accept(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceRe
                 }
             }
         }
-        current = match rulebook::write(root, &current) {
-            Ok(book) => book,
-            Err(error) => return invalid_change(request_id, &error),
-        };
+        let owing = as_must
+            .rules
+            .iter()
+            .filter(|entry| at_zero.contains(&entry.id) && entry.rule.owes_proof(today))
+            .collect::<Vec<_>>();
+        if !owing.is_empty() {
+            return blocks_unproven(request_id, root, &owing, None);
+        }
+        if !request.preview {
+            current = match rulebook::write(root, &as_must) {
+                Ok(book) => book,
+                Err(error) => return invalid_change(request_id, &error),
+            };
+        }
     }
     // Strict mode holds the chain at the moment the rulebook is committed.
     let coverage = current.coverage();

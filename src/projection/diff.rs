@@ -43,6 +43,7 @@ const FIELD_ORDER: &[&str] = &[
     "exclude",
     "mode",
     "examples",
+    "proof_allowance",
     "source",
     "when_flagged.agents_may",
     "when_flagged.edit_budget",
@@ -115,6 +116,10 @@ pub fn display(field: &str, value: &Value) -> Option<String> {
                 .map(|code| format!(" ({code})"))
                 .unwrap_or_default();
             Some(format!("{kind}: {detail}{code}"))
+        }
+        Value::Object(object) if field == "proof_allowance" => {
+            let text = |key: &str| object.get(key).and_then(Value::as_str).unwrap_or("?");
+            Some(format!("until {}: {}", text("until"), text("reason")))
         }
         other => Some(other.to_string()),
     }
@@ -352,6 +357,7 @@ pub fn field_label(field: &str) -> &str {
         "exclude" => "excluded paths",
         "mode" => "mode",
         "examples" => "examples",
+        "proof_allowance" => "leave to block unproven",
         "source" => "source",
         "when_flagged.agents_may" => "when flagged: agents may",
         "when_flagged.edit_budget" => "when flagged: edit budget",
