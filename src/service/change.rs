@@ -108,7 +108,7 @@ fn respond(request: ChangeRequest) -> ServiceResponse {
         return adopt_unproven(root, request_id, &request, today);
     }
     if nothing_asked(&request) {
-        if let Some(response) = pending(&layout, request_id.clone()) {
+        if let Some(response) = pending(&layout, request_id.clone(), today) {
             return response;
         }
     }
@@ -995,13 +995,13 @@ fn nothing_asked(request: &ChangeRequest) -> bool {
 /// pending entries, their field-level before and after, the principle links
 /// they change, the commit message accepting would use, and the two
 /// commands that settle them. Without drafts, `None`.
-fn pending(layout: &ProjectLayout, request_id: String) -> Option<ServiceResponse> {
+fn pending(layout: &ProjectLayout, request_id: String, today: Date) -> Option<ServiceResponse> {
     let book = rulebook::load(layout.project_root()).ok()?;
     if book.revision != Revision::Uncommitted {
         return None;
     }
     let log = super::rulebook_log(layout.project_root());
-    let current = super::dash::current(layout, Some(&book), &log);
+    let current = super::dash::current(layout, Some(&book), &log, today);
     let pending = current
         .get("pending")
         .filter(|pending| !pending.is_null())?;

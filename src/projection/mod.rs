@@ -7,6 +7,7 @@
 //! accepted.
 
 pub mod brief;
+pub mod decisions;
 pub mod diff;
 pub mod markdown;
 pub mod pack;

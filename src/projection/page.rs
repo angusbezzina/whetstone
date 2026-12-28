@@ -48,7 +48,38 @@ pub struct Counts {
     pub blocks: usize,
     pub reports: usize,
     pub principles: usize,
+    /// Retired entries: rules and principles.
     pub retired: usize,
+    /// Must rules without both a flag and a pass example, whether or not an
+    /// allowance covers them.
+    pub unproven_must: usize,
+    /// Should and tolerate rules past their review date.
+    pub past_review: usize,
+    /// The criteria of every rubric together.
+    pub rubric_criteria: usize,
+}
+
+impl Counts {
+    /// What the rulebook still owes and has let go: four counts side by
+    /// side, which no reader is to add up.
+    pub fn upkeep(&self) -> [String; 4] {
+        [
+            format!(
+                "{} without proof",
+                plural(self.unproven_must, "must rule", "must rules")
+            ),
+            format!(
+                "{} past review date",
+                plural(
+                    self.past_review,
+                    "should or tolerate rule",
+                    "should or tolerate rules"
+                )
+            ),
+            format!("{} retired", self.retired),
+            plural(self.rubric_criteria, "rubric criterion", "rubric criteria"),
+        ]
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,6 +91,8 @@ pub struct PageHeader {
     /// `14 rules: 7 hard, 7 soft`.
     pub summary: String,
     pub counts: Counts,
+    /// The counts of what is owed and let go, in words, never combined.
+    pub upkeep: [String; 4],
     pub last_change: Option<LastChange>,
 }
 
@@ -578,6 +611,10 @@ pub struct RuleView {
     /// How long the rule may block before its examples prove it, and why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proof_allowance: Option<crate::domain::ProofAllowance>,
+    /// A should or tolerate rule's review date: `review_by`, `review_note`
+    /// and, once a decision is owed, `days_overdue`.
+    #[serde(flatten)]
+    pub review: Option<super::decisions::Review>,
     /// Git-derived over-time movement and live scope / inline suppression facts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trajectory: Option<super::trajectory::RuleTrajectory>,
@@ -667,6 +704,8 @@ pub struct PageView {
     /// The rules worth retiring, each with its reason (`crate::retire`);
     /// empty when none is.
     pub retire_candidates: Vec<crate::retire::Candidate>,
+    /// The rules owed a decision, each with a command per outcome.
+    pub decisions_owed: Vec<super::decisions::Decision>,
     pub suggestions: Vec<Suggestion>,
     pub history: Vec<HistoryEntry>,
     pub setup: Option<Setup>,
@@ -680,6 +719,7 @@ pub struct PageView {
 
 /// What the service reads before projecting the page.
 pub struct PageInput<'a> {
+    pub today: crate::date::Date,
     pub project_label: String,
     pub branch: Option<String>,
     /// The rulebook as last committed, and its raw JSON.
@@ -1438,6 +1478,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 edit: rule_edit(id, rule),
                 proof: input.proofs.get(id).cloned(),
                 proof_allowance: rule.proof_allowance.clone(),
+                review: super::decisions::Review::of(rule, input.today),
                 trajectory: input.trajectories.get(id).cloned(),
                 commands: Commands::from([
                     ("explain", format!("wh explain {id}")),
@@ -1454,12 +1495,23 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
     let (blocks, reports): (Vec<_>, Vec<_>) = rules
         .into_iter()
         .partition(|rule| rule.strength != Strength::Should.label());
+    let held = || book.into_iter().flat_map(|book| &book.rules);
     let counts = Counts {
         rules: blocks.len() + reports.len(),
         blocks: blocks.len(),
         reports: reports.len(),
         principles: principles.len(),
         retired: book.map_or(0, |book| book.retired.len()),
+        unproven_must: held().filter(|entry| entry.rule.lacks_proof()).count(),
+        past_review: held()
+            .filter(|entry| entry.rule.review_overdue(input.today).is_some())
+            .count(),
+        rubric_criteria: held()
+            .map(|entry| match &entry.rule.enforcer {
+                Enforcer::Rubric { criteria, .. } => criteria.len(),
+                _ => 0,
+            })
+            .sum(),
     };
     let groups = vec![
         RuleGroup {
@@ -1583,6 +1635,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
             branch: input.branch.clone(),
             revision: input.history.first().map(|entry| entry.commit.clone()),
             summary,
+            upkeep: counts.upkeep(),
             counts,
             last_change: input.history.first().map(last_change),
         },
@@ -1598,6 +1651,9 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
         groups,
         retired,
         retire_candidates: input.retire_candidates.clone(),
+        decisions_owed: book
+            .map(|book| super::decisions::owed(book, input.today))
+            .unwrap_or_default(),
         suggestions: suggestions(&input, book),
         history: input.history.clone(),
         setup,

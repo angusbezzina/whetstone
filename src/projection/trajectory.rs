@@ -278,6 +278,24 @@ pub fn compute_all(
         .collect()
 }
 
+/// The oldest commit in newest-first `log` whose version of the rulebook
+/// holds the rule.
+pub fn first_commit<'a>(
+    rule_id: &str,
+    log: &'a [RulebookCommit],
+    versions: &[Option<Value>],
+) -> Option<&'a RulebookCommit> {
+    log.iter()
+        .zip(versions)
+        .rev()
+        .find(|(_, version)| {
+            version
+                .as_ref()
+                .is_some_and(|book| find_rule(book, rule_id).is_some())
+        })
+        .map(|(commit, _)| commit)
+}
+
 fn find_rule<'a>(book: &'a Value, id: &str) -> Option<&'a Value> {
     book.get("rules")?
         .as_array()?

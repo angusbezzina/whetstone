@@ -53,6 +53,7 @@ fn render_header(out: &mut String, view: &PageView) {
         if drafts == 1 { "draft" } else { "drafts" }
     ));
     let _ = writeln!(out, "{}", meta.join(" · "));
+    let _ = writeln!(out, "\n{}", header.upkeep.join(" · "));
 }
 
 fn render_purpose(out: &mut String, view: &PageView) {
@@ -419,6 +420,9 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
     }
     if let Some(allowance) = &rule.proof_allowance {
         let _ = writeln!(out, "  - {}", allowance.line());
+    }
+    if let Some(review) = &rule.review {
+        let _ = writeln!(out, "  - {}", review.line());
     }
     if let Some(trajectory) = &rule.trajectory {
         let _ = writeln!(out, "  - Trajectory: {}", trajectory.summary_line());

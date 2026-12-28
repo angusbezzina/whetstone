@@ -289,6 +289,7 @@ fn class_label(class: &str) -> Option<&'static str> {
 /// `wh explain` for the finding, as a person reads it.
 fn explain(root: &Path, finding: &Finding, findings_path: &Path) -> String {
     let response = CommandService.execute(ServiceRequest::Explain(ExplainRequest {
+        history: None,
         project_dir: root.to_path_buf(),
         request_id: None,
         target: finding.fingerprint.clone(),

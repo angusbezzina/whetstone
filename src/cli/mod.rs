@@ -383,8 +383,9 @@ enum Command {
     Explain {
         /// A finding's fingerprint (from findings.json or a pull request), a
         /// rule id, a principle id (the rules that serve it, or that none
-        /// does yet), a campaign id, or `purpose` (`mission` is its old
-        /// name).
+        /// does yet), a campaign id, `purpose` (`mission` is its old name),
+        /// or `decisions`: the rules past their review date, each with the
+        /// facts to decide on and a command per outcome.
         #[arg(required_unless_present_any = ["for_paths", "base", "format"])]
         target: Option<String>,
         /// The brief for files in hand: every rule whose scope covers these
@@ -401,7 +402,7 @@ enum Command {
         /// with --for.
         #[arg(long, value_name = "REF", conflicts_with = "target")]
         base: Option<String>,
-        /// `markdown`: the brief (with --for or --base) as deterministic
+        /// `markdown`: the brief (with --for or --base) or `decisions` as
         /// Markdown, printed as such even when stdout is piped; `text` is
         /// the default.
         #[arg(long, value_enum)]
@@ -414,6 +415,11 @@ enum Command {
         /// (default: findings.json at the repository root, when present).
         #[arg(long)]
         findings: Option<PathBuf>,
+        /// With `decisions`: replay each rule owed a decision across the
+        /// last N commits (1 to 200): how many flagged, were fixed later
+        /// and still flag.
+        #[arg(long, value_name = "N", value_parser = parse_history_limit, requires = "target")]
+        history: Option<usize>,
     },
 
     /// The reusable GitHub Action's runner: work a scan's findings.json by
@@ -850,8 +856,10 @@ pub fn run() -> i32 {
             project_dir,
             request_id,
             findings,
+            history,
         }) => {
             let request = crate::service::ExplainRequest {
+                history,
                 project_dir,
                 request_id,
                 target: target.unwrap_or_default(),
@@ -860,7 +868,7 @@ pub fn run() -> i32 {
                 base,
             };
             if format == Some(ExplainFormatArg::Markdown) && !explicit_json {
-                return match crate::service::brief_markdown(request) {
+                return match crate::service::explain_markdown(request) {
                     Ok(markdown) => {
                         print!("{markdown}");
                         0

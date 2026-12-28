@@ -35,7 +35,7 @@ mod trail;
 
 pub use command_line::{change_command, quote};
 pub use dash::load_page;
-pub use explain::{brief_markdown, ExplainRequest};
+pub use explain::{explain_markdown, ExplainRequest};
 pub use pack_export::{pack_plan, pack_text, PackChoice};
 pub use packs::RulePack;
 pub use trail::{decision_trail, rulebook_log, rulebook_texts, RulebookCommit, TRAIL_HEADER};
@@ -771,8 +771,12 @@ fn orientation(project_dir: &std::path::Path) -> ServiceResponse {
 fn rulebook_map(project_dir: &std::path::Path) -> Option<ServiceResponse> {
     let layout = ProjectLayout::resolve(project_dir).ok()?;
     let book = crate::rulebook::load(layout.project_root()).ok()?;
+    let today = match crate::date::Date::today() {
+        Ok(today) => today,
+        Err(error) => return Some(unknown_response("orientation", "orientation".into(), error)),
+    };
     let log = rulebook_log(layout.project_root());
-    let current = dash::current(&layout, Some(&book), &log);
+    let current = dash::current(&layout, Some(&book), &log, today);
     let header = &current["header"];
     let mut response = ServiceResponse::new(
         "orientation".into(),

@@ -54,13 +54,14 @@ pub(super) fn render(response: &ServiceResponse) -> String {
             .as_array()
             .is_some_and(|gates| !gates.is_empty());
     let owed = judgement_owed(response);
+    let decision = crate::service::check::decisions::owed_line(response);
     for line in response.summary.lines() {
         let gate_copy = ["PASS gate:", "FAIL gate:", "WARN gate:", "UNKNOWN gate:"]
             .iter()
             .any(|prefix| line.starts_with(prefix));
         // The judgement line at the end says this, with the command.
         let judgement_copy = owed.is_some() && line.contains("need judgement by the host");
-        if !(gates_drawn && gate_copy) && !judgement_copy {
+        if !(gates_drawn && gate_copy) && !judgement_copy && Some(line) != decision {
             let _ = writeln!(out, "{line}");
         }
     }
@@ -80,6 +81,9 @@ pub(super) fn render(response: &ServiceResponse) -> String {
         let _ = writeln!(out, "Next: {action}");
     }
     if let Some(line) = judgement_line(response) {
+        let _ = writeln!(out, "{line}");
+    }
+    if let Some(line) = decision {
         let _ = writeln!(out, "{line}");
     }
     out
@@ -146,9 +150,20 @@ fn proof(rule: &Value) -> &str {
         .unwrap_or("not_run")
 }
 
+/// A should or tolerate rule's review date, marked when a decision is owed.
+fn review(rule: &Value) -> String {
+    match rule["review_by"].as_str() {
+        Some(date) if rule["days_overdue"].is_i64() => {
+            format!(" · decision owed (review date {date})")
+        }
+        Some(date) => format!(" · decide by {date}"),
+        None => String::new(),
+    }
+}
+
 fn rule_line(rule: &Value) -> String {
     format!(
-        "{}  {}{} · {} · {}  {}",
+        "{}  {}{} · {} · {}{}  {}",
         text(rule, "id"),
         text(rule, "strength"),
         rule["tolerated"]
@@ -159,6 +174,7 @@ fn rule_line(rule: &Value) -> String {
             .and_then(Value::as_str)
             .unwrap_or_default(),
         proof(rule),
+        review(rule),
         text(rule, "statement")
     )
 }
@@ -193,6 +209,11 @@ pub(super) fn map(current: &Value) -> String {
             ""
         }
     );
+    let upkeep = list(&header["upkeep"])
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    let _ = writeln!(out, "{}", upkeep.join(" · "));
     match current.get("purpose").filter(|purpose| !purpose.is_null()) {
         Some(purpose) => {
             let _ = writeln!(out, "\nPurpose: {}", text(purpose, "statement"));
@@ -1076,6 +1097,7 @@ mod tests {
             CommandService.execute(ServiceRequest::Explain(crate::service::ExplainRequest {
                 project_dir: temp.path().to_path_buf(),
                 request_id: None,
+                history: None,
                 target: "rule.no-dbg".into(),
                 findings: None,
                 paths: Vec::new(),

@@ -304,6 +304,12 @@ pub(crate) fn unproven_line(response: &ServiceResponse) -> Option<&str> {
         .find(|line| line.starts_with(UNPROVEN))
 }
 
+/// Whether `--rule` and `--exclude-rule` leave the rule in the check.
+pub(super) fn asked_about(request: &CheckRequest, id: &str) -> bool {
+    let named = |ids: &[String]| ids.iter().any(|named| named == id);
+    (request.rules.is_empty() || named(&request.rules)) && !named(&request.exclude_rules)
+}
+
 /// Name the must rules that lack proof (`data.unproven_must` and one line),
 /// among those `--rule` and `--exclude-rule` leave and whether or not this
 /// check ran them. In CI and with `--fixtures`, one that no allowance covers
@@ -322,10 +328,7 @@ pub(crate) fn attach_unproven(
         .rules
         .iter()
         .filter(|entry| entry.rule.lacks_proof())
-        .filter(|entry| {
-            let named = |ids: &[String]| ids.iter().any(|id| id == entry.id.as_str());
-            (request.rules.is_empty() || named(&request.rules)) && !named(&request.exclude_rules)
-        })
+        .filter(|entry| asked_about(request, entry.id.as_str()))
         .map(|entry| {
             let id = entry.id.as_str();
             (id, &entry.rule, proof::prove_command(id, &entry.rule))
