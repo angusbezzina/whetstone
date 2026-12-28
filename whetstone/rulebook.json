@@ -161,6 +161,120 @@
       "paths": ["src/**"]
     },
     {
+      "id": "rule.contracts-only-added-to",
+      "statement": "A property a released contract (references/*.schema.json) has is never removed or renamed; properties are only added.",
+      "rationale": "Any host reads the rulebook, findings.json and the envelope through these schemas (planning/direction.md, Hosts), and their fields are added, never changed (Findings, The rulebook is the store): a property that goes away breaks a host wh does not know about. The script compares with the latest release tag, so a field no release carried can still change.",
+      "strength": "must",
+      "enforcer": {
+        "kind": "validator",
+        "command": "sh whetstone/checks/contracts-only-added-to.sh"
+      },
+      "examples": [
+        {
+          "input": "The project in whetstone/fixtures/contracts-only-added-to/flag.",
+          "expected": "flag",
+          "reason": "A finding's principle is renamed serves, so the property hosts read is gone.",
+          "fixture": "whetstone/fixtures/contracts-only-added-to/flag"
+        },
+        {
+          "input": "The project in whetstone/fixtures/contracts-only-added-to/pass.",
+          "expected": "pass",
+          "reason": "owner is added beside every property the release had.",
+          "fixture": "whetstone/fixtures/contracts-only-added-to/pass"
+        }
+      ],
+      "source": {
+        "kind": "principle",
+        "reference": "principle.versatile"
+      },
+      "paths": ["references/*.schema.json"]
+    },
+    {
+      "id": "rule.five-command-surface",
+      "statement": "wh's top-level commands are init, dash, change, check, explain and the hidden act, and no others.",
+      "rationale": "planning/direction.md (Public surface) fixes the surface at five commands and the hidden wh act the Action calls: new behaviour is a flag, a wh change request or an envelope field, so a person and an agent never have a sixth thing to learn.",
+      "strength": "must",
+      "enforcer": {
+        "kind": "ast",
+        "query": "((enum_item name: (type_identifier) @enum body: (enum_variant_list (enum_variant name: (identifier) @name) @match)) (#eq? @enum \"Command\") (#not-any-of? @name \"Init\" \"Dash\" \"Change\" \"Check\" \"Explain\" \"Act\")) ((struct_item name: (type_identifier) @cli body: (field_declaration_list (field_declaration name: (field_identifier) @field type: (_) @type) @match)) (#eq? @cli \"Cli\") (#eq? @field \"command\") (#not-eq? @type \"Option<Command>\"))",
+        "language": "rust"
+      },
+      "examples": [
+        {
+          "input": "struct Cli {\n    #[command(subcommand)]\n    command: Option<Command>,\n}\n\n#[derive(Subcommand)]\nenum Command {\n    /// Inspect the project.\n    Init { project_dir: PathBuf },\n    /// Open the dashboard.\n    Dash { project_dir: PathBuf },\n    /// Draft a change.\n    Change { project_dir: PathBuf },\n    /// Run the rules.\n    Check { project_dir: PathBuf },\n    /// Print the brief.\n    Brief { paths: Vec<PathBuf> },\n    /// Say why.\n    Explain { target: Option<String> },\n    /// The Action's runner.\n    #[command(hide = true)]\n    Act { project_dir: PathBuf },\n}\n",
+          "expected": "flag",
+          "reason": "A seventh command, brief: what it prints belongs behind a flag on wh explain.",
+          "path": "src/cli/mod.rs"
+        },
+        {
+          "input": "struct Cli {\n    #[command(subcommand)]\n    command: Option<Verb>,\n}\n\n#[derive(Subcommand)]\nenum Verb {\n    /// Inspect the project.\n    Init { project_dir: PathBuf },\n    /// Open the dashboard.\n    Dash { project_dir: PathBuf },\n    /// Draft a change.\n    Change { project_dir: PathBuf },\n    /// Run the rules.\n    Check { project_dir: PathBuf },\n    /// Print the brief.\n    Brief { paths: Vec<PathBuf> },\n    /// Say why.\n    Explain { target: Option<String> },\n    /// The Action's runner.\n    #[command(hide = true)]\n    Act { project_dir: PathBuf },\n}\n",
+          "expected": "flag",
+          "reason": "The command enum under another name, which would leave the rule reading nothing.",
+          "path": "src/cli/mod.rs"
+        },
+        {
+          "input": "struct Cli {\n    #[command(subcommand)]\n    command: Option<Command>,\n}\n\n#[derive(Subcommand)]\nenum Command {\n    /// Inspect the project.\n    Init { project_dir: PathBuf },\n    /// Open the dashboard.\n    Dash { project_dir: PathBuf },\n    /// Draft a change.\n    Change { project_dir: PathBuf },\n    /// Run the rules.\n    Check { project_dir: PathBuf },\n    /// Say why.\n    Explain { target: Option<String> },\n    /// The Action's runner.\n    #[command(hide = true)]\n    Act { project_dir: PathBuf },\n}\n",
+          "expected": "pass",
+          "reason": "The five commands and the hidden act.",
+          "path": "src/cli/mod.rs"
+        }
+      ],
+      "source": {
+        "kind": "principle",
+        "reference": "principle.simple"
+      },
+      "paths": ["src/cli/mod.rs"]
+    },
+    {
+      "id": "rule.host-neutral-code",
+      "statement": "Whetstone's source names no agent, editor or CI vendor's environment variable, beyond the six markers in AGENT_MARKERS that tell an agent from a person.",
+      "rationale": "Whetstone contains no host-specific code (planning/direction.md, Hosts): hosts read the contracts, and wh never asks which one is calling. The six markers only decide that a caller is an agent, so that it cannot accept as a person; the rule holds them to that list, and a seventh is the owner's decision. src/act.rs is the GitHub Action's own runner.",
+      "strength": "must",
+      "enforcer": {
+        "kind": "ast",
+        "query": "([(string_literal) (raw_string_literal)] @match (#match? @match \"^[a-z]*#*\\\"(CLAUDE|CODEX_|CURSOR_|COPILOT_|GEMINI_|GITHUB_|GITLAB_|BUILDKITE|CIRCLECI)[A-Z0-9_]*\\\"#*$\") (#not-any-of? @match \"\\\"CLAUDECODE\\\"\" \"\\\"CLAUDE_CODE_ENTRYPOINT\\\"\" \"\\\"CODEX_SANDBOX\\\"\" \"\\\"CODEX_THREAD_ID\\\"\" \"\\\"CURSOR_AGENT\\\"\" \"\\\"GEMINI_CLI\\\"\")) ((arguments (string_literal) @match) (#any-of? @match \"\\\"CLAUDECODE\\\"\" \"\\\"CLAUDE_CODE_ENTRYPOINT\\\"\" \"\\\"CODEX_SANDBOX\\\"\" \"\\\"CODEX_THREAD_ID\\\"\" \"\\\"CURSOR_AGENT\\\"\" \"\\\"GEMINI_CLI\\\"\"))",
+        "language": "rust"
+      },
+      "examples": [
+        {
+          "input": "fn summary() -> Option<String> {\n    std::env::var(\"GITHUB_STEP_SUMMARY\").ok()\n}\n",
+          "expected": "flag",
+          "reason": "wh writes to one CI vendor's job summary; the scaffolded workflow does that.",
+          "path": "src/output.rs"
+        },
+        {
+          "input": "fn terse() -> bool {\n    std::env::var_os(\"CLAUDECODE\").is_some()\n}\n",
+          "expected": "flag",
+          "reason": "A marker read on its own makes wh behave differently for one agent.",
+          "path": "src/output.rs"
+        },
+        {
+          "input": "const CI: &[&str] = &[\"BUILDKITE\", \"GITLAB_CI\"];\n",
+          "expected": "flag",
+          "reason": "A list of CI vendors to branch on.",
+          "path": "src/output.rs"
+        },
+        {
+          "input": "pub const AGENT_MARKERS: &[&str] = &[\"CLAUDECODE\", \"CODEX_SANDBOX\", \"CURSOR_AGENT\"];\n",
+          "expected": "pass",
+          "reason": "The markers that tell an agent from a person, read as one list.",
+          "path": "src/service/mod.rs"
+        },
+        {
+          "input": "fn guidance(name: &str) -> bool {\n    matches!(name, \"AGENTS.md\" | \"CLAUDE.md\") && std::env::var_os(\"NO_COLOR\").is_none()\n}\n",
+          "expected": "pass",
+          "reason": "A guidance file's name and a vendor-neutral variable.",
+          "path": "src/guidance.rs"
+        }
+      ],
+      "source": {
+        "kind": "principle",
+        "reference": "principle.versatile"
+      },
+      "paths": ["src/**"],
+      "exclude": ["src/act.rs"]
+    },
+    {
       "id": "rule.no-network-or-store-crate",
       "statement": "Whetstone's source uses no network client and no database crate.",
       "rationale": "wh calls no model and keeps no store (planning/direction.md, Removed from direction); a network client or a database crate in src/ is the first step back to either.",
