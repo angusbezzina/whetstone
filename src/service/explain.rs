@@ -716,7 +716,7 @@ pub fn explain_markdown(request: ExplainRequest) -> Result<String, Box<ServiceRe
     let nothing_to_render = |request_id| {
         Box::new(needs(
             request_id,
-            "--format markdown is the brief for a change (--for <paths> or --base <ref>) the rules owed a decision (wh explain decisions) or one rubric rule (wh explain <rule id>)."
+            "--format markdown is the brief for a change (--for <paths> or --base <ref>), the rules owed a decision (wh explain decisions) or one rubric rule (wh explain <rule id>)."
                 .into(),
         ))
     };

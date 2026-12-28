@@ -506,7 +506,6 @@ fn the_map_the_rule_and_the_markdown_page_show_the_date_and_the_counts() {
         json!([
             "1 must rule without proof",
             "2 should or tolerate rules past review date",
-            "0 retired",
             "3 rubric criteria"
         ])
     );
@@ -594,4 +593,36 @@ fn rules_that_arrive_by_prose_or_by_pack_are_dated_too() {
     let into = Repo::new();
     into.ok(&["change", "--import-pack", pack]);
     expect(&into, "--import-pack");
+}
+
+#[test]
+fn a_map_with_nothing_to_keep_up_prints_no_counts() {
+    let repo = Repo::new();
+    repo.ok(&new_rule("should", &EXAMPLES));
+    repo.commit("rules");
+    let map = repo.wh(&[]);
+    assert_eq!(map["data"]["current"]["header"]["counts"]["retired"], 0);
+    for args in [&[][..], &["dash", "--format", "markdown"]] {
+        let output = repo.run_on(TODAY, args);
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        for count in ["without proof", "0 retired", "rubric criteria"] {
+            assert!(!text.contains(count), "{args:?}: {text}");
+        }
+    }
+}
+
+#[test]
+fn the_markdown_refusal_lists_its_targets() {
+    let repo = Repo::new();
+    repo.ok(&new_rule("should", &EXAMPLES));
+    let output = repo.run_on(TODAY, &["explain", "rule.no-dbg", "--format", "markdown"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        said.contains("--base <ref>), the rules owed a decision"),
+        "{said}"
+    );
 }

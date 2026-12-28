@@ -220,7 +220,9 @@ pub(super) fn map(current: &Value) -> String {
         .iter()
         .filter_map(Value::as_str)
         .collect::<Vec<_>>();
-    let _ = writeln!(out, "{}", upkeep.join(" · "));
+    if !upkeep.is_empty() {
+        let _ = writeln!(out, "{}", upkeep.join(" · "));
+    }
     match current.get("purpose").filter(|purpose| !purpose.is_null()) {
         Some(purpose) => {
             let _ = writeln!(out, "\nPurpose: {}", text(purpose, "statement"));

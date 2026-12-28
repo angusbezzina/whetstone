@@ -50,8 +50,8 @@ pub struct Counts {
     pub principles: usize,
     /// Retired entries: rules and principles.
     pub retired: usize,
-    /// Must rules without both a flag and a pass example, whether or not an
-    /// allowance covers them.
+    /// Must rules without both a flag and a pass example their enforcers can
+    /// run, whether or not an allowance covers them.
     pub unproven_must: usize,
     /// Should and tolerate rules past their review date.
     pub past_review: usize,
@@ -60,25 +60,37 @@ pub struct Counts {
 }
 
 impl Counts {
-    /// What the rulebook still owes and has let go: four counts side by
-    /// side, which no reader is to add up.
-    pub fn upkeep(&self) -> [String; 4] {
+    /// What the rulebook still owes and has let go: up to four counts side
+    /// by side, none of them zero, which no reader is to add up.
+    pub fn upkeep(&self) -> Vec<String> {
         [
-            format!(
-                "{} without proof",
-                plural(self.unproven_must, "must rule", "must rules")
+            (
+                self.unproven_must,
+                format!(
+                    "{} without proof",
+                    plural(self.unproven_must, "must rule", "must rules")
+                ),
             ),
-            format!(
-                "{} past review date",
-                plural(
-                    self.past_review,
-                    "should or tolerate rule",
-                    "should or tolerate rules"
-                )
+            (
+                self.past_review,
+                format!(
+                    "{} past review date",
+                    plural(
+                        self.past_review,
+                        "should or tolerate rule",
+                        "should or tolerate rules"
+                    )
+                ),
             ),
-            format!("{} retired", self.retired),
-            plural(self.rubric_criteria, "rubric criterion", "rubric criteria"),
+            (self.retired, format!("{} retired", self.retired)),
+            (
+                self.rubric_criteria,
+                plural(self.rubric_criteria, "rubric criterion", "rubric criteria"),
+            ),
         ]
+        .into_iter()
+        .filter_map(|(count, words)| (count > 0).then_some(words))
+        .collect()
     }
 }
 
@@ -91,8 +103,9 @@ pub struct PageHeader {
     /// `14 rules: 7 hard, 7 soft`.
     pub summary: String,
     pub counts: Counts,
-    /// The counts of what is owed and let go, in words, never combined.
-    pub upkeep: [String; 4],
+    /// The counts of what is owed and let go that are not zero, in words,
+    /// never combined.
+    pub upkeep: Vec<String>,
     pub last_change: Option<LastChange>,
 }
 
