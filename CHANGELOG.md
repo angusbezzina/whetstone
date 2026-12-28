@@ -9,6 +9,111 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 
 ## [Unreleased]
 
+### Added
+
+- **Must rules without proof are named.** `wh check` lists each must rule
+  that lacks a flag or a pass example in one `Unproven:` line and in
+  `data.unproven_must`, with the command that proves it.
+  `--unproven-until <date> --unproven-reason <why>` lets one block unproven
+  until a day (`proof_allowance` on the rule; `none` clears it), and with no
+  rule named covers every such rule. The allowance goes when the rule gains
+  both examples or stops being must.
+- **A decision date on every rule that does not block.** A new should or
+  tolerate rule gets `review_by`, 30 days on or the rulebook's own
+  `defaults.review_days` (`wh change --kind defaults --review-days <N>`).
+  `--review-by <date>` sets it, and moving it later needs `--review-reason`.
+  Rules already in a rulebook are given no date. Past it, a check ends with
+  `Decision owed: …` and carries `data.decisions_owed`; its verdict never
+  changes.
+- **`wh explain decisions`.** For each rule owed a decision, the raw facts
+  and one command per outcome: promote, tighten, extend or retire, and renew
+  or drop an expired exclusion. `--history <N>` also replays each rule and
+  `--format markdown` prints it for a page. `wh dash` lists the same rules
+  under Decisions on Home and drafts the outcome chosen. The map's header
+  gives four counts side by side: must rules without proof, rules past their
+  review date, retired entries and rubric criteria.
+- **Exclusions with a reason and a last day.** `--exclude-reason <text>` and
+  `--exclude-until <date>` go with `--exclude`; `--renew-exclude <glob>`
+  gives one a later day and leaves the others alone. A check names those past
+  their day (`Expired:`, `data.expired_exclusions`); they still exclude.
+- **What a rule caught, how it was fought and what escaped it.** `wh explain
+  <rule>` adds three raw counts to `data.trajectory`, never combined:
+  `caught` (commits among the last 50 whose flag a later commit fixed),
+  `fought` (exclusions, narrowing edits, inline suppressions) and `escapes`
+  (examples a correction added). An example `--from-diff` appends records the
+  commit it came from in `escaped`.
+- **Which rules failed CI.** A `wh check --ci` that a rule's flags fail lists
+  the blocking rules in `data.failed_must`, and `--format annotations` ends
+  with one `whetstone/policy failed: <rule id>` line for each. The scaffolded
+  workflow copies those lines to the job summary.
+- **`wh change --ratchet`.** Lowers each tolerate rule's count, or that of
+  the rule `--record-id` names, to what its enforcer finds, and never raises
+  one. A check that finds fewer breaks than a rule holds says so (`Ratchet:`,
+  `data.tolerate_slack`). A commit that raised a count outside `wh change` is
+  marked `rose` in `tolerate_history`.
+- **Graduate a rubric criterion.** `wh change --kind rule --record-id <hard
+  rule> --graduate <rubric>=<N>` moves a criterion into a hard rule, held or
+  drafted in the same request. Anchors that name a file join its examples,
+  which must prove it; prose anchors are reported and left behind. The rubric
+  records what `graduated` and may then hold fewer than three criteria; the
+  last to leave retires it.
+- **Record a rubric's calibration.** `--calibration <file>` writes what a
+  host measured, in whole counts per criterion. `wh explain <rubric>` gives
+  each criterion's anchors and says whether the calibration is `never`,
+  `stale` or `current`. Whetstone still runs no judge.
+- `wh check --history` says why a rule cannot be replayed in
+  `not_replayable`: `enforcer_kind`, `command_not_self_contained` or
+  `tool_missing`.
+
+### Changed
+
+- **`wh check --ci` fails on a must rule without proof.** A must rule that
+  lacks a flag or a pass example, and holds no allowance or one whose last
+  day is past, now fails the check. It fails `wh check --fixtures` too. The
+  commit and push hooks only name it. To adopt this on an existing rulebook,
+  give every such rule a dated allowance in one commit, then add the examples
+  before the day:
+
+  ```bash
+  wh change --unproven-until 2027-03-31 --unproven-reason 'Adding examples rule by rule.'
+  wh change --accept
+  ```
+
+- **`wh change --export-pack` leaves script files out.** A pack no longer
+  carries the script and fixture files its rules need, nor those rules,
+  unless you pass `--with-scripts`. The summary and `data.left_out` name each
+  rule left out. To export what you did before, add the flag:
+  `wh change --export-pack <file> --with-scripts`. Import is unchanged.
+- **`wh change` refuses an unproven must rule.** A new, promoted or edited
+  must rule needs a flag and a pass example, or an allowance;
+  `--allow-unvalidated` no longer waives this. Prose, findings and packs
+  leave such rules out and list them in `data.lacks_proof`.
+- A tolerate rule that reaches zero without examples is written as must with
+  an allowance for the review period, where it used to be refused.
+- **Fought, not followed** now also names an AST or script rule: at least two
+  commits narrowed it after it was written, and the exclusions added since
+  take more files out of its scope than it still reads.
+
+### Fixed
+
+- `wh check --history` counted a commit where a script reached no verdict as
+  not flagged. Such commits are now in `commits_no_verdict` and left out of
+  the flag rate.
+- Accepting a change to the rulebook's defaults alone left the commit's
+  subject unfinished; it now names the defaults.
+
+### Adopting
+
+- A `wh` older than this release refuses a rulebook that uses any new field:
+  `proof_allowance`, `review_by`, `review_note`, `defaults.review_days`, an
+  exclusion with a reason, `escaped`, `graduated` or `calibration`. The first
+  should or tolerate rule you add writes one, so move every pinned `wh` (CI,
+  hooks, teammates) to this release first. A rulebook that uses none of them
+  reads and writes as before.
+- `wh init --action wire --ci` leaves an existing workflow alone. To get the
+  failed rules in the job summary, copy the `Failed rules` step and the
+  `| tee` on the check from `assets/ci/whetstone.yml`.
+
 ## [0.30.0] - 2026-12-14
 
 ### Added
