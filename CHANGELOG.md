@@ -12,8 +12,10 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 ### Added
 
 - **Must rules without proof are named.** `wh check` lists each must rule
-  that lacks a flag or a pass example in one `Unproven:` line and in
-  `data.unproven_must`, with the command that proves it.
+  that lacks a flag or a pass example its enforcer can run in one
+  `Unproven:` line and in `data.unproven_must`, with the command that proves
+  it. A command rule's prose example does not count: it needs a fixture, or a
+  path for a `whetstone/checks/` script.
   `--unproven-until <date> --unproven-reason <why>` lets one block unproven
   until a day (`proof_allowance` on the rule; `none` clears it), and with no
   rule named covers every such rule. The allowance goes when the rule gains
@@ -21,7 +23,8 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 - **A decision date on every rule that does not block.** A new should or
   tolerate rule gets `review_by`, 30 days on or the rulebook's own
   `defaults.review_days` (`wh change --kind defaults --review-days <N>`).
-  `--review-by <date>` sets it, and moving it later needs `--review-reason`.
+  `--review-by <date>` sets it, and moving it later needs `--review-reason`,
+  which an earlier date clears.
   Rules already in a rulebook are given no date. Past it, a check ends with
   `Decision owed: …` and carries `data.decisions_owed`; its verdict never
   changes.
@@ -30,37 +33,44 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
   or drop an expired exclusion. `--history <N>` also replays each rule and
   `--format markdown` prints it for a page. `wh dash` lists the same rules
   under Decisions on Home and drafts the outcome chosen. The map's header
-  gives four counts side by side: must rules without proof, rules past their
-  review date, retired entries and rubric criteria.
+  gives up to four counts side by side, each only when it is not zero: must
+  rules without proof, rules past their review date, retired entries and
+  rubric criteria.
 - **Exclusions with a reason and a last day.** `--exclude-reason <text>` and
   `--exclude-until <date>` go with `--exclude`; `--renew-exclude <glob>`
   gives one a later day and leaves the others alone. A check names those past
   their day (`Expired:`, `data.expired_exclusions`); they still exclude.
 - **What a rule caught, how it was fought and what escaped it.** `wh explain
   <rule>` adds three raw counts to `data.trajectory`, never combined:
-  `caught` (commits among the last 50 whose flag a later commit fixed),
+  `caught` (commits among the last 50 whose flag a later commit fixed, or
+  null when a replay cannot tell),
   `fought` (exclusions, narrowing edits, inline suppressions) and `escapes`
   (examples a correction added). An example `--from-diff` appends records the
   commit it came from in `escaped`.
 - **Which rules failed CI.** A `wh check --ci` that a rule's flags fail lists
   the blocking rules in `data.failed_must`, and `--format annotations` ends
   with one `whetstone/policy failed: <rule id>` line for each. The scaffolded
-  workflow copies those lines to the job summary.
-- **`wh change --ratchet`.** Lowers each tolerate rule's count, or that of
-  the rule `--record-id` names, to what its enforcer finds, and never raises
-  one. A check that finds fewer breaks than a rule holds says so (`Ratchet:`,
-  `data.tolerate_slack`). A commit that raised a count outside `wh change` is
-  marked `rose` in `tolerate_history`.
+  workflow copies those lines to the job summary. A must rule that fails CI
+  for lack of proof gets an `::error` on the rulebook instead.
+- **`wh change --ratchet`.** Lowers each tolerate rule's count, or that of the
+  rule `--record-id` names, to what its enforcer finds, and never raises one.
+  A command's count is believed only when it exits 1; any other failure is
+  `not_measured`. A check that finds fewer breaks than a rule holds says so
+  (`Ratchet:`, `data.tolerate_slack`). A commit that raised a count outside
+  `wh change` is marked `rose` in `tolerate_history`.
 - **Graduate a rubric criterion.** `wh change --kind rule --record-id <hard
   rule> --graduate <rubric>=<N>` moves a criterion into a hard rule, held or
   drafted in the same request. Anchors that name a file join its examples,
-  which must prove it; prose anchors are reported and left behind. The rubric
-  records what `graduated` and may then hold fewer than three criteria; the
-  last to leave retires it.
+  which must prove it; prose anchors are reported and left behind. When no
+  anchor is carried, only a person can graduate the criterion. The rubric
+  records what `graduated`, with how many anchors, and may then hold fewer
+  than three criteria; the last to leave retires it.
 - **Record a rubric's calibration.** `--calibration <file>` writes what a
   host measured, in whole counts per criterion. `wh explain <rubric>` gives
   each criterion's anchors and says whether the calibration is `never`,
-  `stale` or `current`. Whetstone still runs no judge.
+  `stale` or `current`. Rubrics are handed out with a `criteria_digest`; a
+  file that gives it is refused once the scope or criteria changed. Whetstone
+  still runs no judge.
 - `wh check --history` says why a rule cannot be replayed in
   `not_replayable`: `enforcer_kind`, `command_not_self_contained` or
   `tool_missing`.
@@ -68,11 +78,11 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
 ### Changed
 
 - **`wh check --ci` fails on a must rule without proof.** A must rule that
-  lacks a flag or a pass example, and holds no allowance or one whose last
-  day is past, now fails the check. It fails `wh check --fixtures` too. The
-  commit and push hooks only name it. To adopt this on an existing rulebook,
-  give every such rule a dated allowance in one commit, then add the examples
-  before the day:
+  lacks a flag or a pass example its enforcer can run, and holds no allowance
+  or one whose last day is past, now fails the check. It fails `wh check
+  --fixtures` too. The commit and push hooks only name it. To adopt this on an
+  existing rulebook, give every such rule a dated allowance in one commit,
+  then add the examples before the day:
 
   ```bash
   wh change --unproven-until 2027-03-31 --unproven-reason 'Adding examples rule by rule.'
@@ -84,10 +94,14 @@ product line (0.1.0 to 0.12.0) are in Git history: `git show 1b7fd8c:CHANGELOG.m
   unless you pass `--with-scripts`. The summary and `data.left_out` name each
   rule left out. To export what you did before, add the flag:
   `wh change --export-pack <file> --with-scripts`. Import is unchanged.
-- **`wh change` refuses an unproven must rule.** A new, promoted or edited
-  must rule needs a flag and a pass example, or an allowance;
-  `--allow-unvalidated` no longer waives this. Prose, findings and packs
-  leave such rules out and list them in `data.lacks_proof`.
+- **`wh change` refuses to make a rule an unproven must.** A new or promoted
+  must rule, or one the request takes the proof from, needs a flag and a pass
+  example its enforcer can run, or an allowance; `--allow-unvalidated` no
+  longer waives this, and `--accept` refuses the same made by hand. A rule
+  the rulebook already holds so can still be edited in other ways. Prose,
+  findings and packs leave such rules out and list them in
+  `data.lacks_proof`. A starter rule, or a rule of a built-in pack, that
+  lacks proof is drafted with an allowance for the review period.
 - A tolerate rule that reaches zero without examples is written as must with
   an allowance for the review period, where it used to be refused.
 - **Fought, not followed** now also names an AST or script rule: at least two

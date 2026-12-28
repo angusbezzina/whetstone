@@ -236,14 +236,17 @@ hold the rulebook, so a rule is proven, decided, tightened or retired on
 evidence and the rulebook can shrink as well as grow. Nothing here adds a
 command, a store or a model call, and nothing is promoted or retired
 automatically: Whetstone names what is owed and a person decides.
-- **A must rule needs proof.** A check never seen to fail proves nothing,
-  so a must rule carries at least one flag example and one pass example.
-  `wh change` refuses to write one without them, and `wh check --ci` fails
-  on one. An existing rulebook adopts this by a dated allowance
-  (`proof_allowance`: a date and a reason) that one `wh change` request
-  sets on every unproven must rule; a rule whose allowance has passed
-  fails the check. Default, to confirm in review: adoption is by dated
-  allowance, never by an immediate failure with no way through.
+- **A must rule needs proof.** A check never seen to fail proves nothing, so
+  a must rule carries at least one flag example and one pass example that
+  its enforcer can run; prose for a reader does not count. `wh change`
+  refuses to write or accept a new one without them, and `wh check --ci`
+  fails on one. A starter or built-in pack rule whose examples no enforcer
+  can run is drafted with a dated allowance. An existing rulebook adopts
+  this by a dated allowance (`proof_allowance`: a date and a reason) that
+  one `wh change` request sets on every unproven must rule; a rule whose
+  allowance has passed fails the check. Default, to confirm in review:
+  adoption is by dated allowance, never by an immediate failure with no way
+  through.
 - **Every non-blocking rule has a decision date.** A should or tolerate
   rule is a trial. It carries `review_by`; a new one gets the rulebook's
   period (`defaults.review_days`) from the day it is written. Default, to
@@ -260,16 +263,18 @@ automatically: Whetstone names what is owed and a person decides.
 - **Tolerated counts only fall.** `wh change` refuses to raise one, as
   before. When a tolerate rule's enforcer finds fewer breaks than the count
   it holds, a check says so and one request lowers the count to what was
-  measured. A rule that reaches zero is written as must; when no example
-  proves it yet, it takes a proof allowance of the rulebook's period.
+  measured, which a command that crashed never gives. A rule that reaches
+  zero is written as must; when no example proves it yet, it takes a proof
+  allowance of the rulebook's period.
 - **A rubric criterion can graduate.** A rubric exists because nobody yet
-  knows exactly what the rule requires. When a criterion's anchors share
-  one pattern, one `wh change` request moves the criterion into a hard
-  rule that those anchors prove, and removes it from the rubric, which
-  records what graduated and may then hold fewer than three criteria. A
-  rubric whose last criterion graduates is retired. A rubric may carry its
-  last calibration as raw counts; Whetstone still calls no model, judges
-  nothing and keeps no verdict.
+  knows exactly what the rule requires. When a criterion's anchors share one
+  pattern, one `wh change` request moves the criterion into a hard rule that
+  those anchors prove, and removes it from the rubric, which records what
+  graduated and may then hold fewer than three criteria. When the hard rule
+  can take none of the anchors, nothing ties it to the criterion, so only a
+  person can make that graduation. A rubric whose last criterion graduates
+  is retired. A rubric may carry its last calibration as raw counts;
+  Whetstone still calls no model, judges nothing and keeps no verdict.
 - **A rule pack carries script files only by opt-in.** `wh change
   --export-pack` leaves out every file a rule's command names unless the
   exporter passes `--with-scripts`, and names the rules it left out.

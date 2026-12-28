@@ -47,6 +47,7 @@ When a repository has no committed rulebook:
      --principle <pack/id> \
      --starter <starter-id> --json
    ```
+   The summary names a starter rule that may block unproven until a date: tell the person, and add a flag and a pass fixture before the day.
 4. Show the drafted hierarchy verbatim with `wh dash --format markdown`, then hand off acceptance (`wh change --accept --rationale "Adopt initial rulebook."`) and gate wiring (`wh init --action wire --hooks --ci`).
 5. Wiring CI (`wh init --action setup`, or `--action wire --ci`) also puts the decision brief in a pull request's job summary whenever a rubric covers it or a trade-off is in play; there is nothing to toggle.
 
@@ -59,7 +60,7 @@ When `wh init --json` lists files in `data.onboarding.guidance`, start from that
 5. Hold what is left with the `prose-budget` template, report what happened to every claim, and recommend the guidance ablation ([references/guidance-ablation.md](references/guidance-ablation.md)): optional, about twelve agent runs per task plus judging.
 
 ### 3. Authoring & Proving Rules (Hard Checks & Soft Rubrics)
-Always start new rules as `should` (or `tolerate <count>` when adopting on existing debt) and prove them with examples before promoting to `must`. A must rule needs at least one flag and one pass example: `wh change` refuses to write one without both. Only when the person asks for it, let one block unproven for a while with `--unproven-until <date> --unproven-reason '<why>'`. A new `should` or `tolerate` rule gets a date to decide it by.
+Always start new rules as `should` (or `tolerate <count>` when adopting on existing debt) and prove them with examples before promoting to `must`. A must rule needs at least one flag and one pass example its enforcer can run (for a command rule, `--flag-fixture` and `--pass-fixture`, or an example with a path when it runs a `whetstone/checks/` script): `wh change` refuses to write or accept a new one without both. Only when the person asks for it, let one block unproven for a while with `--unproven-until <date> --unproven-reason '<why>'`. A new `should` or `tolerate` rule gets a date to decide it by.
 
 **Hard rules (mechanical enforcers):**
 0. Prune before you add: read `data.current.retire_candidates` from `wh --json` (each rule worth retiring, its `reason`, `why` and `retire` command) and `wh explain --for <paths> --json` for the rules already reading those files. Tighten or replace a held rule before drafting another; a draft that repeats a held rule's check is refused, naming that rule. Propose a candidate's retirement to the person with its reason; draft it (`wh change --retire <rule-id> --rationale "<why>"`) only when they ask, and they accept it.
@@ -98,7 +99,7 @@ For copy-pasteable flag recipes (templates, campaigns, categories, `yields-to`, 
 
 ### 4. Judging Soft Rubrics (and Pre-Land Scan Checks)
 When `wh explain --base <ref> --json` (`data.rubrics[]`, `data.principles[].yields_to`), `wh explain --for <paths> --json`, or `wh check --json` (including `--ci --base <ref> --json` and `--scan --json`, `data.judgement[]` and `data.tradeoffs[]`) surfaces a soft rubric:
-1. Evaluate each numbered criterion independently against the diff within the rubric's `scope`, recording `rule` and `rule_digest` alongside any active `yields_to` trade-offs.
+1. Evaluate each numbered criterion independently against the diff within the rubric's `scope`, recording `rule`, `rule_digest` and `criteria_digest` alongside any active `yields_to` trade-offs.
 2. **Reasoning before verdict:** For every criterion, write brief concrete evidence citing file/line first, then emit `yes` (holds), `no` (flags), or `unsure` (abstain when context is insufficient or matches the criterion's `unsure` clause).
 3. Never treat a rubric as a mechanical pass and never claim it satisfies or blocks a `must` gate. Mechanical rules declare how far an agent's fix may edit via `--edit-budget` (`flagged_lines_only`, `same_file_mechanical`, `delete_symbol`, `cross_file`; emitted as `editBudget` in `findings.json`, beside `agentsMay`); a rule that names none inherits the rulebook's `defaults.when_flagged` (`wh change --kind defaults`), and `default` clears a rule's own value. Only a person widens `--agents-may` or `--edit-budget`, on a rule or in the defaults, and rubrics never carry an edit budget.
 
@@ -175,7 +176,7 @@ A rubric criterion whose good and bad cases share a pattern belongs in a hard ru
      --graduate <rubric-id>=<N> --preview --json
    ```
    For a rule the rulebook already holds, `--record-id` and `--graduate` are enough. Add `--history 50` to see what an AST or `whetstone/checks/` script rule would have flagged.
-5. Read `data.graduation`: `carried` anchors name a file and become the rule's examples; `not_carried` ones are prose, so write a `--flag-example` and `--pass-example` for what they said. The request is refused when the rule gets a carried anchor wrong or ends unproven: correct the rule, not the anchor. Check too that `data.loop`'s repository matches are real breaks.
+5. Read `data.graduation`: `carried` anchors name a file and become the rule's examples; `not_carried` ones are prose, so write a `--flag-example` and `--pass-example` for what they said. The request is refused when the rule gets a carried anchor wrong or ends unproven: correct the rule, not the anchor. When `carried` would be empty it is refused to an agent: give the criterion an anchor the rule can run (`--from-diff <commit> --append-criterion <N>`), or hand the command to the person. Check too that `data.loop`'s repository matches are real breaks.
 6. If the hard rule covers only part of the question, do not graduate: draft it on its own and keep the criterion.
 7. Write the draft without `--preview` and hand off acceptance. The rubric records what graduated, its later criteria move down by one, and the last one to leave retires it.
 

@@ -70,8 +70,9 @@ the rule's own enforcer and reports the rule's proof (`proven`, `failing`,
 is parsed in memory; a command example runs in a scratch copy of its
 fixture under `.git/whetstone/`, where the report is kept as evidence for
 the rule's digest and the fixture's. Proof is computed, never stored in
-the file. A must rule needs a flag and a pass example: `wh check --ci` and
-`--fixtures` fail on one that has neither them nor a live `proof_allowance`.
+the file. A must rule needs a flag and a pass example its enforcer can run:
+`wh check --ci` and `--fixtures` fail on one that has neither them nor a
+live `proof_allowance`.
 
 ### findings.json
 
@@ -224,7 +225,8 @@ the rulebook and the workflow. Whetstone keeps no second trust root.
   serves (one the rulebook holds) and writes it as the rule's source;
 - `--unproven-until <date> --unproven-reason ...` lets a must rule block
   before its examples prove it; with no rule named, it covers every must rule
-  that lacks proof. Without it, `wh change` refuses to write such a rule;
+  that lacks proof. Without it, `wh change` refuses to make a rule one, and
+  `--accept` refuses one made by hand;
 - `--review-by <date>` moves a should or tolerate rule's decision date
   (`--review-reason ...` when it moves later), and `--kind defaults
   --review-days <N>` sets the period new rules get;
@@ -232,10 +234,11 @@ the rulebook and the workflow. Whetstone keeps no second trust root.
   and `--exclude-until <date>` to say why and until when; `--renew-exclude
   <glob>` gives one a later last day;
 - `--ratchet` lowers each tolerate rule's count, or that of the rule
-  `--record-id` names, to what its enforcer finds;
+  `--record-id` names, to what its enforcer finds; a command that fails with
+  a status other than 1 gives no count;
 - `--graduate <rubric id>=<N>` moves criterion N of a rubric into the hard
-  rule `--record-id` names, and `--calibration <file>` records a host's
-  measurement on a rubric;
+  rule `--record-id` names (only a person can when no anchor is carried),
+  and `--calibration <file>` records a host's measurement on a rubric;
 - `--retire <id> --rationale ...` drafts a retirement, and refuses a
   principle that rules still serve;
 - `--require-served true|false` drafts strict mode on or off;
@@ -294,14 +297,14 @@ A host that wants to work a repository's rules:
    `--format markdown`): the covering rules, the principles they serve with
    their reasons and active `yields_to` / `yielded_by` trade-offs, the
    campaigns they serve, the structured rubrics to grade against
-   (`data.rubrics`, carrying `rule_digest`, scope, criteria, matched paths, and
-   `yields_to`, aligned with `references/rubric-judgement-v1.schema.json`) and,
+   (`data.rubrics`, carrying `rule_digest`, `criteria_digest`, scope,
+   criteria, matched paths, and `yields_to`, aligned with `references/rubric-judgement-v1.schema.json`) and,
    for paths no rule reads, a bounded fallback;
 3. runs `wh check --json` (including `--ci --base <ref> --json` or
    `--sweep --json`, or reads CI's `whetstone/policy`) and repairs
    each must finding with the recheck command it names, then grades the
-   rubrics surfaced in `data.judgement` (carrying `rule_digest`, criteria, and
-   `matched_paths`, while keeping mechanical `findings.json` pure and exit
+   rubrics surfaced in `data.judgement` (carrying `rule_digest`,
+   `criteria_digest`, criteria, and `matched_paths`, while keeping mechanical `findings.json` pure and exit
    codes unchanged). When it needs the why, it asks
    `wh explain <rule id or fingerprint>` for the rule, its rationale and
    the principle it serves;

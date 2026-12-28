@@ -59,10 +59,11 @@ and what must not move.
   and a bounded fallback for unread paths) behind the envelope's JSON, the
   terminal text and `--format markdown`.
 - **Proof and dates.** `Rule::lacks_proof` in `src/domain/rule.rs` is the
-  one definition of an unproven must rule; `src/service/change.rs` refuses
-  to write one and `src/service/check/proofs.rs` names it and fails CI.
-  `src/date.rs` is the calendar date behind every dated field, and
-  `WH_TODAY` stands in for today in tests.
+  one definition of an unproven must rule (`Rule::can_run` says which
+  examples count); `src/service/change.rs` refuses to write or accept a new
+  one and `src/service/check/proofs.rs` names it and fails CI. `src/date.rs`
+  is the calendar date behind every dated field, and `WH_TODAY` stands in
+  for today in tests.
 - **Decisions and outcomes.** `src/projection/decisions.rs` is the one list
   of rules owed a decision (`wh check`, `wh explain decisions`, the map and
   `wh dash` read it) with the command for each outcome;

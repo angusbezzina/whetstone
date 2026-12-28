@@ -50,7 +50,7 @@ wh change --from-diff HEAD --append-criterion 2 --kind rule --record-id rule.<ru
 ## Proof, Decisions & the Ratchet
 
 ```bash
-wh change --kind rule --record-id rule.<id> --add-flag-example '<bad>' --add-pass-example '<good>'   # prove a rule
+wh change --kind rule --record-id rule.<id> --add-flag-example '<bad>' --add-pass-example '<good>'   # prove a rule; a command rule takes --flag-fixture and --pass-fixture
 wh change --kind rule --record-id rule.<id> --unproven-until 2027-03-31 --unproven-reason '<why>'   # block before proof; none clears it
 wh change --unproven-until 2027-03-31 --unproven-reason '<why>'   # the same for every must rule without proof
 wh explain decisions --history 50 --format markdown   # what is owed, the facts, a command per outcome
@@ -59,15 +59,15 @@ wh change --kind rule --record-id rule.<id> --review-by 2027-03-31 --review-reas
 wh change --kind defaults --review-days 60   # days a new should or tolerate rule has; default restores 30
 wh change --kind rule --record-id rule.<id> --exclude 'src/gen/**' --exclude-reason '<why>' --exclude-until 2027-03-31   # replaces the rule's list
 wh change --kind rule --record-id rule.<id> --renew-exclude 'src/gen/**' --exclude-until 2027-06-30   # keeps its reason and the other exclusions
-wh change --ratchet --preview   # lower every tolerated count to what is found; --record-id names one
+wh change --ratchet --preview   # lower every tolerated count to what is found; --record-id names one; a command must exit 1 to be counted
 ```
 
 ## Rubrics: Graduate & Calibrate
 
 ```bash
 wh explain rule.<rubric> --format markdown   # each criterion's anchors, what graduated, the calibration
-wh change --kind rule --record-id rule.<hard> --graduate rule.<rubric>=2 --preview --json   # add the rule-shape flags to draft it here
-wh change --kind rule --record-id rule.<rubric> --calibration calibration.json   # on its own, whole counts
+wh change --kind rule --record-id rule.<hard> --graduate rule.<rubric>=2 --preview --json   # add the rule-shape flags to draft it here; only a person can when no anchor is carried
+wh change --kind rule --record-id rule.<rubric> --calibration calibration.json   # on its own, whole counts; criteria_digest says what was judged
 ```
 
 ## Templates & Prose Compilation

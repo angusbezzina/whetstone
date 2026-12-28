@@ -56,7 +56,7 @@ wh explain decisions --history 50 --json
    - A rule that cannot be replayed reports `replayable: false` and why in `not_replayable` (`enforcer_kind`, `command_not_self_contained`, `tool_missing`); do not fabricate replay numbers for it.
    - To test a candidate fix before writing: `wh change --kind rule --record-id <rule-id> ... --preview --history 50 --json`.
 4. **What a blocking rule catches in CI:**
-   A must rule's catches never reach `main`, so count them where they happen. When rules flag, `wh check --ci --format annotations` ends with one `whetstone/policy failed: <rule id>` line per blocking rule (`data.failed_must` in the JSON), and the scaffolded workflow copies the lines to the job summary. Count them per rule over your CI's run history, one per pull request rather than one per run. A rule that reached no verdict or lacks proof fails the check without such a line.
+   A must rule's catches never reach `main`, so count them where they happen. When rules flag, `wh check --ci --format annotations` ends with one `whetstone/policy failed: <rule id>` line per blocking rule (`data.failed_must` in the JSON), and the scaffolded workflow copies the lines to the job summary. Count them per rule over your CI's run history, one per pull request rather than one per run. A rule that reached no verdict or lacks proof fails the check without such a line; one that lacks proof is an `::error` on the rulebook.
 5. **Optional Forge / host outcomes (when the host tracks PR/issue outcomes):**
    If the repository uses `references/finding-outcome-v1.schema.json` or GitHub PR/issue history (`wh act` markers):
    - **Fix Rate** = `merged / (merged + closed_unmerged)`
@@ -87,7 +87,7 @@ For each sampled diff and each numbered criterion `1..K`, ask the owner to label
 
 ### Step 3 — Run the host judge (reasoning before verdict)
 For each sampled diff, evaluate the rubric strictly in the shape of `references/rubric-judgement-v1.schema.json`:
-- Include `rule`, `rule_digest`, `commit`, `judge_model`, and `criteria[]` with `{index, reasoning, answer: "yes" | "no" | "unsure", evidence?}`.
+- Include `rule`, `rule_digest`, `criteria_digest`, `commit`, `judge_model`, and `criteria[]` with `{index, reasoning, answer: "yes" | "no" | "unsure", evidence?}`.
 - Always write concrete diff evidence in `reasoning` *before* choosing `answer`.
 
 ### Step 4 — Compute per-criterion calibration metrics
@@ -119,14 +119,14 @@ Write the counts of the run that judged the rubric as it now stands to a JSON fi
 {
   "judge": "<judge model>",
   "samples": 24,
-  "rule_digest": "sha256:<the digest judged>",
+  "criteria_digest": "sha256:<the criteria_digest judged>",
   "criteria": [
     {"criterion": 1, "agree": 20, "disagree": 2, "flags": 6, "flags_confirmed": 5, "unsure": 2}
   ]
 }
 ```
 
-The counts are whole numbers: `flags` is the diffs the judge flagged, `flags_confirmed` those the owner flagged too. `date` is optional (today). With `rule_digest`, wh refuses the file when the rule has changed since. Then draft it and hand off acceptance:
+The counts are whole numbers: `flags` is the diffs the judge flagged, `flags_confirmed` those the owner flagged too. `date` is optional (today). `criteria_digest` comes with the rubric in `data.judgement[]` and `data.rubrics[]`: with it, wh refuses the file when the scope or a criterion changed since. `rule_digest` is stricter: any edit to the rule, such as a new review date, refuses the file. Then draft it and hand off acceptance:
 
 ```bash
 wh change --kind rule --record-id <rubric-id> --calibration calibration.json

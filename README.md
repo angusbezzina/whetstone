@@ -72,7 +72,7 @@ wh change --accept --rationale "Adopt the first rulebook."
 wh init --action setup
 ```
 
-`--action agree` drafts `whetstone/rulebook.json` using built-in principle packs (`pstack`, `mattpocock`, or custom `--custom-principle` / `whetstone/principles/*.json`). `wh change --accept` commits only the rulebook. `--action setup` installs chaining Git hooks, scaffolds `.github/workflows/whetstone.yml` and `whetstone/checks/`, and adds a short `AGENTS.md` contract block. Every init action supports `--dry-run`.
+`--action agree` drafts `whetstone/rulebook.json` (a starter rule with no fixtures yet may block unproven for 30 days, and the output says so) using built-in principle packs (`pstack`, `mattpocock`, or custom `--custom-principle` / `whetstone/principles/*.json`). `wh change --accept` commits only the rulebook. `--action setup` installs chaining Git hooks, scaffolds `.github/workflows/whetstone.yml` and `whetstone/checks/`, and adds a short `AGENTS.md` contract block. Every init action supports `--dry-run`.
 
 ---
 
@@ -149,7 +149,7 @@ wh change --from-diff HEAD --append-criterion 2 --kind rule --record-id rule.api
 
 ### Deciding on evidence
 
-**A must rule needs proof.** A check never seen to fail proves nothing, so `wh change` refuses to write a must rule without a flag and a pass example, and `wh check --ci` fails on one already in the rulebook. A rule may block unproven until a date, with a reason: `--unproven-until` and `--unproven-reason`. With no rule named, they cover every unproven must rule, which is how an existing rulebook adopts this:
+**A must rule needs proof.** A check never seen to fail proves nothing, so `wh change` refuses to write a must rule without a flag and a pass example its enforcer can run, `--accept` refuses one written by hand, and `wh check --ci` fails on one already in the rulebook. A command rule is proven by fixtures, or by examples with a path when it runs a `whetstone/checks/` script; prose proves nothing. A rule may block unproven until a date, with a reason: `--unproven-until` and `--unproven-reason`. With no rule named, they cover every unproven must rule, which is how an existing rulebook adopts this:
 
 ```bash
 wh change --unproven-until 2027-03-31 --unproven-reason "Adding examples rule by rule."
@@ -160,9 +160,9 @@ wh change --accept
 
 **The facts come from Git, side by side and never as a score.** `wh explain <rule>` shows what a rule *caught* (flagged commits that a later commit fixed), how it was *fought* (exclusions, narrowing edits, inline suppressions) and what *escaped* it (examples a correction added). An exclusion can say why and until when; once past its day, a check names it (`Expired: …`), it keeps excluding, and a decision is owed.
 
-**A tolerated count only falls.** When a check finds fewer breaks than a rule holds, it says so (`Ratchet: …`), and `wh change --ratchet` lowers the counts to what was measured.
+**A tolerated count only falls.** When a check finds fewer breaks than a rule holds, it says so (`Ratchet: …`), and `wh change --ratchet` lowers the counts to what was measured. A command that fails with a status other than 1 gives no count.
 
-**A rubric criterion can graduate.** When a tool can answer a criterion, `--graduate` moves it into a hard rule, which its examples must prove. Anchors that name a file become examples of that rule; prose anchors are listed and left behind. When the last criterion leaves, the rubric is retired. `--calibration <file>` records how a host's judge compared with people, as whole counts, and `wh explain <rubric>` says whether that is `never`, `stale` or `current`.
+**A rubric criterion can graduate.** When a tool can answer a criterion, `--graduate` moves it into a hard rule, which its examples must prove. Anchors that name a file become examples of that rule; prose anchors are listed and left behind, and when none is carried only a person can graduate the criterion. When the last criterion leaves, the rubric is retired. `--calibration <file>` records how a host's judge compared with people, as whole counts, and `wh explain <rubric>` says whether that is `never`, `stale` or `current`.
 
 ```bash
 wh change --kind rule --record-id rule.no-dbg --exclude 'src/gen/**' \
