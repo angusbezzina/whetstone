@@ -551,7 +551,11 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             };
             let elapsed = started.elapsed().as_millis() as u64 + extra_elapsed;
             if let Some(tolerated) = tolerated {
-                outcome = outcome.tolerated(tolerated, request.gate_mode == GateMode::Scan);
+                outcome = outcome.tolerated(
+                    &selected.rule.enforcer,
+                    tolerated,
+                    request.gate_mode == GateMode::Scan,
+                );
             }
             outcome.duration_ms = outcome.elapsed_ms.max(elapsed);
             outcome.files_in_scope =
@@ -926,6 +930,7 @@ pub(crate) fn judgement_json(rulebook: &Rulebook, item: &SelectedJudgement) -> V
         "id": selected.id.as_str(),
         "rule": selected.id.as_str(),
         "rule_digest": selected.digest.as_str(),
+        "criteria_digest": crate::rulebook::criteria_digest(scope, criteria),
         "statement": rule.statement,
         "rationale": rule.rationale,
         "strength": rule.strength.label(),

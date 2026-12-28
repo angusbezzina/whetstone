@@ -56,6 +56,9 @@ pub struct BriefJudgement {
     pub id: String,
     pub rule: String,
     pub rule_digest: String,
+    /// The digest of the scope and criteria alone, which a host records at
+    /// judging time and hands back with a calibration.
+    pub criteria_digest: String,
     pub statement: String,
     pub rationale: String,
     pub strength: &'static str,
@@ -707,6 +710,7 @@ fn brief_judgement(
         id: entry.id.as_str().to_string(),
         rule: entry.id.as_str().to_string(),
         rule_digest: entry.digest.as_str().to_string(),
+        criteria_digest: crate::rulebook::criteria_digest(scope, criteria),
         statement: rule.statement.clone(),
         rationale: rule.rationale.clone(),
         strength: rule.strength.label(),

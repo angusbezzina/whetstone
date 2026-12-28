@@ -464,8 +464,9 @@ pub struct GateOutcome {
     pub suppression_delta: Option<i64>,
     pub program: Option<String>,
     pub program_digest: Option<String>,
-    /// For a tolerate rule: whether `count` stands in for breaks the command
-    /// did not name (it only failed), so it is no measure of how many.
+    /// For a tolerate rule: whether `count` is no measure of the breaks: the
+    /// command only failed and named none, or it did not end as a command
+    /// that found some does ([`not_a_count`]).
     #[serde(skip)]
     pub uncounted: bool,
 }
@@ -475,6 +476,27 @@ pub struct GateOutcome {
 /// `EX_UNAVAILABLE` from sysexits.h, which a failing check is unlikely to use
 /// by accident, and the gate reports it as unknown.
 pub const NO_VERDICT_EXIT: i32 = 69;
+
+/// The exit status by which a command says that it found problems.
+const FOUND_EXIT: i32 = 1;
+
+/// Why what a command printed is no count of breaks: it ended with neither
+/// zero nor [`FOUND_EXIT`], as one that crashed does, and a crash prints
+/// places too. A linter's report and an AST query's matches are structured,
+/// so they count whatever the status.
+pub fn not_a_count(enforcer: &Enforcer, exit_code: Option<i32>) -> Option<String> {
+    let by_status = matches!(
+        enforcer,
+        Enforcer::Test { .. } | Enforcer::Validator { .. } | Enforcer::Formatter { .. }
+    );
+    exit_code
+        .filter(|code| by_status && ![0, FOUND_EXIT].contains(code))
+        .map(|code| {
+            format!(
+                "The command exited with status {code}, and only status {FOUND_EXIT} says how many breaks it found."
+            )
+        })
+}
 
 /// Where a failure is when the command's output named no place: this, then
 /// the exit code.
@@ -536,7 +558,7 @@ impl GateOutcome {
     /// count passes. A scan keeps the sites of a pass, for its finding;
     /// any other check lists them only when the rule fails. No verdict
     /// stays no verdict.
-    pub fn tolerated(mut self, tolerated: u32, keep_sites: bool) -> Self {
+    pub fn tolerated(mut self, enforcer: &Enforcer, tolerated: u32, keep_sites: bool) -> Self {
         self.tolerated = Some(tolerated);
         let count = match self.state {
             GateState::Unknown => return self,
@@ -544,10 +566,12 @@ impl GateOutcome {
             GateState::Fail => (self.failures.len() + self.omitted).max(1),
         };
         self.count = Some(count);
-        self.uncounted = matches!(
-            self.failures.as_slice(),
-            [only] if only.location.starts_with(EXIT_CODE_LOCATION)
-        );
+        let not_a_count = not_a_count(enforcer, self.exit_code);
+        self.uncounted = not_a_count.is_some()
+            || matches!(
+                self.failures.as_slice(),
+                [only] if only.location.starts_with(EXIT_CODE_LOCATION)
+            );
         let held = tolerated as usize;
         if count > held {
             self.state = GateState::Fail;
@@ -558,7 +582,12 @@ impl GateOutcome {
             );
         } else {
             self.state = GateState::Pass;
-            self.summary = if count < held && self.uncounted {
+            self.summary = if let Some(why) = not_a_count {
+                format!(
+                    "{why} The breaks were not counted against the {held} the rule tolerates. {}",
+                    self.summary
+                )
+            } else if count < held && self.uncounted {
                 format!(
                     "The command failed without naming a break, so the breaks were not counted against the {held} the rule tolerates. {}",
                     self.summary

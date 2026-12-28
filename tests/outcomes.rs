@@ -869,3 +869,25 @@ fn ci_names_the_blocking_rules_that_flagged_one_per_line() {
     );
     assert_eq!(run("Every applicable must rule holds.\n"), "");
 }
+
+#[test]
+fn what_a_rule_caught_is_null_when_the_replay_cannot_tell() {
+    let repo = Repo::new(json!([{
+        "id": "rule.partial", "statement": "s", "rationale": "r", "strength": "should",
+        "enforcer": {"kind": "validator", "command": "whetstone/checks/partial.sh"},
+        "source": {"kind": "owner"}, "paths": ["src/**"]
+    }]));
+    repo.script(
+        "whetstone/checks/partial.sh",
+        "#!/bin/sh\nif [ -f src/odd.rs ]; then exit 69; fi\nif grep -n 'dbg!' src/bug.rs; then echo 'src/bug.rs:1: left in'; exit 1; fi\nexit 0\n",
+    );
+    repo.write("src/bug.rs", "fn a() { dbg!(1); }\n");
+    repo.commit("add a bug");
+    repo.write("src/bug.rs", "fn a() {}\n");
+    repo.commit("fix the bug");
+    assert_eq!(repo.trajectory("rule.partial")["caught"]["count"], 1);
+    // With no verdict at HEAD, nothing says whether a flag was fixed.
+    repo.write("src/odd.rs", "fn b() {}\n");
+    repo.commit("odd");
+    assert_eq!(repo.trajectory("rule.partial")["caught"], Value::Null);
+}

@@ -143,10 +143,17 @@ fn measure(
         let count = gate["count"]
             .as_u64()
             .and_then(|count| u32::try_from(count).ok());
-        match count {
+        let exit_code = gate["exit_code"]
+            .as_i64()
+            .and_then(|code| i32::try_from(code).ok());
+        match (
+            count,
+            crate::gates::not_a_count(&entry.rule.enforcer, exit_code),
+        ) {
+            (Some(_), Some(why)) => Err(why),
             // Below the held count, only what the check calls slack is a
             // count of breaks.
-            Some(count)
+            (Some(count), None)
                 if entry.rule.tolerated.is_some_and(|held| count >= held)
                     || named(&check.data["tolerate_slack"]).is_some() =>
             {

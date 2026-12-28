@@ -31,6 +31,11 @@
       "pattern": "^sha256:[0-9a-f]{64}$",
       "description": "Canonical JSON sha256 digest of the rubric rule evaluated. Any edit to the rule changes it; re-calibrate when the scope or a criterion changes (`wh explain <rule id>` then marks the recorded calibration stale) or `judge_model` does."
     },
+    "criteria_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Optional sha256 of the canonical JSON of the scope and criteria judged (`criteria_digest` in `data.judgement[]`). Only an edit to those changes it, so give it to `wh change --calibration` when the rest of the rule may move before the calibration is recorded."
+    },
     "commit": {
       "type": "string",
       "pattern": "^[0-9a-f]{7,40}$",

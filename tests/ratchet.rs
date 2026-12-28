@@ -560,3 +560,43 @@ fn a_branch_from_before_a_count_fell_raised_nothing() {
     assert_eq!(counts, [5, 3, 5, 3], "{history:#}");
     assert!(!history.to_string().contains("rose"), "{history:#}");
 }
+
+#[test]
+fn a_command_that_ends_like_a_crash_gives_no_count() {
+    let crash = "whetstone/checks/crash.sh";
+    let repo = Repo::new(vec![command("rule.crashes", 5, crash)]);
+    let ending = |end: &str| {
+        repo.script(
+            crash,
+            &format!("#!/bin/sh\necho \"thread 'main' panicked at src/lib.rs:1:5:\"\n{end}\n"),
+        );
+        repo.commit(end);
+    };
+    for (end, why) in [
+        ("exit 101", "status 101"),
+        ("exit 127", "status 127"),
+        ("exit 2", "status 2"),
+        ("kill -9 $$", ""),
+    ] {
+        ending(end);
+        let before = repo.text();
+        let check = repo.wh(&["check"]);
+        assert_eq!(
+            check["data"].get("tolerate_slack"),
+            None,
+            "{end}: {check:#}"
+        );
+        let response = repo.wh(&["change", "--ratchet"]);
+        let row = &response["data"]["ratchet"][0];
+        assert_eq!(row["outcome"], "not_measured", "{end}: {response:#}");
+        let said = row["why"].as_str().expect("why");
+        assert!(!said.is_empty() && said.contains(why), "{end}: {said}");
+        assert_eq!(repo.text(), before, "{end}");
+    }
+    // The status that says it found problems is believed.
+    ending("exit 1");
+    let check = repo.wh(&["check"]);
+    assert!(check["data"].get("tolerate_slack").is_some(), "{check:#}");
+    let response = repo.wh(&["change", "--ratchet"]);
+    assert_eq!(repo.rule("rule.crashes")["tolerated"], 1, "{response:#}");
+}

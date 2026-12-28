@@ -84,6 +84,10 @@ pub struct HistoryReport {
     /// The newest commit `commits_fixed_later` counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_fixed_later: Option<LastFlagged>,
+    /// Whether the rule gave a verdict at `HEAD` and at some commit in
+    /// scope, without which a count of fixed flags says nothing.
+    #[serde(skip)]
+    pub fixes_told: bool,
 }
 
 /// One commit a replay names: the newest in its window at which the rule
@@ -128,6 +132,7 @@ impl HistoryReport {
             not_replayable: None,
             commits_no_verdict: 0,
             last_fixed_later: None,
+            fixes_told: false,
         }
     }
 
@@ -386,6 +391,7 @@ fn replay_rule_within(
         last_flagged,
         commits_no_verdict,
         last_fixed_later,
+        fixes_told: head_signatures.is_some() && judged > 0,
         ..empty
     };
     if commits_no_verdict == 0 || judged > 0 {
@@ -505,8 +511,9 @@ pub struct Caught {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recent {
     pub last_flagged: Option<LastFlaggedNote>,
-    /// `None` when the replay cannot say: the rule is not replayable or its
-    /// script did not finish in time.
+    /// `None` when the replay cannot say: the rule is not replayable, its
+    /// script did not finish in time, or it gave no verdict at `HEAD` or at
+    /// any commit in scope.
     pub caught: Option<Caught>,
 }
 
@@ -557,7 +564,7 @@ fn recent_within(
         return Recent::default();
     }
     Recent {
-        caught: Some(Caught {
+        caught: report.fixes_told.then_some(Caught {
             count: report.commits_fixed_later,
             newest: report.last_fixed_later,
             commits_inspected: report.commits_inspected,
