@@ -464,6 +464,10 @@ pub struct GateOutcome {
     pub suppression_delta: Option<i64>,
     pub program: Option<String>,
     pub program_digest: Option<String>,
+    /// For a tolerate rule: whether `count` stands in for breaks the command
+    /// did not name (it only failed), so it is no measure of how many.
+    #[serde(skip)]
+    pub uncounted: bool,
 }
 
 /// The exit status a test or validator command returns to say it could not
@@ -471,6 +475,10 @@ pub struct GateOutcome {
 /// `EX_UNAVAILABLE` from sysexits.h, which a failing check is unlikely to use
 /// by accident, and the gate reports it as unknown.
 pub const NO_VERDICT_EXIT: i32 = 69;
+
+/// Where a failure is when the command's output named no place: this, then
+/// the exit code.
+const EXIT_CODE_LOCATION: &str = "exit code ";
 
 impl GateOutcome {
     pub fn new(id: &RecordId, rule: &Rule) -> Self {
@@ -497,6 +505,7 @@ impl GateOutcome {
             suppression_delta: None,
             program: None,
             program_digest: None,
+            uncounted: false,
         }
     }
 
@@ -535,6 +544,10 @@ impl GateOutcome {
             GateState::Fail => (self.failures.len() + self.omitted).max(1),
         };
         self.count = Some(count);
+        self.uncounted = matches!(
+            self.failures.as_slice(),
+            [only] if only.location.starts_with(EXIT_CODE_LOCATION)
+        );
         let held = tolerated as usize;
         if count > held {
             self.state = GateState::Fail;
@@ -545,7 +558,12 @@ impl GateOutcome {
             );
         } else {
             self.state = GateState::Pass;
-            self.summary = if count < held {
+            self.summary = if count < held && self.uncounted {
+                format!(
+                    "The command failed without naming a break, so the breaks were not counted against the {held} the rule tolerates. {}",
+                    self.summary
+                )
+            } else if count < held {
                 format!(
                     "{count} break(s), below the {held} the rule tolerates; lower its count: wh change --kind rule --record-id {} --tolerate {count}.",
                     self.id
@@ -994,7 +1012,7 @@ fn run_command_gate(
                 }
                 if outcome.failures.is_empty() {
                     outcome.failures.push(ArtifactFailure {
-                        location: format!("exit code {code}"),
+                        location: format!("{EXIT_CODE_LOCATION}{code}"),
                         message: last_meaningful_line(&run.output),
                     });
                 }

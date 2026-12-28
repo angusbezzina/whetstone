@@ -48,6 +48,9 @@ pub fn change_command(request: &ChangeRequest) -> Option<String> {
             Some(if strict { "true" } else { "false" }),
         );
     }
+    if request.ratchet {
+        flag("ratchet", None);
+    }
     if let Some(kind) = request.kind {
         flag(
             "kind",

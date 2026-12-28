@@ -30,6 +30,7 @@ mod pack_export;
 mod pack_files;
 mod pack_import;
 mod packs;
+mod ratchet;
 mod snapshot;
 mod trail;
 
@@ -555,6 +556,9 @@ pub struct ChangeRequest {
     pub require_served: Option<bool>,
     /// With `preview`: replay the candidate rule across the last `N` commits on HEAD.
     pub history: Option<usize>,
+    /// Lower the count of every tolerate rule (or of the one `record_id`
+    /// names) to the breaks its enforcer finds over the tree.
+    pub ratchet: bool,
 }
 
 /// Which in-force rules a check runs.

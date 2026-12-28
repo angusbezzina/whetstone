@@ -197,10 +197,10 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
                 || matches!(&candidate.reason, crate::retire::Reason::Duplicate { of } if *of == rule_id)
         })
         .collect::<Vec<_>>();
-        (
-            RuleTrajectory::compute(&rule_id, rule, &log, &versions, in_scope, suppressions),
-            candidates,
-        )
+        let mut trajectory =
+            RuleTrajectory::compute(&rule_id, rule, &log, &versions, in_scope, suppressions);
+        trajectory.confirm_rises(&rule_id, root);
+        (trajectory, candidates)
     };
     let last_flagged = super::check::history::last_flagged(root, &entry.id, rule);
     let lifecycle = lifecycle(root, entry);
