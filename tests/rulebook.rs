@@ -90,6 +90,9 @@ fn whetstones_own_rulebook_holds_its_owners_judgment() {
         ids,
         [
             "rule.contracts-hold",
+            "rule.contracts-only-added-to",
+            "rule.five-command-surface",
+            "rule.host-neutral-code",
             "rule.no-network-or-store-crate",
             "rule.rust-formatted",
             "rule.rust-no-dead-code",
@@ -105,7 +108,12 @@ fn whetstones_own_rulebook_holds_its_owners_judgment() {
             .rule
     };
     for entry in &book.rules {
-        assert_eq!(entry.rule.paths, ["src/**"], "{}", entry.id.as_str());
+        let paths = match entry.id.as_str() {
+            "rule.contracts-only-added-to" => ["references/*.schema.json"],
+            "rule.five-command-surface" => ["src/cli/mod.rs"],
+            _ => ["src/**"],
+        };
+        assert_eq!(entry.rule.paths, paths, "{}", entry.id.as_str());
         let expected = if entry.rule.enforcer.is_rubric() {
             Strength::Should
         } else {
@@ -124,12 +132,18 @@ fn whetstones_own_rulebook_holds_its_owners_judgment() {
     for id in [
         "rule.rust-no-debug-macros",
         "rule.no-network-or-store-crate",
+        "rule.five-command-surface",
+        "rule.host-neutral-code",
     ] {
         assert!(matches!(
             &rule(id).enforcer,
             Enforcer::Ast { language: Some(language), .. } if language == "rust"
         ));
     }
+    assert_eq!(
+        rule("rule.contracts-only-added-to").enforcer.script(),
+        Some("whetstone/checks/contracts-only-added-to.sh")
+    );
     assert!(matches!(
         &rule("rule.contracts-hold").enforcer,
         Enforcer::Rubric { criteria, .. } if criteria.len() == 4
@@ -139,7 +153,7 @@ fn whetstones_own_rulebook_holds_its_owners_judgment() {
         .iter()
         .map(|entry| entry.digest.clone())
         .collect::<BTreeSet<_>>();
-    assert_eq!(digests.len(), 5, "each rule has its own digest");
+    assert_eq!(digests.len(), 8, "each rule has its own digest");
 }
 
 #[test]

@@ -14,6 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The self-check compares the contracts with the last release tag.
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
         with:
