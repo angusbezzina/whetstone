@@ -200,10 +200,11 @@ enum Command {
         /// With --from-finding: the scan's findings file.
         #[arg(long, requires = "from_finding")]
         findings: Option<PathBuf>,
-        /// Write the committed rulebook's mission-independent rules, its
-        /// principles and the files their commands name as a rule pack to
-        /// this file, for another repository to import as drafts. The
-        /// rulebook is not changed.
+        /// Write the committed rulebook's mission-independent rules and
+        /// its principles as a rule pack to this file, for another repository
+        /// to import as drafts. A rule that needs script or fixture files is
+        /// left out by name unless --with-scripts is given. The rulebook is
+        /// not changed.
         #[arg(long, conflicts_with_all = ["import_pack", "kind", "accept", "withdraw", "retire", "from_text", "from_file", "from_finding"], help_heading = "Packs")]
         export_pack: Option<String>,
         /// With --export-pack: keep each rule's repository paths.
@@ -246,6 +247,15 @@ enum Command {
             help_heading = "Packs"
         )]
         keep_paths: Vec<String>,
+        /// With --export-pack: carry the script and fixture files the rules
+        /// need, and so the rules that need them.
+        #[arg(
+            long,
+            requires = "export_pack",
+            conflicts_with = "principles",
+            help_heading = "Packs"
+        )]
+        with_scripts: bool,
         /// With --export-pack: carry this committed file too (repeatable):
         /// a support file a carried script reads.
         #[arg(
@@ -653,6 +663,7 @@ pub fn run() -> i32 {
             import_pack,
             only,
             keep_paths,
+            with_scripts,
             with_files,
             pack_name,
             pack_version,
@@ -711,6 +722,7 @@ pub fn run() -> i32 {
                 import_text: None,
                 only,
                 keep_paths,
+                with_scripts,
                 with_files,
                 pack_name,
                 pack_version,

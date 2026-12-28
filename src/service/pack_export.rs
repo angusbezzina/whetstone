@@ -1,8 +1,8 @@
 //! `wh change --export-pack <file>`: a chosen part of the committed rulebook
-//! as a rule pack. A chosen rule brings the principle it serves and the
-//! files its command names, all read from the commit, never the working
-//! tree, so one revision and one selection make one pack, byte for byte.
-//! The dashboard's download and its picker read the same functions.
+//! as a rule pack. A chosen rule brings the principle it serves. A rule
+//! that needs script or fixture files is left out by name unless the exporter
+//! asks for them. Everything is read from the commit, never the working tree,
+//! so one revision and one selection make one pack, byte for byte.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -11,7 +11,9 @@ use serde_json::{json, Value};
 
 use crate::domain::{PrincipleSource, RuleSourceKind};
 use crate::layout::ProjectLayout;
-use crate::projection::pack::{portability, PackPlan, PrinciplePlan, RulePlan, ServedPrinciple};
+use crate::projection::pack::{
+    left_out, portability, LeftOut, PackPlan, PrinciplePlan, RulePlan, ServedPrinciple,
+};
 use crate::rulebook::{Revision, RuleEntry, Rulebook, RULEBOOK_PATH};
 
 use super::change::{committed, rulebook_unreadable};
@@ -30,6 +32,9 @@ pub struct PackChoice {
     pub include_paths: bool,
     /// These rules keep their paths.
     pub keep_paths: Vec<String>,
+    /// Carry the script and fixture files the rules need; without it those
+    /// rules are left out.
+    pub with_scripts: bool,
     /// Committed files to carry beyond those a command names.
     pub with_files: Vec<String>,
     pub name: Option<String>,
@@ -165,7 +170,13 @@ fn default_version(book: &Rulebook) -> String {
     }
 }
 
-fn plan(root: &Path, book: &Rulebook, tree: &Tree<'_>, only: &BTreeSet<&str>) -> PackPlan {
+fn plan(
+    root: &Path,
+    book: &Rulebook,
+    tree: &Tree<'_>,
+    only: &BTreeSet<&str>,
+    with_scripts: bool,
+) -> PackPlan {
     let rules = book
         .rules
         .iter()
@@ -191,6 +202,7 @@ fn plan(root: &Path, book: &Rulebook, tree: &Tree<'_>, only: &BTreeSet<&str>) ->
                     &found.tools,
                     &entry.rule.paths,
                 ),
+                left_out: left_out(found.blocked.as_deref(), &found.files, with_scripts),
                 reason: found.blocked,
                 serves: book
                     .principle_for(&entry.rule)
@@ -226,9 +238,56 @@ fn plan(root: &Path, book: &Rulebook, tree: &Tree<'_>, only: &BTreeSet<&str>) ->
         },
         name: default_name(root),
         version: default_version(book),
+        with_scripts,
         rules,
         principles,
     }
+}
+
+/// Why no pack was made, and the rules that were left out when that is why.
+struct Refused {
+    reason: String,
+    left_out: Vec<Value>,
+}
+
+impl From<String> for Refused {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            left_out: Vec::new(),
+        }
+    }
+}
+
+impl Refused {
+    fn response(self, request_id: String) -> ServiceResponse {
+        let mut response = needs(request_id, self.reason);
+        if !self.left_out.is_empty() {
+            response.data = json!({"left_out": self.left_out});
+        }
+        response
+    }
+}
+
+fn left_out_entry(entry: &RuleEntry, out: &LeftOut) -> Value {
+    let mut value = json!(out);
+    value["rule"] = json!(entry.id.as_str());
+    value
+}
+
+/// Every rule left out with its reason, for a person to read.
+fn left_out_text(left_out: &[Value]) -> String {
+    left_out
+        .iter()
+        .map(|out| {
+            format!(
+                "{} ({})",
+                out["rule"].as_str().unwrap_or_default(),
+                out["reason"].as_str().unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 struct Built {
@@ -296,11 +355,11 @@ fn dirty_files(root: &Path, files: &[String]) -> Vec<String> {
 }
 
 /// The pack for `choice`, or the sentence that says why not.
-fn build(root: &Path, book: &Rulebook, choice: &PackChoice) -> Result<Built, String> {
+fn build(root: &Path, book: &Rulebook, choice: &PackChoice) -> Result<Built, Refused> {
     let tree = Tree::at_head(root)?;
     for (what, value) in [("name", &choice.name), ("version", &choice.version)] {
         if let Some(problem) = value.as_deref().and_then(|text| label_problem(what, text)) {
-            return Err(problem);
+            return Err(problem.into());
         }
     }
     let only = choice
@@ -323,7 +382,8 @@ fn build(root: &Path, book: &Rulebook, choice: &PackChoice) -> Result<Built, Str
             refused.push(format!("--keep-paths {id} is not a rule in this pack"));
         }
     }
-    let mut left_out = Vec::new();
+    let mut omitted = Vec::new();
+    let mut omitted_needs = BTreeSet::new();
     let mut rules = Vec::new();
     let mut suggested_by: Vec<(usize, Vec<String>)> = Vec::new();
     let mut carried = BTreeSet::new();
@@ -333,12 +393,18 @@ fn build(root: &Path, book: &Rulebook, choice: &PackChoice) -> Result<Built, Str
             continue;
         }
         let found = needs_of(root, &tree, entry);
-        if let Some(reason) = found.blocked {
+        if let Some(out) = left_out(found.blocked.as_deref(), &found.files, choice.with_scripts) {
             if chosen {
-                refused.push(format!("{} cannot leave: {reason}", entry.id.as_str()));
-            } else {
-                left_out.push(json!({"rule": entry.id.as_str(), "reason": reason}));
+                let what = if out.flag.is_some() {
+                    "is left out"
+                } else {
+                    "cannot leave"
+                };
+                refused.push(format!("{} {what}: {}", entry.id.as_str(), out.reason));
             }
+            omitted.push(left_out_entry(entry, &out));
+            omitted_needs.extend(found.files);
+            omitted_needs.extend(found.suggested);
             continue;
         }
         let keep =
@@ -359,10 +425,14 @@ fn build(root: &Path, book: &Rulebook, choice: &PackChoice) -> Result<Built, Str
         }
     }
     if !refused.is_empty() {
-        return Err(format!("Nothing was written: {}.", refused.join("; ")));
+        return Err(Refused {
+            reason: format!("Nothing was written: {}.", refused.join("; ")),
+            left_out: omitted,
+        });
     }
     // A chosen file goes with the rules that lead to it. One nothing leads
-    // to is what a script builds at run time, so every command rule gets it.
+    // to is what a script builds at run time, so every command rule gets it,
+    // unless it belongs to a rule that was left out.
     for path in &choice.with_files {
         let mut placed = false;
         for (index, suggested) in &suggested_by {
@@ -371,7 +441,7 @@ fn build(root: &Path, book: &Rulebook, choice: &PackChoice) -> Result<Built, Str
                 placed = true;
             }
         }
-        if !placed {
+        if !placed && !omitted_needs.contains(path) {
             for rule in rules
                 .iter_mut()
                 .filter(|rule| rule.rule.enforcer.command().is_some())
@@ -419,8 +489,18 @@ fn build(root: &Path, book: &Rulebook, choice: &PackChoice) -> Result<Built, Str
         principles.extend(ids.iter().filter_map(|id| packed_principle(book, id)));
     }
     if rules.is_empty() && (only.is_empty() || principles.is_empty()) {
+        if !omitted.is_empty() {
+            return Err(Refused {
+                reason: format!(
+                    "Nothing was written, because every rule was left out: {}.",
+                    left_out_text(&omitted)
+                ),
+                left_out: omitted,
+            });
+        }
         return Err(
             "No accepted rule can leave this repository yet; accept one first (wh change --accept)."
+                .to_string()
                 .into(),
         );
     }
@@ -456,14 +536,15 @@ fn build(root: &Path, book: &Rulebook, choice: &PackChoice) -> Result<Built, Str
                 .map(|file| format!("{} ({} KiB)", file.path, file.text.len() / 1024))
                 .collect::<Vec<_>>()
                 .join(", ")
-        ));
+        )
+        .into());
     }
-    let plan = plan(root, book, &tree, &only);
+    let plan = plan(root, book, &tree, &only, choice.with_scripts);
     Ok(Built {
         pack,
         text,
         added_by_closure,
-        left_out,
+        left_out: omitted,
         suggested,
         dirty,
         plan,
@@ -495,13 +576,14 @@ pub(super) fn export(
         only: request.only.clone(),
         include_paths: request.include_paths,
         keep_paths: request.keep_paths.clone(),
+        with_scripts: request.with_scripts,
         with_files: request.with_files.clone(),
         name: request.pack_name.clone(),
         version: request.pack_version.clone(),
     };
     let built = match build(root, &book, &choice) {
         Ok(built) => built,
-        Err(reason) => return needs(request_id, reason),
+        Err(refused) => return refused.response(request_id),
     };
     let pack = &built.pack;
     let path = if Path::new(target).is_absolute() {
@@ -540,6 +622,9 @@ pub(super) fn export(
             pack.digest
         ),
     );
+    if !built.left_out.is_empty() {
+        response.summary += &format!(" Left out: {}.", left_out_text(&built.left_out));
+    }
     response.permitted_actions = vec![format!(
         "in another repository: wh change --import-pack {} --preview",
         path.display()
@@ -556,6 +641,7 @@ pub(super) fn export(
         "suggested_files": built.suggested,
         "dirty_files": built.dirty,
         "includes_paths": request.include_paths,
+        "with_scripts": request.with_scripts,
         "left_out": built.left_out,
         "preview_only": request.preview,
     });
@@ -581,7 +667,8 @@ fn committed_for_pack(
     }
 }
 
-/// What every accepted rule needs to travel, for the page's picker.
+/// What every accepted rule needs to travel, for a picker: a rule that needs
+/// files starts left out, with the files choosing it adds.
 pub fn pack_plan(project_dir: &Path) -> ServiceResponse {
     let request_id = "pack-plan";
     let (layout, book) = match committed_for_pack(project_dir, request_id) {
@@ -599,7 +686,7 @@ pub fn pack_plan(project_dir: &Path) -> ServiceResponse {
         ServiceState::Success,
         "What each accepted rule needs to travel.",
     );
-    response.data = json!(plan(root, &book, &tree, &BTreeSet::new()));
+    response.data = json!(plan(root, &book, &tree, &BTreeSet::new(), false));
     response
 }
 
@@ -613,6 +700,6 @@ pub fn pack_text(
     let (layout, book) = committed_for_pack(project_dir, request_id)?;
     match build(layout.project_root(), &book, choice) {
         Ok(built) => Ok((built.text, built.pack.name)),
-        Err(reason) => Err(Box::new(needs(request_id.into(), reason))),
+        Err(refused) => Err(Box::new(refused.response(request_id.into()))),
     }
 }

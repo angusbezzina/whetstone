@@ -864,7 +864,14 @@ fn a_mission_derived_rule_stays_and_says_why() {
     .expect("write");
     assert_eq!(a.wh(&["change", "--accept"])["state"], "success");
     let path = a.pack_path("m.json");
-    let refused = a.wh(&["change", "--export-pack", &path, "--only", "rule.no-unwrap"]);
+    let refused = a.wh(&[
+        "change",
+        "--export-pack",
+        &path,
+        "--with-scripts",
+        "--only",
+        "rule.no-unwrap",
+    ]);
     assert!(
         refused["summary"]
             .as_str()
@@ -872,7 +879,13 @@ fn a_mission_derived_rule_stays_and_says_why() {
             .contains("mission"),
         "{refused}"
     );
-    let plan = a.wh(&["change", "--export-pack", &path, "--preview"]);
+    let plan = a.wh(&[
+        "change",
+        "--export-pack",
+        &path,
+        "--with-scripts",
+        "--preview",
+    ]);
     let rule = plan["data"]["plan"]["rules"]
         .as_array()
         .expect("rules")
@@ -890,7 +903,13 @@ fn a_rule_keeps_the_principle_it_serves_and_a_principle_its_origin() {
     let a = source_repository();
     let path = a.pack_path("all.json");
     assert_eq!(
-        a.wh(&["change", "--export-pack", &path, "--include-paths"])["state"],
+        a.wh(&[
+            "change",
+            "--export-pack",
+            &path,
+            "--with-scripts",
+            "--include-paths"
+        ])["state"],
         "success"
     );
     let b = Repo::new(&[("apps/web/src/main.rs", "pub fn f() {}\n")]);
@@ -1055,6 +1074,7 @@ fn a_rules_paths_travel_only_when_kept_and_can_be_mapped() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--keep-paths",
         "rule.no-unwrap",
         "--only",
@@ -1147,7 +1167,7 @@ fn a_rules_paths_travel_only_when_kept_and_can_be_mapped() {
 fn a_chosen_part_of_a_pack_is_imported_and_the_review_shows_the_rest() {
     let a = source_repository();
     let path = a.pack_path("all.json");
-    a.wh(&["change", "--export-pack", &path]);
+    a.wh(&["change", "--export-pack", &path, "--with-scripts"]);
     let b = Repo::new(&[("src/lib.rs", "pub fn f() {}\n")]);
     let refused = b.wh(&["change", "--import-pack", &path, "--only", "rule.nowhere"]);
     assert!(
@@ -1200,6 +1220,7 @@ fn a_pack_carries_files_from_the_commit_and_a_person_picks_the_support_files() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--only",
         "rule.allow-list",
         "--preview",
@@ -1223,6 +1244,7 @@ fn a_pack_carries_files_from_the_commit_and_a_person_picks_the_support_files() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--only",
         "rule.allow-list",
         "--with-file",
@@ -1275,7 +1297,14 @@ fn a_file_that_cannot_travel_is_refused_by_name() {
     git(&a.root, &["rm", "--cached", "--quiet", "scripts/local.sh"]);
     git(&a.root, &["commit", "--quiet", "-m", "untrack"]);
     let path = a.pack_path("x.json");
-    let refused = a.wh(&["change", "--export-pack", &path, "--only", "rule.local"]);
+    let refused = a.wh(&[
+        "change",
+        "--export-pack",
+        &path,
+        "--with-scripts",
+        "--only",
+        "rule.local",
+    ]);
     assert!(
         refused["summary"]
             .as_str()
@@ -1291,7 +1320,7 @@ fn a_file_that_cannot_travel_is_refused_by_name() {
         "{refused}"
     );
     // A whole export leaves it out rather than stopping.
-    let whole = a.wh(&["change", "--export-pack", &path]);
+    let whole = a.wh(&["change", "--export-pack", &path, "--with-scripts"]);
     assert_eq!(whole["state"], "success", "{whole}");
     assert_eq!(whole["data"]["left_out"][0]["rule"], "rule.local");
 
@@ -1304,6 +1333,7 @@ fn a_file_that_cannot_travel_is_refused_by_name() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--only",
         "rule.allow-list",
         "--with-file",
@@ -1320,6 +1350,7 @@ fn a_file_that_cannot_travel_is_refused_by_name() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--only",
         "rule.allow-list",
         "--with-file",
@@ -1354,6 +1385,7 @@ fn a_hostile_path_refuses_the_pack_and_nothing_is_written() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--only",
         "rule.allow-list",
     ]);
@@ -1408,6 +1440,7 @@ fn an_import_never_overwrites_a_file_that_differs() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--with-file",
         "config/allow.txt",
     ]);
@@ -1463,6 +1496,7 @@ fn a_failed_import_leaves_nothing_written() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--only",
         "rule.allow-list",
     ]);
@@ -1500,6 +1534,7 @@ fn accepting_waits_for_the_files_a_rule_runs_and_withdrawing_leaves_them() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--only",
         "rule.allow-list",
         "--with-file",
@@ -1615,7 +1650,7 @@ fn a_must_rule_that_fails_with_no_location_is_named_and_a_missing_file_refused()
     assert_eq!(source.wh(&["change", "--accept"])["state"], "success");
     let path = source.pack_path("f.json");
     assert_eq!(
-        source.wh(&["change", "--export-pack", &path])["state"],
+        source.wh(&["change", "--export-pack", &path, "--with-scripts"])["state"],
         "success"
     );
     let target = Repo::new(&[("src/lib.rs", "pub fn f() {}\n")]);
@@ -1693,6 +1728,7 @@ fn an_exported_pack_has_the_shape_the_schema_publishes() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--with-file",
         "config/allow.txt",
         "--keep-paths",
@@ -1727,6 +1763,7 @@ fn a_chosen_subset_travels_and_holds_in_another_repository() {
         "change",
         "--export-pack",
         &path,
+        "--with-scripts",
         "--only",
         "rule.no-unwrap",
         "--only",
@@ -1850,5 +1887,121 @@ fn pack_export_preserves_edit_budget_and_agent_import_narrows_wide_budgets() {
     assert_eq!(
         person_rule["when_flagged"]["edit_budget"],
         "same_file_mechanical"
+    );
+}
+
+/// Without --with-scripts no script leaves: the rule is named with its reason
+/// and the flag, and what needs no file exports as before.
+#[test]
+fn a_rule_that_needs_a_script_is_left_out_by_name_unless_asked_for() {
+    let a = source_repository();
+    let path = a.pack_path("plain.json");
+    // Naming the script itself implies nothing for the rule that runs it.
+    for extra in [
+        &[][..],
+        &["--with-file", "config/allow.txt"],
+        &["--with-file", "scripts/check.sh"],
+    ] {
+        let mut arguments = vec!["change", "--export-pack", &path];
+        arguments.extend(extra);
+        let exported = a.wh(&arguments);
+        assert_eq!(exported["state"], "success", "{exported}");
+        assert_eq!(exported["data"]["rules"], json!(["rule.no-unwrap"]));
+        assert_eq!(
+            exported["data"]["files"],
+            json!(extra.get(1..).unwrap_or(&[]))
+        );
+        assert_eq!(exported["data"]["with_scripts"], false);
+        let left_out = &exported["data"]["left_out"];
+        assert_eq!(left_out.as_array().map(Vec::len), Some(1), "{exported}");
+        assert_eq!(left_out[0]["rule"], "rule.allow-list");
+        assert_eq!(left_out[0]["flag"], "--with-scripts");
+        assert_eq!(left_out[0]["files"], json!(["scripts/check.sh"]));
+        let summary = exported["summary"].as_str().expect("summary");
+        for part in ["rule.allow-list", "scripts/check.sh", "--with-scripts"] {
+            assert!(summary.contains(part), "{part}: {summary}");
+        }
+    }
+
+    // Choosing the rule by id without the flag is refused, as for any rule
+    // that cannot be exported, and nothing is written.
+    let nowhere = a.pack_path("nowhere.json");
+    let chosen = [
+        "change",
+        "--export-pack",
+        &nowhere,
+        "--only",
+        "rule.allow-list",
+    ];
+    let refused = a.wh(&chosen);
+    assert_eq!(refused["state"], "needs_input", "{refused}");
+    let summary = refused["summary"].as_str().expect("summary");
+    assert!(
+        summary.contains("rule.allow-list") && summary.contains("--with-scripts"),
+        "{refused}"
+    );
+    assert_eq!(refused["data"]["left_out"][0]["rule"], "rule.allow-list");
+    assert!(!Path::new(&nowhere).exists());
+
+    // Asked for, both rules leave with the script, the same bytes each time.
+    let again = a.pack_path("again.json");
+    for target in [&path, &again] {
+        let exported = a.wh(&["change", "--export-pack", target, "--with-scripts"]);
+        assert_eq!(
+            exported["data"]["rules"],
+            json!(["rule.allow-list", "rule.no-unwrap"]),
+            "{exported}"
+        );
+        assert_eq!(exported["data"]["files"], json!(["scripts/check.sh"]));
+        assert_eq!(exported["data"]["left_out"], json!([]));
+        assert!(!exported["summary"].to_string().contains("Left out"));
+    }
+    assert_eq!(
+        std::fs::read(&path).expect("path"),
+        std::fs::read(&again).expect("again")
+    );
+}
+
+#[test]
+fn the_plan_shows_a_script_rule_left_out_with_the_files_choosing_it_adds() {
+    let a = source_repository();
+    let picker = whetstone::service::pack_plan(&a.root).data;
+    let preview = a.wh(&["change", "--export-pack", "unused.json", "--preview"]);
+    assert_eq!(preview["data"]["plan"], picker, "one plan for both");
+    assert_eq!(picker["with_scripts"], false);
+    let script = &picker["rules"][0];
+    assert_eq!(script["id"], "rule.allow-list");
+    assert_eq!(script["can_leave"], true, "it can still be chosen");
+    assert_eq!(script["left_out"]["flag"], "--with-scripts");
+    assert_eq!(script["left_out"]["files"], json!(["scripts/check.sh"]));
+    assert_eq!(picker["rules"][1]["left_out"], Value::Null);
+}
+
+/// A command that names no file still needs the fixtures that prove it.
+#[test]
+fn a_rule_with_a_fixture_directory_needs_the_flag_too() {
+    let a = Repo::new(&[
+        ("src/lib.rs", "pub fn f() {}\n"),
+        ("whetstone/fixtures/good/x.txt", "good\n"),
+    ]);
+    a.rule(
+        "rule.fixture",
+        r#"{"type":"rule","strength":"should","enforcer":{"kind":"validator","command":"true"},"examples":[{"input":"A file.","expected":"pass","reason":"It holds.","fixture":"whetstone/fixtures/good"}]}"#,
+    );
+    assert_eq!(a.wh(&["change", "--accept"])["state"], "success");
+    let path = a.pack_path("fixture.json");
+    // It is the only rule, so there is nothing to write.
+    let refused = a.wh(&["change", "--export-pack", &path]);
+    assert_eq!(refused["state"], "needs_input", "{refused}");
+    assert_eq!(
+        refused["data"]["left_out"][0]["files"],
+        json!(["whetstone/fixtures/good/x.txt"])
+    );
+    assert!(!Path::new(&path).exists());
+    let exported = a.wh(&["change", "--export-pack", &path, "--with-scripts"]);
+    assert_eq!(exported["state"], "success", "{exported}");
+    assert_eq!(
+        exported["data"]["files"],
+        json!(["whetstone/fixtures/good/x.txt"])
     );
 }
