@@ -229,6 +229,10 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     if let Some(allowance) = &rule.proof_allowance {
         rule_json["proof_allowance"] = json!(allowance);
     }
+    let reasoned = rule.reasoned_exclusions();
+    if !reasoned.is_empty() {
+        rule_json["exclusion_reasons"] = json!(reasoned);
+    }
     let chain = crate::projection::brief::chain(&book, rule);
     let trajectory_text = format!(
         "Trajectory: {}\n{}{}",
@@ -1267,7 +1271,14 @@ fn render_text(
         if exclusions.is_empty() {
             "nothing".to_string()
         } else {
-            exclusions.join(", ")
+            match &rule.exclude {
+                Some(own) => own
+                    .iter()
+                    .map(crate::domain::Exclusion::line)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                None => exclusions.join(", "),
+            }
         },
         if rule.exclude.is_none() {
             " (the default)"

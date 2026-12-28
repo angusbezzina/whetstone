@@ -769,6 +769,7 @@ fn rule_of(candidate: &Candidate, enforcer: Enforcer, origin: &Origin) -> Rule {
                 reason: format!("{} flagged this line.", origin.label),
                 path: Some(path.clone()),
                 fixture: None,
+                escaped: None,
             })
             .collect(),
         source: RuleSource {

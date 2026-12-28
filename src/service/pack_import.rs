@@ -88,8 +88,8 @@ fn map_rule(rule: &mut Rule, maps: &[(String, String)]) {
         }
     };
     map_all(&mut rule.paths);
-    if let Some(exclude) = &mut rule.exclude {
-        map_all(exclude);
+    for exclusion in rule.exclude.iter_mut().flatten() {
+        exclusion.glob = mapped(&exclusion.glob, maps);
     }
     for unsure in &mut rule.when_flagged.unsure {
         map_all(&mut unsure.paths);

@@ -17,10 +17,11 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::date::Date;
 use crate::domain::{
-    Campaign, CampaignStatus, Category, ContentDigest, DomainError, Enforcer, FlagDefaults,
-    Measure, Principle, PrincipleSource, ProofAllowance, Purpose, RecordId, Resolved, Rule,
-    RuleExample, RuleMode, RuleSource, RuleSourceKind, Strength, WhenFlagged, YieldsTo,
+    Campaign, CampaignStatus, Category, ContentDigest, DomainError, Enforcer, Exclusion,
+    FlagDefaults, Measure, Principle, PrincipleSource, ProofAllowance, Purpose, RecordId, Resolved,
+    Rule, RuleExample, RuleMode, RuleSource, RuleSourceKind, Strength, WhenFlagged, YieldsTo,
     RULE_SCHEMA_V2,
 };
 
@@ -437,7 +438,7 @@ struct RuleFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    exclude: Option<Vec<String>>,
+    exclude: Option<Vec<Exclusion>>,
     #[serde(default, skip_serializing_if = "RuleMode::is_tree")]
     mode: RuleMode,
     /// The flat names an earlier file used are moved here before reading
@@ -509,6 +510,39 @@ impl PrincipleFile {
             campaign: entry.principle.campaign.clone(),
             yields_to: entry.principle.yields_to.clone(),
         }
+    }
+}
+
+/// One rule's exclusion past its last day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExpiredExclusion {
+    pub rule: RecordId,
+    pub glob: String,
+    /// The last day it was meant to hold.
+    pub until: Date,
+    pub reason: String,
+}
+
+impl Rulebook {
+    /// Every exclusion whose last day is before `today`, in rulebook order.
+    pub fn expired_exclusions(&self, today: Date) -> Vec<ExpiredExclusion> {
+        self.rules
+            .iter()
+            .flat_map(|entry| {
+                entry
+                    .rule
+                    .expired_exclusions(today)
+                    .into_iter()
+                    .filter_map(|exclusion| {
+                        Some(ExpiredExclusion {
+                            rule: entry.id.clone(),
+                            glob: exclusion.glob.clone(),
+                            until: exclusion.until?,
+                            reason: exclusion.reason.clone().unwrap_or_default(),
+                        })
+                    })
+            })
+            .collect()
     }
 }
 

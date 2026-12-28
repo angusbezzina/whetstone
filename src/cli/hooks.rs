@@ -37,6 +37,9 @@ pub(super) fn run_git_hook(
             if let Some(line) = crate::service::check::proofs::unproven_line(&response) {
                 eprintln!("{line}");
             }
+            if let Some(line) = crate::service::check::exclusions::expired_line(&response) {
+                eprintln!("{line}");
+            }
             0
         }
         ServiceState::Success => {
@@ -49,6 +52,9 @@ pub(super) fn run_git_hook(
                 eprintln!("{line}");
             }
             if let Some(line) = crate::service::check::proofs::unproven_line(&response) {
+                eprintln!("{line}");
+            }
+            if let Some(line) = crate::service::check::exclusions::expired_line(&response) {
                 eprintln!("{line}");
             }
             0

@@ -30,6 +30,7 @@ fn example(input: &str, expected: ExampleVerdict, reason: &str) -> RuleExample {
         reason: reason.into(),
         path: None,
         fixture: None,
+        escaped: None,
     }
 }
 

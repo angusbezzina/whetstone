@@ -26,6 +26,7 @@ use super::{
     RequiredSnapshot, ServiceEvidence, ServiceResponse, ServiceState,
 };
 
+pub(crate) mod exclusions;
 pub(crate) mod findings;
 mod fixes;
 pub(crate) mod history;
@@ -344,6 +345,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         let mut response =
             proofs::fixtures_response(request_id, layout, &rulebook, &proving, jobs, today);
         proofs::attach_unproven(&mut response, &rulebook, &request, today);
+        exclusions::attach_expired(&mut response, &rulebook, &request, today);
         return response;
     }
     // Build the working FileSet and at most one repository FileSet for the
@@ -608,6 +610,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         attach_findings(&mut response, scan_findings.as_ref());
         attach_judgement(&mut response, &rulebook, &request, &selection);
         proofs::attach_unproven(&mut response, &rulebook, &request, today);
+        exclusions::attach_expired(&mut response, &rulebook, &request, today);
         return response;
     }
     let required = results.iter().any(|result| result.required);
@@ -753,6 +756,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         proofs::fold(&mut response, gates, started.elapsed().as_secs_f64());
     }
     proofs::attach_unproven(&mut response, &rulebook, &request, today);
+    exclusions::attach_expired(&mut response, &rulebook, &request, today);
     response
 }
 

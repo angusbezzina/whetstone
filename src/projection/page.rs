@@ -581,6 +581,10 @@ pub struct RuleView {
     /// Git-derived over-time movement and live scope / inline suppression facts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trajectory: Option<super::trajectory::RuleTrajectory>,
+    /// Why, and until when, the rule excludes the paths it gives a reason
+    /// for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclusion_reasons: Vec<crate::domain::Exclusion>,
     /// `explain`, `fixtures` and `retire`: the terminal's way to do what the
     /// row offers.
     pub commands: Commands,
@@ -1439,6 +1443,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 proof: input.proofs.get(id).cloned(),
                 proof_allowance: rule.proof_allowance.clone(),
                 trajectory: input.trajectories.get(id).cloned(),
+                exclusion_reasons: rule.reasoned_exclusions(),
                 commands: Commands::from([
                     ("explain", format!("wh explain {id}")),
                     ("fixtures", crate::proof::rerun_command(id)),

@@ -230,7 +230,25 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
     }
     match fields.exclude.as_deref() {
         Some([]) => flag("exclude", "none"),
-        Some(globs) => globs.iter().for_each(|glob| flag("exclude", glob)),
+        Some(exclusions) => {
+            exclusions
+                .iter()
+                .for_each(|entry| flag("exclude", &entry.glob));
+            let shared = &exclusions[0];
+            // One reason and one date go to every --exclude of a request.
+            if exclusions
+                .iter()
+                .any(|entry| (&entry.reason, entry.until) != (&shared.reason, shared.until))
+            {
+                return None;
+            }
+            if let Some(reason) = &shared.reason {
+                flag("exclude-reason", reason);
+            }
+            if let Some(until) = shared.until {
+                flag("exclude-until", &until.to_string());
+            }
+        }
         None => {}
     }
     if let Some(mode) = fields.mode {
@@ -294,6 +312,9 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
     }
     if let Some(criterion_added) = &fields.add_criterion_examples {
         for item in criterion_added {
+            if item.example.escaped.is_some() {
+                return None;
+            }
             let (kind, default) = match item.example.expected {
                 ExampleVerdict::Pass => ("add-criterion-pass", "The answer is yes."),
                 ExampleVerdict::Flag => ("add-criterion-flag", "The answer is no."),
@@ -328,6 +349,10 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
 /// Examples as flags, kind by kind: the inputs, then each one's path and
 /// reason in the same order. Fixture examples follow the inputs.
 fn example_flags(examples: &[RuleExample], args: &mut Vec<String>, append: bool) -> Option<()> {
+    // Only --from-diff says which commit an example came from.
+    if examples.iter().any(|example| example.escaped.is_some()) {
+        return None;
+    }
     let prefix = if append { "add-" } else { "" };
     for (verdict, kind) in [
         (ExampleVerdict::Flag, "flag"),

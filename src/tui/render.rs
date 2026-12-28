@@ -1166,7 +1166,17 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
     push_row(&mut lines, "Scope", scope_row, scope_value);
     if !r.exclude.is_empty() {
         let except_row = (r.rubric.is_none()).then_some(RuleRow::Except);
-        let except_value = path_list_lines(&r.exclude, "", None, value_w, theme.dim(), theme);
+        let except = r
+            .exclude
+            .iter()
+            .map(|glob| {
+                r.exclusion_reasons
+                    .iter()
+                    .find(|entry| entry.glob == *glob)
+                    .map_or_else(|| glob.clone(), crate::domain::Exclusion::line)
+            })
+            .collect::<Vec<_>>();
+        let except_value = path_list_lines(&except, "", None, value_w, theme.dim(), theme);
         push_row(&mut lines, "Except", except_row, except_value);
     }
     if let Some(prose) = &r.source.prose {

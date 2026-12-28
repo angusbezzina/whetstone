@@ -128,13 +128,17 @@ pub(crate) fn examples(rule: &Rule) -> Vec<Value> {
     rule.examples
         .iter()
         .map(|example| {
-            json!({
+            let mut value = json!({
                 "input": example.input,
                 "expected": example.expected,
                 "reason": example.reason,
                 "path": example.path,
                 "fixture": example.fixture,
-            })
+            });
+            if let Some(escaped) = &example.escaped {
+                value["escaped"] = json!(escaped);
+            }
+            value
         })
         .collect()
 }

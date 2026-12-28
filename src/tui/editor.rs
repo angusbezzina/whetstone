@@ -305,7 +305,11 @@ pub fn inline_editor_for_page(page: &PageView, current: &Page) -> Option<InlineE
                 Some(ChangeDefinition::Rule {
                     exclude: Some(list),
                     ..
-                }) => list.join(", "),
+                }) => list
+                    .iter()
+                    .map(|entry| entry.glob.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 _ => String::new(),
             };
             let mut fields = vec![
@@ -813,6 +817,7 @@ fn starter_rubric_criteria() -> Vec<Criterion> {
                     reason: "Verb phrase naming the action and subject.".into(),
                     path: None,
                     fixture: None,
+                    escaped: None,
                 },
                 RuleExample {
                     input: "fn data(p: &Path)".into(),
@@ -820,6 +825,7 @@ fn starter_rubric_criteria() -> Vec<Criterion> {
                     reason: "Noun-only name hides behaviour.".into(),
                     path: None,
                     fixture: None,
+                    escaped: None,
                 },
             ],
         },
@@ -833,6 +839,7 @@ fn starter_rubric_criteria() -> Vec<Criterion> {
                     reason: "Names the missing file and the fix.".into(),
                     path: None,
                     fixture: None,
+                    escaped: None,
                 },
                 RuleExample {
                     input: "Err(\"invalid\")".into(),
@@ -840,6 +847,7 @@ fn starter_rubric_criteria() -> Vec<Criterion> {
                     reason: "Gives no context or next step.".into(),
                     path: None,
                     fixture: None,
+                    escaped: None,
                 },
             ],
         },
@@ -853,6 +861,7 @@ fn starter_rubric_criteria() -> Vec<Criterion> {
                     reason: "Surfaces the failure explicitly.".into(),
                     path: None,
                     fixture: None,
+                    escaped: None,
                 },
                 RuleExample {
                     input: "let book = load().unwrap_or_default();".into(),
@@ -860,6 +869,7 @@ fn starter_rubric_criteria() -> Vec<Criterion> {
                     reason: "Silently masks a corrupt file as empty.".into(),
                     path: None,
                     fixture: None,
+                    escaped: None,
                 },
             ],
         },
@@ -994,7 +1004,12 @@ pub fn build_inline_change(
 
             if let Some(ex_field) = state.field("exclude") {
                 if ex_field.changed() {
-                    rule_fields.exclude = Some(split_csv(ex_field.trimmed()));
+                    rule_fields.exclude = Some(
+                        split_csv(ex_field.trimmed())
+                            .into_iter()
+                            .map(Into::into)
+                            .collect(),
+                    );
                 }
             }
 
@@ -1422,6 +1437,7 @@ pub fn build_inline_change(
                     reason: "Violates this rule.".into(),
                     path: None,
                     fixture: None,
+                    escaped: None,
                 });
             }
             let pass_ex = val("pass_example");
@@ -1432,6 +1448,7 @@ pub fn build_inline_change(
                     reason: "Satisfies this rule.".into(),
                     path: None,
                     fixture: None,
+                    escaped: None,
                 });
             }
 

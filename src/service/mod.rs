@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::{
-    ActorKind, AgentReach, EditBudget, Enforcer, OrDefault, ProofAllowance, RuleExample,
+    ActorKind, AgentReach, EditBudget, Enforcer, Exclusion, OrDefault, ProofAllowance, RuleExample,
     RuleSource, Strength, WhenFlagged,
 };
 use crate::layout::{LayoutError, ProjectLayout};
@@ -282,7 +282,9 @@ pub struct RuleFields {
     pub enforcer: Option<Enforcer>,
     pub paths: Option<Vec<String>>,
     /// The paths the rule never applies to; an empty list excludes nothing.
-    pub exclude: Option<Vec<String>>,
+    /// One given with no reason keeps the reason and date the rule already
+    /// holds for its glob.
+    pub exclude: Option<Vec<Exclusion>>,
     pub mode: Option<crate::domain::RuleMode>,
     /// `when_flagged.batch`.
     pub batch: Option<BatchField>,
@@ -404,7 +406,7 @@ pub enum ChangeDefinition {
         /// Paths the rule never applies to; absent (or null) means generated
         /// code, and an empty list excludes nothing.
         #[serde(default)]
-        exclude: Option<Vec<String>>,
+        exclude: Option<Vec<Exclusion>>,
         /// `tree` (the default) or `change`: checked only against a base.
         #[serde(default)]
         mode: crate::domain::RuleMode,
@@ -593,6 +595,14 @@ pub struct CheckRequest {
     /// Replay the selected rule(s) across the last `N` commits on HEAD
     /// (content-pure AST and `whetstone/checks/` scripts only).
     pub history: Option<usize>,
+}
+
+impl CheckRequest {
+    /// Whether `--rule` and `--exclude-rule` leave this rule in the check.
+    pub(crate) fn names(&self, id: &str) -> bool {
+        let listed = |ids: &[String]| ids.iter().any(|listed| listed == id);
+        (self.rules.is_empty() || listed(&self.rules)) && !listed(&self.exclude_rules)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
