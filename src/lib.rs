@@ -6,6 +6,7 @@ mod cli;
 pub mod compile;
 pub mod contract;
 pub mod coverage;
+pub mod date;
 pub mod domain;
 pub mod execution;
 pub mod gates;
