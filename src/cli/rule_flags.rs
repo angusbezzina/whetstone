@@ -13,7 +13,8 @@ use crate::domain::{
     YieldsTo, MAX_REVIEW_DAYS,
 };
 use crate::service::{
-    AllowanceField, BatchField, CriterionExampleAppend, HierarchyFields, RuleFields,
+    AllowanceField, BatchField, CriterionExampleAppend, HierarchyFields, RenewedExclusions,
+    RuleFields,
 };
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -539,49 +540,72 @@ pub(super) struct RuleFlags {
         help_heading = "Review"
     )]
     review_days: Option<OrDefault<u32>>,
+    /// With --exclude-until: give this exclusion of the rule a later last
+    /// day (repeatable). It keeps its reason unless --exclude-reason gives
+    /// another, and the rule's other exclusions stay as they are.
+    #[arg(
+        long,
+        value_name = "GLOB",
+        requires = "exclude_until",
+        conflicts_with = "exclude",
+        help_heading = "Rule shape"
+    )]
+    renew_exclude: Vec<String>,
     /// With --exclude: why the rule does not apply there, in one line,
     /// written on every --exclude given. A glob given again with no reason
     /// keeps the one it had.
-    #[arg(
-        long,
-        value_name = "TEXT",
-        requires = "exclude",
-        help_heading = "Rule shape"
-    )]
+    #[arg(long, value_name = "TEXT", help_heading = "Rule shape")]
     exclude_reason: Option<String>,
-    /// With --exclude-reason: the last day the exclusion is meant to hold
-    /// (YYYY-MM-DD). After it wh check names the exclusion, which still
-    /// excludes.
-    #[arg(
-        long,
-        value_name = "DATE",
-        requires = "exclude_reason",
-        help_heading = "Rule shape"
-    )]
+    /// With --exclude-reason or --renew-exclude: the last day the exclusion
+    /// is meant to hold (YYYY-MM-DD). After it wh check names the exclusion,
+    /// which still excludes, and a decision is owed.
+    #[arg(long, value_name = "DATE", help_heading = "Rule shape")]
     exclude_until: Option<String>,
 }
 
-/// The exclusions `--exclude`, `--exclude-reason` and `--exclude-until`
-/// give; `none` excludes nothing.
+/// The exclusions `--exclude` or `--renew-exclude`, `--exclude-reason` and
+/// `--exclude-until` give; `none` excludes nothing.
 fn exclusions(
     globs: Vec<String>,
+    renewed: Vec<String>,
     reason: Option<String>,
     until: Option<String>,
-) -> Result<Option<Vec<Exclusion>>, String> {
+) -> Result<(Option<Vec<Exclusion>>, Option<RenewedExclusions>), String> {
     let until = until
         .map(|until| until.trim().parse::<Date>())
         .transpose()
         .map_err(|error| format!("--exclude-until: {error}."))?;
     let reason = reason.map(|reason| reason.trim().to_string());
-    match globs.as_slice() {
-        [] => Ok(None),
-        [none] if none == "none" => match reason {
-            None => Ok(Some(Vec::new())),
-            Some(_) => {
-                Err("--exclude none excludes nothing, so it takes no --exclude-reason.".into())
+    if let (false, Some(until)) = (renewed.is_empty(), until) {
+        return Ok((
+            None,
+            Some(RenewedExclusions {
+                globs: renewed,
+                until,
+                reason,
+            }),
+        ));
+    }
+    if reason.is_some() && globs.is_empty() {
+        return Err("--exclude-reason needs --exclude <GLOB>, the paths it is about.".into());
+    }
+    if reason.is_none() && until.is_some() {
+        return Err(
+            "--exclude-until needs --exclude-reason <TEXT>, or --renew-exclude <GLOB> for an exclusion the rule holds."
+                .into(),
+        );
+    }
+    let given = match globs.as_slice() {
+        [] => None,
+        [none] if none == "none" => {
+            if reason.is_some() {
+                return Err(
+                    "--exclude none excludes nothing, so it takes no --exclude-reason.".into(),
+                );
             }
-        },
-        _ => Ok(Some(
+            Some(Vec::new())
+        }
+        _ => Some(
             globs
                 .into_iter()
                 .map(|glob| Exclusion {
@@ -590,8 +614,9 @@ fn exclusions(
                     until,
                 })
                 .collect(),
-        )),
-    }
+        ),
+    };
+    Ok((given, None))
 }
 
 fn parse_date(value: &str) -> Result<Date, String> {
@@ -913,6 +938,12 @@ impl RuleFlags {
             }]
         });
         let proof_allowance = allowance(self.unproven_until.as_deref(), self.unproven_reason)?;
+        let (exclude, renew_exclude) = exclusions(
+            self.exclude,
+            self.renew_exclude,
+            self.exclude_reason,
+            self.exclude_until,
+        )?;
         let fields = RuleFields {
             strength: self.strength.map(|strength| match strength {
                 StrengthArg::Must => Strength::Must,
@@ -922,7 +953,8 @@ impl RuleFlags {
             tolerated: self.tolerate,
             enforcer,
             paths: (!self.paths.is_empty()).then_some(self.paths),
-            exclude: exclusions(self.exclude, self.exclude_reason, self.exclude_until)?,
+            exclude,
+            renew_exclude,
             mode: self.mode.map(|mode| match mode {
                 ModeArg::Tree => RuleMode::Tree,
                 ModeArg::Change => RuleMode::Change,

@@ -3039,6 +3039,37 @@ fn home_lists_the_rules_owed_a_decision_and_enter_offers_every_outcome() {
     assert_eq!(rule["strength"], "must", "{:?}", app.status);
     assert_eq!(rule.get("review_by"), None);
 
+    // An expired exclusion is renewed or dropped, on a must rule too.
+    let path = root.join("whetstone/rulebook.json");
+    let mut book: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("rulebook")).expect("JSON");
+    let promoted = book["rules"]
+        .as_array_mut()
+        .expect("rules")
+        .iter_mut()
+        .find(|rule| rule["id"] == "rule.no-dbg")
+        .expect("the rule");
+    promoted["exclude"] = serde_json::json!([
+        {"glob": "src/kept/**", "reason": "Vendored."},
+        {"glob": "src/old/**", "reason": "Going.", "until": "2020-01-01"}
+    ]);
+    let expired = serde_json::to_string_pretty(&book).expect("JSON");
+    for outcome in ["Renew", "Drop"] {
+        std::fs::write(&path, &expired).expect("write");
+        app.reload();
+        assert!(app.page.decisions_owed[1].commands.extend.is_none());
+        let until = app.page.decisions_owed[1].extend_to.to_string();
+        decide(&mut app, "rule.no-dbg", outcome);
+        let held = rule_in_file(root, "rule.no-dbg")["exclude"].clone();
+        let mut after = vec![serde_json::json!({"glob": "src/kept/**", "reason": "Vendored."})];
+        if outcome == "Renew" {
+            after.push(
+                serde_json::json!({"glob": "src/old/**", "reason": "Going.", "until": until}),
+            );
+        }
+        assert_eq!(held, serde_json::json!(after), "{:?}", app.status);
+    }
+
     // Read-only, Enter opens the rule and offers nothing.
     git(root, &["checkout", "--quiet", "--", "whetstone"]);
     let mut app = App::open(root, true, ActorKind::Person).expect("open TUI");

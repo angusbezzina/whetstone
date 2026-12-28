@@ -433,6 +433,9 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
     if let Some(review) = &rule.review {
         let _ = writeln!(out, "  - {}", review.line());
     }
+    if let Some(line) = super::decisions::expired_line(&rule.expired_exclusions) {
+        let _ = writeln!(out, "  - {line}");
+    }
     if let Some(trajectory) = &rule.trajectory {
         let _ = writeln!(out, "  - Trajectory: {}", trajectory.summary_line());
     }

@@ -320,6 +320,201 @@ fn an_expired_exclusion_is_named_with_its_drop_command_and_still_excludes() {
     assert_eq!(repo.exclude(), json!(["src/kept/**"]));
 }
 
+/// Run a command line the product printed, through a shell.
+fn shell(repo: &Repo, today: &str, line: &str) -> Value {
+    let line = line.replacen("wh ", "\"$WH\" ", 1);
+    let output = Command::new("sh")
+        .args(["-c", &format!("{line} --json")])
+        .current_dir(&repo.root)
+        .env("WH", env!("CARGO_BIN_EXE_whetstone"))
+        .env("WH_TODAY", today)
+        .output()
+        .expect("sh");
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{line}: {error}: {output:?}"))
+}
+
+#[test]
+fn a_must_rule_with_an_expired_exclusion_is_owed_a_decision_to_renew_or_drop_it() {
+    let held = json!([
+        {"glob": "src/kept/**", "reason": "Vendored.", "until": "2027-06-30"},
+        {"glob": "src/it's old/**", "reason": "Rewrite due.", "until": "2027-01-31"},
+        "src/gen/**",
+        {"glob": "src/older/**", "reason": "Going.", "until": "2027-01-15"}
+    ]);
+    let repo = Repo::new(json!([no_dbg(json!({"exclude": held}))]));
+    let on_time = repo.on("2027-01-15", &["check"]);
+    assert!(on_time["data"].get("decisions_owed").is_none());
+
+    let check = repo.on(LATER, &["check", "--ci"]);
+    assert_eq!(check["state"], "success", "{check:#}");
+    assert_eq!(
+        summary(&check).lines().last(),
+        Some("Decision owed: 1 rule has an expired exclusion. Run: wh explain decisions")
+    );
+    let owed = &check["data"]["decisions_owed"][0];
+    assert_eq!(owed["strength"], "must");
+    assert_eq!(owed["reasons"], json!(["expired_exclusion"]));
+    assert_eq!(owed["expired_exclusions"], json!([held[1], held[3]]));
+    assert_eq!(owed["days_overdue"], Value::Null);
+    let commands = &owed["commands"];
+    assert_eq!(commands["promote"], Value::Null);
+    assert_eq!(commands["extend"], Value::Null);
+
+    // Every surface carries the same list and marks the rule.
+    let map = repo.on(LATER, &["dash"]);
+    let current = &map["data"]["current"];
+    assert_eq!(
+        current["decisions_owed"], check["data"]["decisions_owed"],
+        "{current:#}"
+    );
+    assert_eq!(current["header"]["counts"]["past_review"], 0);
+    let said = "Decision owed: 2 exclusions are past their last day: src/it's old/** (until 2027-01-31: Rewrite due.), src/older/** (until 2027-01-15: Going.)";
+    let page = repo.run_on(LATER, &["dash", "--format", "markdown"]);
+    let page = String::from_utf8_lossy(&page.stdout).to_string();
+    assert!(page.contains(&format!("  - {said}")), "{page}");
+    let explained = repo.on(LATER, &["explain", "rule.no-dbg"]);
+    let text = explained["data"]["text"].as_str().expect("text");
+    assert!(
+        text.contains(&format!("{said}\nDecide: wh explain decisions\n")),
+        "{text}"
+    );
+    let view = repo.on(LATER, &["explain", "decisions"]);
+    let text = view["data"]["text"].as_str().expect("text");
+    assert!(text.contains("rule.no-dbg (must, ast): No dbg!."), "{text}");
+    assert!(text.contains(said), "{text}");
+    assert!(
+        text.contains("\n  Renew the exclusions: wh change"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Promote") && !text.contains("Extend"),
+        "{text}"
+    );
+
+    // Each command says exactly what it does to the exclusions.
+    for (outcome, after) in [
+        (
+            "renew_exclusions",
+            json!([
+                held[0],
+                {"glob": "src/it's old/**", "reason": "Rewrite due.", "until": "2027-03-03"},
+                held[2],
+                {"glob": "src/older/**", "reason": "Going.", "until": "2027-03-03"}
+            ]),
+        ),
+        ("drop_exclusions", json!([held[0], held[2]])),
+    ] {
+        let line = commands[outcome].as_str().expect("command");
+        let written = shell(&repo, LATER, line);
+        assert_eq!(written["state"], "success", "{line}: {written:#}");
+        assert_eq!(repo.exclude(), after, "{line}");
+        assert_eq!(
+            written["data"]["command"], *line,
+            "the envelope repeats the command"
+        );
+        let check = repo.on(LATER, &["check"]);
+        assert!(check["data"].get("decisions_owed").is_none());
+        git(&repo.root, &["checkout", "--quiet", "--", "whetstone"]);
+    }
+}
+
+#[test]
+fn an_exclusion_is_renewed_only_when_the_rule_holds_it_with_a_reason() {
+    let repo = Repo::new(json!([no_dbg(json!({"exclude": ["src/gen/**"]}))]));
+    let before = repo.text();
+    for (glob, until, why) in [
+        ("src/other/**", "2027-01-31", "names no such exclusion"),
+        ("src/gen/**", "2027-01-31", "--exclude-reason"),
+        ("src/gen/**", "2026-12-27", "already past"),
+    ] {
+        let refused = repo.change(&["--renew-exclude", glob, "--exclude-until", until]);
+        assert_eq!(refused["state"], "needs_input", "{refused:#}");
+        assert!(refused.to_string().contains(why), "{refused:#}");
+    }
+    assert_eq!(repo.text(), before);
+    repo.change(&[
+        "--renew-exclude",
+        "src/gen/**",
+        "--exclude-reason",
+        "Generated.",
+        "--exclude-until",
+        "2027-01-31",
+    ]);
+    assert_eq!(
+        repo.exclude(),
+        json!([{"glob": "src/gen/**", "reason": "Generated.", "until": "2027-01-31"}])
+    );
+}
+
+#[test]
+fn a_rule_owed_twice_is_named_once_and_shows_what_it_caught_and_missed() {
+    let mut rule = no_dbg(json!({
+        "strength": "should",
+        "review_by": "2027-01-10",
+        "exclude": [{"glob": "src/old/**", "reason": "Old.", "until": "2027-01-10"}]
+    }));
+    rule["examples"][0]["escaped"] = json!("patch");
+    let mut other =
+        no_dbg(json!({"exclude": [{"glob": "src/x/**", "reason": "X.", "until": "2027-01-10"}]}));
+    other["id"] = json!("rule.other");
+    other["paths"] = json!(["tests/**"]);
+    let repo = Repo::new(json!([rule, other]));
+    repo.write("src/bug.rs", "fn a() { dbg!(1); }\n");
+    repo.commit("add a bug");
+    repo.write("src/bug.rs", "fn a() {}\n");
+    repo.commit("fix the bug");
+
+    let check = repo.on(LATER, &["check"]);
+    assert_eq!(
+        summary(&check).lines().last(),
+        Some("Decision owed: 1 rule is past its review date and 1 rule has an expired exclusion. Run: wh explain decisions")
+    );
+    let view = repo.on(LATER, &["explain", "decisions"]);
+    let decision = &view["data"]["decisions"][0];
+    assert_eq!(
+        decision["reasons"],
+        json!(["review_date", "expired_exclusion"])
+    );
+    assert!(decision["commands"]["extend"].is_string());
+    let explained = repo.on(LATER, &["explain", "rule.no-dbg"]);
+    assert_eq!(decision["trajectory"], explained["data"]["trajectory"]);
+    let trajectory = &decision["trajectory"];
+    assert_eq!(trajectory["caught"]["count"], 1, "{trajectory:#}");
+    assert_eq!(trajectory["fought"]["exclusions"], 1);
+    assert_eq!(trajectory["escapes"]["count"], 1);
+}
+
+#[test]
+fn the_decisions_view_says_a_rule_was_excused_more_than_followed() {
+    let globs = |count: usize| {
+        (0..count)
+            .map(|index| format!("src/{index}/**"))
+            .collect::<Vec<_>>()
+    };
+    let due = json!({"strength": "should", "review_by": "2027-01-10"});
+    let rule = |count: usize| {
+        let mut rule = no_dbg(due.clone());
+        rule["exclude"] = json!(globs(count));
+        rule
+    };
+    let repo = Repo::new(json!([rule(0)]));
+    for index in 0..3 {
+        repo.write(&format!("src/{index}/a.rs"), "fn a() {}\n");
+    }
+    for count in 1..=3 {
+        repo.set_rules(json!([rule(count)]));
+        repo.commit("excuse another place");
+    }
+    let view = repo.on(LATER, &["explain", "decisions"]);
+    let decision = &view["data"]["decisions"][0];
+    assert_eq!(
+        decision["retire_candidate"]["reason"], "fought_not_followed",
+        "{decision:#}"
+    );
+    assert_eq!(decision["trajectory"]["fought"]["narrowing_edits"], 3);
+}
+
 #[test]
 fn a_script_with_no_verdict_is_neither_a_pass_nor_a_flag() {
     let script = |name: &str| {

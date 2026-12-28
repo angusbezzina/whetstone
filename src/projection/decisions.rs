@@ -1,6 +1,7 @@
 //! The rules owed a person's decision: a should or tolerate rule is a trial,
 //! and past its review date someone promotes, tightens, extends or retires
-//! it. [`owed`] is the list every surface shares, read from the rulebook
+//! it; an exclusion of any rule past its last day is renewed or dropped.
+//! [`owed`] is the list every surface shares, read from the rulebook
 //! alone; [`DecisionsView`] adds, for `wh explain decisions`, the raw facts
 //! to decide on. Nothing here is a score, and nothing decides.
 
@@ -10,7 +11,7 @@ use serde::Serialize;
 
 use super::trajectory::RuleTrajectory;
 use crate::date::Date;
-use crate::domain::{Enforcer, Rule, Strength};
+use crate::domain::{Enforcer, Exclusion, Rule, Strength};
 use crate::rulebook::Rulebook;
 use crate::service::check::history::{HistoryReport, LastFlaggedNote};
 use crate::service::quote;
@@ -24,6 +25,8 @@ const TIGHTEN_WINDOW: usize = 50;
 pub enum DecisionReason {
     /// Its review date is past.
     ReviewDate,
+    /// One of its exclusions is past its last day, and still excludes.
+    ExpiredExclusion,
 }
 
 /// When a should or tolerate rule is to be decided by.
@@ -70,11 +73,19 @@ impl Review {
 /// quoted `<placeholder>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DecisionCommands {
-    /// Null for a rubric rule, which never blocks.
+    /// Null for a must rule, which blocks already, and for a rubric rule,
+    /// which never blocks.
     pub promote: Option<String>,
     pub tighten: String,
-    pub extend: String,
+    /// Null when the review date is not past.
+    pub extend: Option<String>,
     pub retire: String,
+    /// Give every expired exclusion a later last day, keeping its reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renew_exclusions: Option<String>,
+    /// Take every expired exclusion off the rule and keep the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drop_exclusions: Option<String>,
 }
 
 /// A rule owed a decision.
@@ -87,7 +98,11 @@ pub struct Decision {
     pub reasons: Vec<DecisionReason>,
     pub review_by: Option<Date>,
     pub days_overdue: Option<i64>,
-    /// The date the extend command moves the review to.
+    /// The exclusions past their last day.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expired_exclusions: Vec<Exclusion>,
+    /// The date the extend command moves the review to, and the renew
+    /// command the exclusions.
     pub extend_to: Date,
     pub commands: DecisionCommands,
     /// What the tighten command can narrow.
@@ -103,9 +118,11 @@ pub fn owed(book: &Rulebook, today: Date) -> Vec<Decision> {
         .filter_map(|entry| {
             let rule = &entry.rule;
             let days_overdue = rule.review_overdue(today);
+            let expired = expired(rule, today);
             let reasons = days_overdue
                 .map(|_| DecisionReason::ReviewDate)
                 .into_iter()
+                .chain((!expired.is_empty()).then_some(DecisionReason::ExpiredExclusion))
                 .collect::<Vec<_>>();
             (!reasons.is_empty()).then(|| Decision {
                 id: entry.id.as_str().to_string(),
@@ -115,7 +132,8 @@ pub fn owed(book: &Rulebook, today: Date) -> Vec<Decision> {
                 review_by: rule.review_by,
                 days_overdue,
                 extend_to,
-                commands: commands(entry.id.as_str(), rule, extend_to),
+                commands: commands(entry.id.as_str(), rule, today, extend_to),
+                expired_exclusions: expired,
                 tighten_note: tighten_note(rule),
             })
         })
@@ -124,7 +142,56 @@ pub fn owed(book: &Rulebook, today: Date) -> Vec<Decision> {
     owed
 }
 
-fn commands(id: &str, rule: &Rule, extended: Date) -> DecisionCommands {
+/// The rule's exclusions past their last day on `today`.
+pub fn expired(rule: &Rule, today: Date) -> Vec<Exclusion> {
+    rule.expired_exclusions(today)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// The expired exclusions as a line; none for an empty list.
+pub fn expired_line(expired: &[Exclusion]) -> Option<String> {
+    let named = expired.iter().map(Exclusion::line).collect::<Vec<_>>();
+    (!named.is_empty()).then(|| {
+        format!(
+            "Decision owed: {} past {} last day: {}",
+            if named.len() == 1 {
+                "1 exclusion is".to_string()
+            } else {
+                format!("{} exclusions are", named.len())
+            },
+            if named.len() == 1 { "its" } else { "their" },
+            named.join(", ")
+        )
+    })
+}
+
+/// The command that takes these globs off the rule and keeps its other
+/// exclusions, each with its reason and date.
+pub fn drop_exclusions(id: &str, rule: &Rule, globs: &[&str]) -> String {
+    let kept = rule
+        .exclusions()
+        .into_iter()
+        .filter(|held| !globs.contains(held))
+        .map(|held| format!(" --exclude {}", quote(held)))
+        .collect::<String>();
+    format!(
+        "wh change --kind rule --record-id {id}{}",
+        if kept.is_empty() {
+            " --exclude none"
+        } else {
+            &kept
+        }
+    )
+}
+
+fn commands(id: &str, rule: &Rule, today: Date, extended: Date) -> DecisionCommands {
+    let expired = rule
+        .expired_exclusions(today)
+        .into_iter()
+        .map(|entry| entry.glob.as_str())
+        .collect::<Vec<_>>();
     let edit = format!("wh change --kind rule --record-id {id}");
     let promoted = Rule {
         strength: Strength::Must,
@@ -137,7 +204,7 @@ fn commands(id: &str, rule: &Rule, extended: Date) -> DecisionCommands {
         .map(|glob| format!("--exclude {} ", quote(glob)))
         .collect::<String>();
     DecisionCommands {
-        promote: (!rule.enforcer.is_rubric()).then(|| {
+        promote: (!rule.enforcer.is_rubric() && rule.strength != Strength::Must).then(|| {
             let proof = if promoted.lacks_proof() {
                 format!(" {}", crate::proof::example_flags(&promoted, true))
             } else {
@@ -153,8 +220,18 @@ fn commands(id: &str, rule: &Rule, extended: Date) -> DecisionCommands {
                 String::new()
             }
         ),
-        extend: format!("{edit} --review-by {extended} --review-reason '<why>'"),
+        extend: rule
+            .review_overdue(today)
+            .map(|_| format!("{edit} --review-by {extended} --review-reason '<why>'")),
         retire: format!("wh change --retire {id} --rationale '<why>'"),
+        renew_exclusions: (!expired.is_empty()).then(|| {
+            let renewed = expired
+                .iter()
+                .map(|glob| format!("--renew-exclude {} ", quote(glob)))
+                .collect::<String>();
+            format!("{edit} {renewed}--exclude-until {extended}")
+        }),
+        drop_exclusions: (!expired.is_empty()).then(|| drop_exclusions(id, rule, &expired)),
     }
 }
 
@@ -177,6 +254,14 @@ pub struct DecisionFacts {
     /// Days since the commit that first held the rule.
     pub age_days: Option<i64>,
     pub trajectory: RuleTrajectory,
+    /// True for a tolerate rule past its review date whose count has not
+    /// fallen since `stalled_since`; absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stalled: bool,
+    /// The day the review date was last set or, when no commit says, the
+    /// day one review period before today.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stalled_since: Option<Date>,
     pub last_flagged: Option<LastFlaggedNote>,
     /// Why the rule is worth retiring, when it is.
     pub retire_candidate: Option<crate::retire::Candidate>,
@@ -207,12 +292,18 @@ impl DecisionFacts {
                 .line(),
             );
         }
+        lines.extend(expired_line(&decision.expired_exclusions));
         lines.push(match self.age_days {
             Some(1) => "Age: 1 day".into(),
             Some(days) => format!("Age: {days} days"),
             None => "Age: not committed yet".into(),
         });
         lines.push(format!("Trajectory: {}", self.trajectory.summary_line()));
+        if let Some(since) = self.stalled_since {
+            lines.push(format!(
+                "Stalled: the tolerated count has not fallen since {since}"
+            ));
+        }
         if let Some(note) = &self.last_flagged {
             lines.push(note.line());
         }
@@ -231,7 +322,9 @@ impl DecisionFacts {
         [
             ("Promote", commands.promote.as_deref()),
             ("Tighten", Some(commands.tighten.as_str())),
-            ("Extend", Some(commands.extend.as_str())),
+            ("Extend", commands.extend.as_deref()),
+            ("Renew the exclusions", commands.renew_exclusions.as_deref()),
+            ("Drop the exclusions", commands.drop_exclusions.as_deref()),
             ("Retire", Some(commands.retire.as_str())),
         ]
         .into_iter()

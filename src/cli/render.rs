@@ -150,15 +150,22 @@ fn proof(rule: &Value) -> &str {
         .unwrap_or("not_run")
 }
 
-/// A should or tolerate rule's review date, marked when a decision is owed.
+/// A should or tolerate rule's review date and any rule's expired
+/// exclusions, marked when a decision is owed.
 fn review(rule: &Value) -> String {
-    match rule["review_by"].as_str() {
+    let expired = match list(&rule["expired_exclusions"]).len() {
+        0 => String::new(),
+        1 => " · decision owed (1 expired exclusion)".into(),
+        count => format!(" · decision owed ({count} expired exclusions)"),
+    };
+    let dated = match rule["review_by"].as_str() {
         Some(date) if rule["days_overdue"].is_i64() => {
             format!(" · decision owed (review date {date})")
         }
         Some(date) => format!(" · decide by {date}"),
         None => String::new(),
-    }
+    };
+    dated + &expired
 }
 
 fn rule_line(rule: &Value) -> String {

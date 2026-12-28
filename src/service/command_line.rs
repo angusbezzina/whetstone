@@ -254,6 +254,15 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
         }
         None => {}
     }
+    if let Some(renewed) = &fields.renew_exclude {
+        for glob in &renewed.globs {
+            flag("renew-exclude", glob);
+        }
+        if let Some(reason) = &renewed.reason {
+            flag("exclude-reason", reason);
+        }
+        flag("exclude-until", &renewed.until.to_string());
+    }
     if let Some(mode) = fields.mode {
         flag(
             "mode",

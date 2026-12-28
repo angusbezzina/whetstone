@@ -553,7 +553,7 @@ fn render_home_page(app: &App, width: usize) -> (Vec<Line<'static>>, Option<usiz
                         title_struck: false,
                         sub: format!("{} · {}", decision.strength, decision.id),
                         meta: decision.days_overdue.map_or_else(
-                            || "decision owed".into(),
+                            || "exclusion expired".into(),
                             |days| format!("{} overdue", plural(days as usize, "day", "days")),
                         ),
                         meta_style: theme.warn(),
@@ -1211,6 +1211,14 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
             "Review",
             None,
             styled_lines(&review.line(), value_w, style),
+        );
+    }
+    if let Some(line) = crate::projection::decisions::expired_line(&r.expired_exclusions) {
+        push_row(
+            &mut lines,
+            "Expired",
+            None,
+            styled_lines(&line, value_w, theme.warn()),
         );
     }
     if let Some(prose) = &r.source.prose {

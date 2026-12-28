@@ -54,6 +54,10 @@ impl Date {
         Self::from_epoch_days(self.epoch_days() + i64::from(days))
     }
 
+    pub fn minus_days(self, days: u32) -> Self {
+        Self::from_epoch_days(self.epoch_days() - i64::from(days))
+    }
+
     /// Days from this date to `other`: negative when `other` is earlier.
     pub fn days_until(self, other: Self) -> i64 {
         other.epoch_days() - self.epoch_days()

@@ -622,6 +622,9 @@ pub struct RuleView {
     /// for.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclusion_reasons: Vec<crate::domain::Exclusion>,
+    /// Those of them past their last day, so a decision is owed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expired_exclusions: Vec<crate::domain::Exclusion>,
     /// `explain`, `fixtures` and `retire`: the terminal's way to do what the
     /// row offers.
     pub commands: Commands,
@@ -1480,6 +1483,7 @@ pub fn page_view(book: Option<&Rulebook>, input: PageInput<'_>) -> PageView {
                 review: super::decisions::Review::of(rule, input.today),
                 trajectory: input.trajectories.get(id).cloned(),
                 exclusion_reasons: rule.reasoned_exclusions(),
+                expired_exclusions: super::decisions::expired(rule, input.today),
                 commands: Commands::from([
                     ("explain", format!("wh explain {id}")),
                     ("fixtures", crate::proof::rerun_command(id)),

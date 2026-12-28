@@ -36,7 +36,8 @@ use crate::projection::page::PageView;
 use crate::service::check::history::LastFlaggedNote;
 use crate::service::{
     BatchField, ChangeDefinition, ChangeKind, ChangeRequest, CheckRequest, CommandService,
-    GateMode, InitAction, InitRequest, RuleFields, ServiceRequest, ServiceResponse, ServiceState,
+    GateMode, InitAction, InitRequest, RenewedExclusions, RuleFields, ServiceRequest,
+    ServiceResponse, ServiceState,
 };
 
 use self::anim::{Animator, TurnDir};
@@ -1700,14 +1701,32 @@ impl App {
                 "Make it a must rule, which blocks commit, push and CI".into(),
             ));
         }
-        options.extend([
-            option("Tighten", format!("Edit it: {}", decision.tighten_note)),
-            option(
+        options.push(option(
+            "Tighten",
+            format!("Edit it: {}", decision.tighten_note),
+        ));
+        if decision.commands.extend.is_some() {
+            options.push(option(
                 "Extend",
                 format!("Decide by {} instead, and say why", decision.extend_to),
-            ),
-            option("Retire", "Take it out, and say why".into()),
-        ]);
+            ));
+        }
+        if !decision.expired_exclusions.is_empty() {
+            let globs = decision
+                .expired_exclusions
+                .iter()
+                .map(|entry| entry.glob.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            options.extend([
+                option(
+                    "Renew",
+                    format!("Exclude {globs} until {} instead", decision.extend_to),
+                ),
+                option("Drop", format!("Check {globs} again")),
+            ]);
+        }
+        options.push(option("Retire", "Take it out, and say why".into()));
         self.modal_max_scroll.set(None);
         self.overlay = Overlay::Picker(PickerState {
             title: format!("Decide {rule_id}"),
@@ -1717,6 +1736,57 @@ impl App {
             options,
             selected: 0,
         });
+    }
+
+    /// Give the rule's expired exclusions a later last day, or take them
+    /// off and keep the others with their reasons.
+    fn draft_exclusions(&mut self, rule_id: &str, renew: bool) {
+        let owed = self.page.decisions_owed.iter().find(|d| d.id == rule_id);
+        let (Some(decision), Some(rule)) = (owed, find_rule(&self.page, rule_id)) else {
+            return;
+        };
+        let expired = decision
+            .expired_exclusions
+            .iter()
+            .map(|entry| entry.glob.clone())
+            .collect::<Vec<_>>();
+        let until = decision.extend_to;
+        let (fields, done) = if renew {
+            (
+                RuleFields {
+                    renew_exclude: Some(RenewedExclusions {
+                        globs: expired,
+                        until,
+                        reason: None,
+                    }),
+                    ..RuleFields::default()
+                },
+                format!("Drafted {rule_id}'s expired exclusions until {until}."),
+            )
+        } else {
+            (
+                RuleFields {
+                    exclude: Some(
+                        rule.exclude
+                            .iter()
+                            .filter(|glob| !expired.contains(glob))
+                            .map(|glob| glob.as_str().into())
+                            .collect(),
+                    ),
+                    ..RuleFields::default()
+                },
+                format!("Drafted {rule_id} without its expired exclusions."),
+            )
+        };
+        let request = ChangeRequest {
+            project_dir: self.project_dir.clone(),
+            kind: Some(ChangeKind::Rule),
+            record_id: Some(rule_id.to_string()),
+            rule: Some(Box::new(fields)),
+            actor: self.actor,
+            ..ChangeRequest::default()
+        };
+        self.apply_change(request, &done);
     }
 
     /// Carry out the outcome chosen for a rule owed a decision.
@@ -1739,6 +1809,7 @@ impl App {
                     required: true,
                 });
             }
+            "renew" | "drop" => self.draft_exclusions(rule_id, outcome == "renew"),
             "retire" => self.open_retire_prompt(rule_id.to_string()),
             _ => {
                 let Some(page) = page_for_record(&self.page, rule_id) else {

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::date::Date;
 use crate::domain::{Enforcer, Rule, RuleExample, DEFAULT_EXCLUDE};
 use crate::service::check::history::Caught;
 use crate::service::RulebookCommit;
@@ -471,6 +472,42 @@ pub fn compute_all(
             (id, trajectory)
         })
         .collect()
+}
+
+/// The day since when a tolerate rule's count has not fallen: the day of the
+/// commit that last set its review date or, when no commit holds that date,
+/// `period_start`. `None` when the count has fallen since, when the rule is
+/// not a tolerate rule, or when it held no count that early.
+pub fn stalled_since(
+    rule_id: &str,
+    current: &Rule,
+    log: &[RulebookCommit],
+    versions: &[Option<Value>],
+    period_start: Date,
+) -> Option<Date> {
+    let count = current.tolerated?;
+    let review_by = current.review_by?.to_string();
+    let day = |commit: &RulebookCommit| commit.date.get(..10)?.parse::<Date>().ok();
+    // Newest first, each commit with the rule as it left it.
+    let revisions = log
+        .iter()
+        .zip(versions)
+        .filter_map(|(commit, version)| Some((commit, find_rule(version.as_ref()?, rule_id)?)))
+        .collect::<Vec<_>>();
+    let dated = revisions
+        .iter()
+        .take_while(|(_, rule)| rule["review_by"].as_str() == Some(&review_by))
+        .last();
+    let (since, held) = match dated {
+        Some((commit, rule)) => (day(commit)?, json_tolerated(rule)?),
+        None => {
+            let (_, rule) = revisions
+                .iter()
+                .find(|(commit, _)| day(commit).is_some_and(|day| day <= period_start))?;
+            (period_start, json_tolerated(rule)?)
+        }
+    };
+    (count >= held).then_some(since)
 }
 
 /// The oldest commit in newest-first `log` whose version of the rulebook

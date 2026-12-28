@@ -288,6 +288,8 @@ pub struct RuleFields {
     /// One given with no reason keeps the reason and date the rule already
     /// holds for its glob.
     pub exclude: Option<Vec<Exclusion>>,
+    /// A later last day for exclusions the rule holds, leaving the others.
+    pub renew_exclude: Option<RenewedExclusions>,
     pub mode: Option<crate::domain::RuleMode>,
     /// `when_flagged.batch`.
     pub batch: Option<BatchField>,
@@ -323,6 +325,18 @@ pub struct RuleFields {
     /// With `--kind defaults` only: the days a new should or tolerate rule
     /// has before a decision is owed, or `default` for the built-in period.
     pub review_days: Option<OrDefault<u32>>,
+}
+
+/// The exclusions an edit gives a later last day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewedExclusions {
+    /// Each a glob the rule excludes.
+    pub globs: Vec<String>,
+    pub until: crate::date::Date,
+    /// Replaces the reason each one holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// An edit's proof allowance: one to hold, or `none` to clear the one held.

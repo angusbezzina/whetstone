@@ -154,6 +154,61 @@ impl Repo {
     }
 }
 
+/// `wh explain decisions` on `today`, its one decision.
+fn decision(repo: &Repo, today: &str) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_whetstone"))
+        .args(["explain", "decisions", "--json"])
+        .current_dir(&repo.root)
+        .env("WH_TODAY", today)
+        .output()
+        .expect("whetstone");
+    let view: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    view["data"]["decisions"][0].clone()
+}
+
+#[test]
+fn a_tolerate_rule_past_its_date_is_stalled_until_its_count_falls() {
+    let dated = |count: u32, review_by: &str| {
+        let mut rule = tolerate("dbg", count);
+        rule["review_by"] = json!(review_by);
+        rule
+    };
+    let (due, late) = ("2030-01-01", "2030-01-02");
+    let repo = Repo::new(vec![dated(5, "2029-01-01")]);
+    let today = Command::new("git")
+        .args(["log", "-1", "--format=%cs"])
+        .current_dir(&repo.root)
+        .output()
+        .expect("git");
+    let today = String::from_utf8(today.stdout).expect("utf-8");
+
+    // The count fell before the date was last set, and not since.
+    repo.write_rules(vec![dated(3, due)]);
+    repo.commit("lower and extend");
+    let stalled = decision(&repo, late);
+    assert_eq!(stalled["stalled"], true, "{stalled:#}");
+    assert_eq!(stalled["stalled_since"], today.trim());
+    let counts = stalled["trajectory"]["tolerate_history"]
+        .as_array()
+        .expect("history")
+        .iter()
+        .map(|point| point["count"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [json!(5), json!(3)]);
+
+    // No commit holds this date, so the last review period decides.
+    repo.write_rules(vec![dated(3, "2029-12-31")]);
+    let drafted = decision(&repo, late);
+    assert_eq!(drafted["stalled_since"], "2029-12-03", "{drafted:#}");
+
+    repo.write_rules(vec![dated(2, due)]);
+    repo.commit("lower it");
+    let moving = decision(&repo, late);
+    assert_eq!(moving["id"], "rule.no-dbg", "{moving:#}");
+    assert!(moving.get("stalled").is_none(), "{moving:#}");
+    assert!(moving.get("stalled_since").is_none(), "{moving:#}");
+}
+
 /// The first value under `key`, however deep.
 fn find<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     match value {

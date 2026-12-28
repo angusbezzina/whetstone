@@ -258,6 +258,10 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
     if let (Some(rule), Value::Object(review)) = (rule_json.as_object_mut(), json!(review)) {
         rule.extend(review);
     }
+    let expired = decisions::expired(rule, today);
+    if !expired.is_empty() {
+        rule_json["expired_exclusions"] = json!(expired);
+    }
     let chain = crate::projection::brief::chain(&book, rule);
     let trajectory_text = format!(
         "Trajectory: {}\n{}{}",
@@ -298,6 +302,9 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
                 };
                 format!("{}{next}\n", review.line())
             })
+            .unwrap_or_default()
+        + &decisions::expired_line(&expired)
+            .map(|line| format!("{line}\nDecide: wh explain decisions\n"))
             .unwrap_or_default()
         + &trajectory_text
         + &chain_text(&chain);
@@ -571,6 +578,7 @@ fn decisions_view(
         .unwrap_or_default()
         .retain(|path| !crate::wire::is_generated(path));
     let candidates = crate::retire::in_files(root, book, &files);
+    let period_start = today.minus_days(book.review_period());
     let decisions = owed
         .into_iter()
         .filter_map(|decision| {
@@ -579,21 +587,33 @@ fn decisions_view(
                 .iter()
                 .find(|entry| entry.id.as_str() == decision.id)?;
             let (id, rule) = (entry.id.as_str(), &entry.rule);
+            let mut trajectory = RuleTrajectory::compute(
+                id,
+                rule,
+                &log,
+                &versions,
+                crate::coverage::files_in_scope_in_fileset(rule, &files),
+                crate::suppressions::count_in_fileset(rule, &files),
+            );
+            trajectory.confirm_rises(id, root);
+            let super::check::history::Recent {
+                last_flagged,
+                caught,
+            } = super::check::history::recent(root, &entry.id, rule);
+            trajectory.caught = Some(caught);
+            let stalled_since = decision
+                .days_overdue
+                .and_then(|_| trajectory::stalled_since(id, rule, &log, &versions, period_start));
             Some(DecisionFacts {
                 statement: rule.statement.clone(),
                 review_note: rule.review_note.clone(),
                 age_days: trajectory::first_commit(id, &log, &versions)
                     .and_then(|commit| commit.date.get(..10)?.parse::<Date>().ok())
                     .map(|first| today.days_since(first).max(0)),
-                trajectory: RuleTrajectory::compute(
-                    id,
-                    rule,
-                    &log,
-                    &versions,
-                    crate::coverage::files_in_scope_in_fileset(rule, &files),
-                    crate::suppressions::count_in_fileset(rule, &files),
-                ),
-                last_flagged: super::check::history::last_flagged(root, &entry.id, rule),
+                trajectory,
+                stalled: stalled_since.is_some(),
+                stalled_since,
+                last_flagged,
                 retire_candidate: candidates
                     .iter()
                     .find(|candidate| candidate.rule == id)
@@ -616,10 +636,16 @@ fn explain_decisions(request_id: String, view: &DecisionsView) -> ServiceRespons
         .iter()
         .flat_map(|facts| {
             let commands = &facts.decision.commands;
-            commands
-                .promote
-                .iter()
-                .chain([&commands.tighten, &commands.extend, &commands.retire])
+            [
+                commands.promote.as_ref(),
+                Some(&commands.tighten),
+                commands.extend.as_ref(),
+                commands.renew_exclusions.as_ref(),
+                commands.drop_exclusions.as_ref(),
+                Some(&commands.retire),
+            ]
+            .into_iter()
+            .flatten()
         })
         .map(|command| format!("{command} (a person decides)"))
         .collect();

@@ -2594,6 +2594,10 @@ fn rule_of(
         Some(given) => Some(exclusions_after(given, exclude.as_deref(), current)?),
         None => exclude,
     };
+    let exclude = match &fields.renew_exclude {
+        Some(renewed) => Some(exclusions_renewed(renewed, exclude, Date::today()?)?),
+        None => exclude,
+    };
     let mode = fields.mode.unwrap_or(mode);
     let when_flagged = fields.applied_to(when_flagged);
     let source = &source;
@@ -2750,6 +2754,39 @@ fn exclusions_after(
             "--exclude-until {until} for {} is already past (today is {today}); give a later date, or leave it out.",
             exclusion.glob
         ));
+    }
+    Ok(after)
+}
+
+/// The exclusions a rule holds after `renewed` gives some of them a later
+/// last day.
+fn exclusions_renewed(
+    renewed: &super::RenewedExclusions,
+    held: Option<Vec<Exclusion>>,
+    today: Date,
+) -> Result<Vec<Exclusion>, String> {
+    let until = renewed.until;
+    if until < today {
+        return Err(format!(
+            "--exclude-until {until} is already past (today is {today}); give a later date."
+        ));
+    }
+    let mut after = held.unwrap_or_default();
+    for glob in &renewed.globs {
+        let Some(entry) = after.iter_mut().find(|entry| entry.glob == *glob) else {
+            return Err(format!(
+                "--renew-exclude {glob}: the rule names no such exclusion; wh explain <rule id> lists the ones it has."
+            ));
+        };
+        if renewed.reason.is_some() {
+            entry.reason.clone_from(&renewed.reason);
+        }
+        if entry.reason.is_none() {
+            return Err(format!(
+                "--renew-exclude {glob}: the exclusion gives no reason yet; add --exclude-reason <TEXT>."
+            ));
+        }
+        entry.until = Some(until);
     }
     Ok(after)
 }

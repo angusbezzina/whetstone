@@ -3,9 +3,8 @@
 use serde_json::json;
 
 use crate::date::Date;
-use crate::domain::RecordId;
+use crate::projection::decisions;
 use crate::rulebook::Rulebook;
-use crate::service::command_line::quote;
 use crate::service::{CheckRequest, GateMode, ServiceResponse};
 
 /// The start of the line that names the expired exclusions.
@@ -66,31 +65,14 @@ pub(crate) fn attach_expired(
             "exclude"
         },
         if expired.len() == 1 { "it" } else { "one" },
-        drop_command(rulebook, &first.rule, &first.glob),
+        rulebook
+            .rules
+            .iter()
+            .find(|entry| entry.id == first.rule)
+            .map(|entry| {
+                decisions::drop_exclusions(first.rule.as_str(), &entry.rule, &[&first.glob])
+            })
+            .unwrap_or_default(),
     ));
     response.data["expired_exclusions"] = json!(expired);
-}
-
-/// The command that takes one exclusion off a rule and keeps the others,
-/// each with its reason and date.
-fn drop_command(rulebook: &Rulebook, id: &RecordId, glob: &str) -> String {
-    let kept = rulebook
-        .rules
-        .iter()
-        .find(|entry| entry.id == *id)
-        .map(|entry| entry.rule.exclusions())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|held| *held != glob)
-        .map(|held| format!(" --exclude {}", quote(held)))
-        .collect::<String>();
-    format!(
-        "wh change --kind rule --record-id {}{}",
-        id.as_str(),
-        if kept.is_empty() {
-            " --exclude none"
-        } else {
-            &kept
-        }
-    )
 }
