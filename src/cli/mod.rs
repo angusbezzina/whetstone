@@ -410,9 +410,9 @@ enum Command {
         /// with --for.
         #[arg(long, value_name = "REF", conflicts_with = "target")]
         base: Option<String>,
-        /// `markdown`: the brief (with --for or --base) or `decisions` as
-        /// Markdown, printed as such even when stdout is piped; `text` is
-        /// the default.
+        /// `markdown`: the brief (with --for or --base), `decisions` or one
+        /// rubric rule as Markdown, printed as such even when stdout is
+        /// piped; `text` is the default.
         #[arg(long, value_enum)]
         format: Option<ExplainFormatArg>,
         #[arg(long, default_value = ".")]
