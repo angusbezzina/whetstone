@@ -146,14 +146,9 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         Ok(decisions) => decisions,
         Err(error) => return unknown_response("explain", request_id, error),
     };
-    let (trajectory, retire_candidates) = {
+    let (mut trajectory, retire_candidates) = {
         let log = rulebook_log(root).unwrap_or_default();
-        let commits: Vec<&str> = log.iter().map(|c| c.commit.as_str()).collect();
-        let versions: Vec<Option<Value>> = super::rulebook_texts(root, &commits)
-            .unwrap_or_else(|_| vec![None; commits.len()])
-            .into_iter()
-            .map(|text| text.and_then(|t| serde_json::from_str::<Value>(&t).ok()))
-            .collect();
+        let versions = super::trail::versions_at(root, &log);
         let files = crate::gates::FileSet::repository(root)
             .unwrap_or_default()
             .retain(|path| !crate::wire::is_generated(path));
@@ -164,7 +159,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         let candidates = crate::retire::candidates(
             &book,
             &|entry| crate::coverage::files_in_scope_in_fileset(&entry.rule, &files) > 0,
-            &|entry| crate::retire::fought(&entry.rule, &files),
+            &crate::retire::fought_in(root, &files),
             &|script| crate::retire::script_reads_rule_id(root, script),
         )
         .into_iter()
@@ -185,7 +180,11 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
             candidates,
         )
     };
-    let last_flagged = super::check::history::last_flagged(root, &entry.id, rule);
+    let super::check::history::Recent {
+        last_flagged,
+        caught,
+    } = super::check::history::recent(root, &entry.id, rule);
+    trajectory.caught = Some(caught);
     let lifecycle = lifecycle(root, entry);
     let principle = principle_of(&book, rule);
     let proof = crate::proof::read(&layout, &entry.id, rule, entry.digest.as_str());

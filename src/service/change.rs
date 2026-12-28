@@ -1681,9 +1681,7 @@ fn duplicate_made(root: &Path, after: &Rulebook) -> Option<(String, String)> {
         .into_iter()
         .filter_map(|candidate| match candidate.reason {
             crate::retire::Reason::Duplicate { of } => Some((candidate.rule, of)),
-            crate::retire::Reason::ScopeRot | crate::retire::Reason::FoughtNotFollowed { .. } => {
-                None
-            }
+            crate::retire::Reason::ScopeRot | crate::retire::Reason::FoughtNotFollowed(_) => None,
         })
         .collect::<Vec<_>>()
     };
