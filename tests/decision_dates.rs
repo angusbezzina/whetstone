@@ -612,6 +612,29 @@ fn a_map_with_nothing_to_keep_up_prints_no_counts() {
 }
 
 #[test]
+fn a_date_moved_earlier_drops_the_reason_it_moved_later() {
+    let repo = Repo::new();
+    repo.ok(&new_rule("should", &EXAMPLES));
+    repo.ok(&edit(&[
+        "--review-by",
+        "2027-03-01",
+        "--review-reason",
+        "The team is away.",
+    ]));
+    let given = refused(&repo.wh(&edit(&[
+        "--review-by",
+        "2027-02-01",
+        "--review-reason",
+        "Sooner.",
+    ])));
+    assert!(given.contains("drop --review-reason"), "{given}");
+    repo.ok(&edit(&["--review-by", "2027-02-01"]));
+    let rule = repo.rule("rule.no-dbg");
+    assert_eq!(rule["review_by"], "2027-02-01");
+    assert_eq!(rule.get("review_note"), None, "{rule:#}");
+}
+
+#[test]
 fn the_markdown_refusal_lists_its_targets() {
     let repo = Repo::new();
     repo.ok(&new_rule("should", &EXAMPLES));

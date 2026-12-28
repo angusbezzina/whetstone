@@ -384,8 +384,11 @@ fn agree(
         let entry = RecordId::new(starter.id)
             .map_err(|error| error.to_string())
             .and_then(|id| {
-                RuleEntry::new(id, starter.rule.to_decide_by(review_by))
-                    .map_err(|error| error.to_string())
+                let rule = starter
+                    .rule
+                    .allowed_until(review_by, crate::starter::UNPROVEN_REASON)
+                    .to_decide_by(review_by);
+                RuleEntry::new(id, rule).map_err(|error| error.to_string())
             });
         let entry = match entry {
             Ok(entry) => entry,
@@ -436,6 +439,14 @@ fn agree(
     };
     response.workflow = "init".into();
     for line in &repeated {
+        response.summary.push_str(&format!(" {line}"));
+    }
+    let starters = written
+        .rules
+        .iter()
+        .filter(|entry| drafted.iter().any(|id| id == entry.id.as_str()))
+        .map(|entry| (&entry.id, &entry.rule));
+    if let Some(line) = crate::starter::unproven_line(starters) {
         response.summary.push_str(&format!(" {line}"));
     }
     if !request.dry_run {

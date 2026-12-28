@@ -319,7 +319,7 @@ pub(super) struct RuleFlags {
     /// Record how a judge compared with people on this rubric, from a JSON
     /// file: judge, samples, criteria ({criterion, agree, disagree, flags,
     /// flags_confirmed, unsure}, whole numbers) and optionally date and the
-    /// rule_digest that was judged. The host measures it; wh runs no judge.
+    /// criteria_digest or rule_digest that was judged. The host measures it; wh runs no judge.
     #[arg(long, value_name = "FILE", help_heading = "Rubric")]
     calibration: Option<std::path::PathBuf>,
     /// Append a pass example onto criterion N of an existing soft rubric, as

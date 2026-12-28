@@ -68,6 +68,10 @@ pub struct Criterion {
 pub struct Graduated {
     pub question: String,
     pub rule: RecordId,
+    /// How many of its anchors the hard rule took as examples. With none,
+    /// only the person who graduated it holds that the rule replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchors_carried: Option<u32>,
 }
 
 /// How a host's judge compared with people on a set of changes: whole
@@ -549,7 +553,7 @@ impl ProofAllowance {
         self.until < today
     }
 
-    fn validate(&self) -> Result<(), DomainError> {
+    pub(crate) fn validate(&self) -> Result<(), DomainError> {
         if !one_line(&self.reason) {
             return Err(DomainError::InvalidField(
                 "a proof_allowance reason is one line of at most 200 bytes",
@@ -1318,8 +1322,8 @@ impl Rule {
 
     /// Whether the rule blocks with nothing to show that it can tell a break
     /// from its absence: a must rule a tool checks, without both a flag and a
-    /// pass example. Whether the examples it has behave is
-    /// [`crate::proof`]'s to say.
+    /// pass example its enforcer can run. Whether the examples it has behave
+    /// is [`crate::proof`]'s to say.
     pub fn lacks_proof(&self) -> bool {
         self.strength == Strength::Must
             && !self.enforcer.is_rubric()
@@ -1350,16 +1354,60 @@ impl Rule {
         )
     }
 
-    /// The kinds of example the rule has none of.
+    /// Whether the rule's enforcer can run `example`: every AST example is
+    /// source text it reads; a command rule's example needs a fixture
+    /// directory, or a path for a script that reads `WH_PATHS`. An example
+    /// it cannot run is prose for a reader, and proves nothing.
+    pub fn can_run(&self, example: &RuleExample) -> bool {
+        match self.enforcer {
+            Enforcer::Ast { .. } => true,
+            _ => example.fixture.is_some() || (self.enforcer.is_script() && example.path.is_some()),
+        }
+    }
+
+    /// The kinds of example the rule has none of that its enforcer can run.
     pub fn missing_examples(&self) -> Vec<ExampleVerdict> {
         [ExampleVerdict::Flag, ExampleVerdict::Pass]
             .into_iter()
             .filter(|kind| {
-                self.examples
+                !self
+                    .examples
                     .iter()
-                    .all(|example| example.expected != *kind)
+                    .any(|example| example.expected == *kind && self.can_run(example))
             })
             .collect()
+    }
+
+    /// [`Rule::missing_examples`] in words: a flag example, a pass example or
+    /// both, and that the enforcer has to run it when the rule holds one of
+    /// that kind it cannot.
+    pub fn missing_proof(&self) -> String {
+        let missing = self.missing_examples();
+        let kinds = match missing.as_slice() {
+            [ExampleVerdict::Flag] => "a flag example",
+            [ExampleVerdict::Pass] => "a pass example",
+            _ => "a flag and a pass example",
+        };
+        let prose = self
+            .examples
+            .iter()
+            .any(|example| missing.contains(&example.expected));
+        format!(
+            "{kinds}{}",
+            if prose { " its enforcer can run" } else { "" }
+        )
+    }
+
+    /// This rule, allowed to block unproven until `until` for `reason` when
+    /// it lacks proof and holds no allowance.
+    pub fn allowed_until(mut self, until: Date, reason: &str) -> Self {
+        if self.lacks_proof() {
+            self.proof_allowance.get_or_insert_with(|| ProofAllowance {
+                until,
+                reason: reason.into(),
+            });
+        }
+        self
     }
 
     /// Whether the rule lacks proof and no allowance covers it on `today`.

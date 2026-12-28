@@ -23,8 +23,8 @@ use super::change::{
 };
 use super::pack_files::{through_symlink, PackedFile};
 use super::packs::{
-    install_principle_pack, needs, read_pack, PackedPrinciple, PackedRule, RulePack, BUILT_IN,
-    MAX_PACK_BYTES,
+    drop_local_fields, install_principle_pack, needs, read_pack, PackedPrinciple, PackedRule,
+    RulePack, BUILT_IN, MAX_PACK_BYTES,
 };
 use super::{unknown_response, ChangeRequest, ServiceResponse, ServiceState};
 
@@ -525,9 +525,11 @@ pub(super) fn import(
         };
         // An allowance and a review date are this repository's to give,
         // never the pack's.
+        drop_local_fields(&mut rule);
         rule.proof_allowance = allowance.clone().filter(|_| rule.lacks_proof());
-        rule.review_by = None;
-        rule.review_note = None;
+        if trusted {
+            rule = rule.allowed_until(review_by, crate::starter::UNPROVEN_REASON);
+        }
         rule = rule.to_decide_by(review_by);
         let id = RecordId::new(packed.id.as_str()).ok();
         let held_here = held(&packed.id);
@@ -932,6 +934,13 @@ pub(super) fn import(
             return *response;
         }
     };
+    let allowed = probes
+        .iter()
+        .filter(|_| trusted && allowance.is_none())
+        .map(|probed| (&probed.id, &probed.rule));
+    if let Some(line) = crate::starter::unproven_line(allowed) {
+        response.summary.push_str(&format!(" {line}"));
+    }
     response.permitted_actions = vec![
         "wh change --accept (a person accepts the drafts, which commits the file)".into(),
         "wh change --withdraw".into(),

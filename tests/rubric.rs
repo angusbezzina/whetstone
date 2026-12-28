@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 
 use serde_json::{json, Value};
 use whetstone::domain::ActorKind;
-use whetstone::service::{ChangeRequest, CommandService, ServiceRequest};
+use whetstone::service::{ChangeKind, ChangeRequest, CommandService, ServiceRequest};
 
 const TODAY: &str = "2026-12-28";
 const LATER: &str = "2027-02-10";
@@ -157,6 +157,20 @@ impl Repo {
     fn graduate(&self, number: usize, flags: &[&str]) -> Value {
         let spec = format!("{RUBRIC}={number}");
         self.change(HARD, &[&["--graduate", &spec], flags].concat())
+    }
+
+    /// `--graduate rule.tidy=<number>` into `id`, run by a person.
+    fn graduate_as_person(&self, id: &str, number: usize, preview: bool) -> Value {
+        let response = CommandService.execute(ServiceRequest::Change(ChangeRequest {
+            project_dir: self.root.clone(),
+            actor: ActorKind::Person,
+            kind: Some(ChangeKind::Rule),
+            record_id: Some(id.into()),
+            graduate: Some(format!("{RUBRIC}={number}")),
+            preview,
+            ..ChangeRequest::default()
+        }));
+        serde_json::to_value(response).expect("envelope")
     }
 
     fn text(&self) -> String {
@@ -448,7 +462,7 @@ fn a_criterion_graduates_with_the_anchors_a_tool_can_read() {
     );
     assert_eq!(
         rubric["graduated"],
-        json!([{"question": "Is every debug print gone?", "rule": HARD}])
+        json!([{"question": "Is every debug print gone?", "rule": HARD, "anchors_carried": 2}])
     );
     // What was measured follows its criterion to the new number, and is
     // stale.
@@ -500,7 +514,8 @@ fn the_hard_rule_may_be_drafted_by_the_request_that_fills_it() {
     );
     repo.commit("graduate");
 
-    // Prose proves nothing, so the next one needs examples of its own.
+    // The next criterion's anchors are not of this rule's kind, so the rule
+    // needs examples of its own, and then a person.
     let before = repo.text();
     let mut other = draft.to_vec();
     let todo = QUERY.replace("dbg", "todo");
@@ -525,12 +540,14 @@ fn the_hard_rule_may_be_drafted_by_the_request_that_fills_it() {
     ]);
     assert!(refused(&excused).contains("no_evidence"), "{excused:#}");
     assert_eq!(repo.text(), before);
-    succeeded(&new(&[
+    let agent = refused(&new(&[
         "--flag-example",
         "fn f() { todo!(); }",
         "--pass-example",
         "fn f() {}",
     ]));
+    assert!(agent.contains("a person must run this"), "{agent}");
+    assert_eq!(repo.text(), before);
 }
 
 #[test]
@@ -622,7 +639,7 @@ fn a_command_rule_takes_only_the_anchors_its_command_can_read() {
     repo.commit("fixtures");
 
     // Its fixtures prove it, and no anchor is a project.
-    let project = repo.change("rule.project", &["--graduate", "rule.tidy=1"]);
+    let project = repo.graduate_as_person("rule.project", 1, false);
     succeeded(&project);
     assert_eq!(project["data"]["graduation"]["carried"], json!([]));
     assert_eq!(
@@ -646,14 +663,14 @@ fn graduating_the_last_criterion_retires_the_rubric() {
         no_dbg(),
         rubric(vec![criterion("Last?")], json!({"graduated": left(2)})),
     ]);
-    let preview = repo.graduate(1, &["--preview"]);
+    let preview = repo.graduate_as_person(HARD, 1, true);
     assert_eq!(
         preview["data"]["graduation"]["rubric_retired"], true,
         "{preview:#}"
     );
-    let written = repo.graduate(1, &[]);
+    let written = repo.graduate_as_person(HARD, 1, false);
     succeeded(&written);
-    let reason = "Every criterion graduated into a hard rule: rule.gone, rule.no-dbg.";
+    let reason = "Every criterion graduated into a hard rule: rule.gone, rule.no-dbg. With no anchor carried, on a person's word: \"Last?\".";
     let graduation = &written["data"]["graduation"];
     assert_eq!(graduation["retired_reason"], reason);
     assert_eq!(graduation["diff"]["after"], Value::Null);
@@ -811,4 +828,106 @@ fn a_pack_carries_what_graduated_and_leaves_the_calibration() {
     assert_eq!(enforcer["graduated"], left(2));
     assert_eq!(enforcer["criteria"].as_array().map(Vec::len), Some(1));
     assert_eq!(enforcer.get("calibration"), None);
+}
+
+#[test]
+fn only_a_person_graduates_a_criterion_no_anchor_of_which_is_carried() {
+    let repo = Repo::new(vec![
+        no_dbg(),
+        rubric(
+            vec![criterion("One?"), criterion("Two?"), criterion("Three?")],
+            json!({}),
+        ),
+    ]);
+    let before = repo.text();
+    for flags in [&[][..], &["--preview"]] {
+        let refusal = refused(&repo.graduate(1, flags));
+        assert!(refusal.contains("a person must run this"), "{refusal}");
+        assert!(refusal.contains("counts as an agent"), "{refusal}");
+    }
+    assert_eq!(repo.text(), before);
+
+    let written = repo.graduate_as_person(HARD, 1, false);
+    succeeded(&written);
+    let summary = written["summary"].as_str().expect("summary");
+    assert!(
+        summary.contains("No anchor was carried") && summary.contains("on your word"),
+        "{summary}"
+    );
+    assert_eq!(
+        repo.rule(RUBRIC)["enforcer"]["graduated"],
+        json!([{"question": "One?", "rule": HARD, "anchors_carried": 0}])
+    );
+    let explained = repo.on(TODAY, &["explain", RUBRIC])["data"]["text"].to_string();
+    assert!(
+        explained.contains("no anchor carried; replaced on a person's word"),
+        "{explained}"
+    );
+}
+
+#[test]
+fn a_graduation_speaks_of_the_hard_rule_it_wrote() {
+    let repo = Repo::new(vec![rubric(
+        vec![dbg_criterion(), criterion("Two?"), criterion("Three?")],
+        json!({}),
+    )]);
+    let written = repo.change(
+        "rule.unfinished",
+        &[
+            "--graduate",
+            "rule.tidy=1",
+            "--content",
+            "No dbg! is left.",
+            "--rationale",
+            "Unfinished.",
+            "--strength",
+            "must",
+            "--ast",
+            QUERY,
+            "--language",
+            "rust",
+        ],
+    );
+    succeeded(&written);
+    let summary = written["summary"].as_str().expect("summary");
+    assert!(!summary.contains("A rubric runs nothing here"), "{summary}");
+}
+
+#[test]
+fn a_calibration_names_the_criteria_it_judged() {
+    let repo = Repo::new(vec![rubric(
+        vec![criterion("One?"), criterion("Two?"), criterion("Three?")],
+        json!({}),
+    )]);
+    repo.write("src/lib.rs", "pub fn ran() {}\n");
+    let brief = repo.on(TODAY, &["explain", "--for", "src/lib.rs"]);
+    let check = repo.on(TODAY, &["check", "--changed"]);
+    let handed = &check["data"]["judgement"][0];
+    let digest = handed["criteria_digest"].clone();
+    assert!(digest.is_string(), "{check:#}");
+    assert_eq!(
+        brief["data"]["rubrics"][0]["criteria_digest"], digest,
+        "{brief:#}"
+    );
+    let with = |key: &str, value: &Value| {
+        let mut file = measured();
+        file[key] = value.clone();
+        file
+    };
+    // Another review date changes the rule and none of its criteria.
+    succeeded(&repo.change(RUBRIC, &["--review-by", "2027-01-20"]));
+    let stale = refused(&repo.calibrate(&with("rule_digest", &handed["rule_digest"])));
+    assert!(
+        stale.contains("give the criteria_digest") && stale.contains("instead of rule_digest"),
+        "{stale}"
+    );
+    succeeded(&repo.calibrate(&with("criteria_digest", &digest)));
+    assert_eq!(
+        repo.rule(RUBRIC)["enforcer"]["calibration"]["criteria_digest"],
+        digest
+    );
+
+    succeeded(&repo.change(RUBRIC, &["--add-criterion-flag", "1=worse"]));
+    let other = refused(&repo.calibrate(&with("criteria_digest", &digest)));
+    assert!(other.contains("judged other criteria"), "{other}");
 }

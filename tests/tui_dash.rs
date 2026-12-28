@@ -3082,3 +3082,45 @@ fn home_lists_the_rules_owed_a_decision_and_enter_offers_every_outcome() {
     assert!(matches!(app.overlay, Overlay::None));
     assert!(matches!(&app.current, Page::Rule { id, .. } if id == "rule.no-dbg"));
 }
+
+#[test]
+fn setup_adopts_a_starter_that_blocks_unproven_until_a_date() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path();
+    git(root, &["init", "--quiet"]);
+    git(root, &["config", "user.name", "Owner"]);
+    git(root, &["config", "user.email", "owner@example.test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+    );
+    write(root, "src/lib.rs", "pub fn ok() -> u8 { 1 }\n");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+    wh_ok(root, &["change", "--kind", "purpose", "--content", "Ship."]);
+    let page = whetstone::service::load_page(root).expect("load page");
+    let mut app = App::from_page(
+        root.to_path_buf(),
+        page,
+        false,
+        ActorKind::Person,
+        Theme::monochrome(),
+        Animator::settled(),
+    );
+    assert!(app.in_setup());
+    app.setup_cursor = 1;
+    app.handle_key(key(KeyCode::Enter));
+    let status = app.status.as_ref().expect("status");
+    assert!(
+        !status.warn && status.text.contains("It may block unproven until "),
+        "{status:?}"
+    );
+    let book: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("whetstone/rulebook.json")).expect("rulebook"),
+    )
+    .expect("JSON");
+    assert_eq!(book["rules"][0]["id"], "rule.prove-it-works");
+    assert!(book["rules"][0]["proof_allowance"]["until"].is_string());
+}

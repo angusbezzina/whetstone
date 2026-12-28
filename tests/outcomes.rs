@@ -891,3 +891,92 @@ fn what_a_rule_caught_is_null_when_the_replay_cannot_tell() {
     repo.commit("odd");
     assert_eq!(repo.trajectory("rule.partial")["caught"], Value::Null);
 }
+
+#[test]
+fn two_different_changes_never_share_a_request_id() {
+    let repo = Repo::new(json!([no_dbg(json!({}))]));
+    let requests: [&[&str]; 25] = [
+        &["--exclude", "a/**"],
+        &["--exclude", "a/**", "--exclude-reason", "One."],
+        &["--exclude", "a/**", "--exclude-reason", "Two."],
+        &[
+            "--exclude",
+            "a/**",
+            "--exclude-reason",
+            "One.",
+            "--exclude-until",
+            "2027-01-01",
+        ],
+        &[
+            "--exclude",
+            "a/**",
+            "--exclude-reason",
+            "One.",
+            "--exclude-until",
+            "2027-01-02",
+        ],
+        &["--renew-exclude", "a/**", "--exclude-until", "2027-01-01"],
+        &["--renew-exclude", "a/**", "--exclude-until", "2027-09-09"],
+        &["--renew-exclude", "b/**", "--exclude-until", "2027-01-01"],
+        &["--from-diff", "HEAD", "--append-criterion", "1"],
+        &["--from-diff", "HEAD", "--append-criterion", "2"],
+        &["--from-diff", "HEAD", "--append-examples"],
+        &["--graduate", "rule.names=1"],
+        &["--graduate", "rule.names=2"],
+        &["--calibration", "one.json"],
+        &["--calibration", "two.json"],
+        &["--review-by", "2027-01-01"],
+        &["--review-by", "2027-01-02"],
+        &["--review-by", "2027-01-02", "--review-reason", "One."],
+        &["--review-by", "2027-01-02", "--review-reason", "Two."],
+        &[
+            "--unproven-until",
+            "2027-01-01",
+            "--unproven-reason",
+            "One.",
+        ],
+        &[
+            "--unproven-until",
+            "2027-01-02",
+            "--unproven-reason",
+            "One.",
+        ],
+        &[
+            "--unproven-until",
+            "2027-01-02",
+            "--unproven-reason",
+            "Two.",
+        ],
+        &["--unproven-until", "none"],
+        &["--strength", "should"],
+        &["--strength", "must"],
+    ];
+    let mut ids = requests
+        .iter()
+        .map(|flags| {
+            let preview = [*flags, &["--preview"]].concat();
+            (
+                format!("{flags:?}"),
+                repo.change(&preview)["request_id"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let pack = repo.root.with_file_name("pack.json");
+    let pack = pack.to_str().expect("path");
+    for flags in [
+        &["--ratchet"][..],
+        &["--ratchet", "--record-id", "rule.no-dbg"],
+        &["--export-pack", pack],
+        &["--export-pack", pack, "--with-scripts"],
+    ] {
+        let response = repo.wh(&[&["change"], flags].concat());
+        ids.push((format!("{flags:?}"), response["request_id"].clone()));
+    }
+    let mut seen = std::collections::BTreeMap::new();
+    for (request, id) in ids {
+        let id = id.as_str().expect("id").to_string();
+        if let Some(other) = seen.insert(id, request.clone()) {
+            panic!("{request} and {other} share an id");
+        }
+    }
+}

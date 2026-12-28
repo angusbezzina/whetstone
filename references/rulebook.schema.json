@@ -725,6 +725,11 @@
         "rule": {
           "$ref": "#/$defs/record_id",
           "description": "The hard rule that took the criterion. It may have been retired since."
+        },
+        "anchors_carried": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many of the criterion's anchors became examples of the hard rule. With 0, a person holds that the rule replaces the criterion. Absent when it was not recorded."
         }
       }
     },
@@ -815,7 +820,7 @@
         "until",
         "reason"
       ],
-      "description": "For a must rule, and only for one: its leave to block without both a flag and a pass example. wh change drops it when the rule has both.",
+      "description": "For a must rule, and only for one: its leave to block without both a flag and a pass example its enforcer can run. wh change drops it when the rule has both.",
       "properties": {
         "until": {
           "type": "string",

@@ -161,6 +161,12 @@ pub(crate) fn fixtures_response(
         .zip(rules)
         .filter(|(gate, _)| !gate.proof.is_proven())
         .map(|(gate, selected)| {
+            if selected.rule.enforcer.is_rubric() {
+                return format!(
+                    "nothing to run for {}: a host judges a rubric, and its criteria carry its examples (wh explain {})",
+                    gate.id, gate.id
+                );
+            }
             format!(
                 "give {} a flag and a pass example that hold ({} --preview), then {}",
                 gate.id,
@@ -349,8 +355,17 @@ pub(crate) fn attach_unproven(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    // Some hold examples that only a reader can use.
+    let run = if unproven
+        .iter()
+        .any(|(_, rule, _)| !rule.examples.iter().all(|example| rule.can_run(example)))
+    {
+        " an enforcer can run"
+    } else {
+        ""
+    };
     let line = format!(
-        "{UNPROVEN}{} with no flag and pass example ({named}). Prove one: {first}",
+        "{UNPROVEN}{} with no flag and pass example{run} ({named}). Prove one: {first}",
         if unproven.len() == 1 {
             "1 must rule blocks".to_string()
         } else {
@@ -407,7 +422,8 @@ pub(crate) fn attach_unproven(
             ),
         };
         response.summary.push_str(&format!(
-            "\n{id} fails the check: no flag and pass example proves it, and {why}. Prove it: {prove}.{or}"
+            "\n{id} fails the check: it lacks {}, and {why}. Prove it: {prove}.{or}",
+            rule.missing_proof()
         ));
         response.permitted_actions.push(prove.clone());
     }

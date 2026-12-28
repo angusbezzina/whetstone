@@ -158,7 +158,10 @@ pub(super) fn given_allowance(
             "--unproven-until {} is not in the future (today is {today}); give a later date.",
             allowance.until
         )),
-        Some(AllowanceField::Given(allowance)) => Ok(Some(allowance.clone())),
+        Some(AllowanceField::Given(allowance)) => match allowance.validate() {
+            Ok(()) => Ok(Some(allowance.clone())),
+            Err(error) => Err(format!("The allowance is not valid: {error}.")),
+        },
     }
 }
 
@@ -1072,6 +1075,46 @@ fn pending(layout: &ProjectLayout, request_id: String, today: Date) -> Option<Se
 /// Without `--request-id`, the id is derived from what the change says, so
 /// two different changes never share one.
 fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String {
+    // Every field the parts below do not name, so that a field added later
+    // counts without being listed. A preview has the id of its write.
+    let rest = format!(
+        "{:?}",
+        ChangeRequest {
+            project_dir: Default::default(),
+            request_id: None,
+            actor: Default::default(),
+            agent_reason: None,
+            preview: false,
+            kind: None,
+            record_id: None,
+            content: None,
+            definition: None,
+            rationale: None,
+            accept: false,
+            withdraw: false,
+            retire: None,
+            allow_unvalidated: false,
+            from_text: None,
+            from_file: Vec::new(),
+            from_finding: None,
+            findings: None,
+            export_pack: None,
+            include_paths: false,
+            import_pack: None,
+            import_text: None,
+            only: Vec::new(),
+            keep_paths: Vec::new(),
+            with_files: Vec::new(),
+            pack_name: None,
+            pack_version: None,
+            map_paths: Vec::new(),
+            allow_commands: false,
+            start_at: None,
+            source_prose: None,
+            ..request.clone()
+        }
+    );
+    let nothing = format!("{:?}", ChangeRequest::default());
     let input = format!(
         "{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}",
         request.kind,
@@ -1108,26 +1151,8 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
         request.allow_commands,
     ) + &[
         request.start_at.map(|start| format!("\0start-at {start}")),
-        request
-            .rule
-            .as_deref()
-            .and_then(|fields| fields.proof_allowance.as_ref())
-            .map(|allowance| format!("\0unproven {allowance:?}")),
-        request
-            .rule
-            .as_deref()
-            .filter(|fields| fields.review_by.is_some() || fields.review_days.is_some())
-            .map(|fields| {
-                format!(
-                    "\0review {:?} {:?} {:?}",
-                    fields.review_by, fields.review_note, fields.review_days
-                )
-            }),
         request.source_prose.as_ref().map(|spec| format!("\0source-prose {spec}")),
-        request.with_scripts.then(|| "\0with-scripts".to_string()),
-        request.ratchet.then(|| "\0ratchet".to_string()),
-        request.graduate.as_ref().map(|spec| format!("\0graduate {spec}")),
-        request.calibration.as_ref().map(|file| format!("\0calibration {}", file.display())),
+        (rest != nothing).then(|| format!("\0{rest}")),
     ]
     .into_iter()
     .flatten()
@@ -1282,9 +1307,10 @@ fn same_but_dates(old: &Rule, new: &Rule) -> bool {
     }
 }
 
-/// The rules `after` adds or changes that would be must with neither proof
-/// nor an allowance that holds on `today`. Clearing a rule's allowance and
-/// nothing else is left to whoever asked: the check names the rule.
+/// The rules `after` makes must with neither proof nor an allowance that
+/// holds on `today`: new ones, promoted ones and ones whose proof it takes
+/// away. A must rule the rulebook already holds without proof can be edited
+/// in every other way: the check names it until it is proven or allowed.
 fn unproven_must<'a>(root: &Path, after: &'a Rulebook, today: Date) -> Vec<&'a RuleEntry> {
     let before = rulebook::load(root).ok();
     after
@@ -1293,19 +1319,17 @@ fn unproven_must<'a>(root: &Path, after: &'a Rulebook, today: Date) -> Vec<&'a R
         .filter(|entry| entry.rule.owes_proof(today))
         .filter(|entry| {
             !before.as_ref().is_some_and(|book| {
-                book.rules.iter().any(|old| {
-                    old.id == entry.id
-                        && (old.digest == entry.digest
-                            || (entry.rule.proof_allowance.is_none()
-                                && same_but_dates(&old.rule, &entry.rule)))
-                })
+                book.rules
+                    .iter()
+                    .any(|old| old.id == entry.id && old.rule.lacks_proof())
             })
         })
         .collect()
 }
 
 /// Why a rule drafted among others is left out: it would block unproven.
-pub(super) const LACKS_PROOF: &str = "a must rule needs a flag and a pass example";
+pub(super) const LACKS_PROOF: &str =
+    "a must rule needs a flag and a pass example its enforcer can run";
 
 /// A request as a command line that more example flags can follow.
 pub(super) struct Repeat {
@@ -1315,13 +1339,14 @@ pub(super) struct Repeat {
 }
 
 /// A change refused because it would leave rules must without proof, with
-/// the command that adds the examples: the same request again when flags
-/// can say it, else the rule's own.
+/// what each lacks and the command that adds it: the same request again when
+/// flags can say it, else the rule's own. `undone` says what did not happen.
 fn blocks_unproven(
     request_id: String,
     root: &Path,
     owing: &[&RuleEntry],
     repeat: Option<&Repeat>,
+    undone: &str,
 ) -> ServiceResponse {
     const ALLOWANCE: &str = "--unproven-until <YYYY-MM-DD> --unproven-reason <why>";
     let held = rulebook::load(root).ok();
@@ -1361,20 +1386,22 @@ fn blocks_unproven(
         "change",
         ServiceState::NeedsInput,
         format!(
-            "{} would block with no flag and pass example to prove {}; the rulebook was not changed. Add both, or let {} block unproven until a date with {ALLOWANCE}.",
+            "{}; {undone}. Prove {pronoun}, or let {pronoun} block unproven until a date with {ALLOWANCE}.",
             listed
                 .iter()
-                .map(|(id, _, _)| *id)
+                .map(|(id, rule, _)| format!("{id} would block without {}", rule.missing_proof()))
                 .collect::<Vec<_>>()
                 .join(", "),
-            if listed.len() == 1 { "it" } else { "them" },
-            if listed.len() == 1 { "it" } else { "them" },
+            pronoun = if listed.len() == 1 { "it" } else { "them" },
         ),
     );
     response.blocking_questions = listed
         .iter()
-        .map(|(id, _, prove)| {
-            format!("{id} is must and lacks a flag and a pass example. Prove it: {prove}")
+        .map(|(id, rule, prove)| {
+            format!(
+                "{id} is must and lacks {}. Prove it: {prove}",
+                rule.missing_proof()
+            )
         })
         .collect();
     response.permitted_actions = listed
@@ -1583,7 +1610,13 @@ pub(super) fn draft(
         .map_err(|error| Box::new(unknown_response("change", request_id.clone(), error)))?;
     let owing = unproven_must(root, &checked, today);
     if !owing.is_empty() {
-        let mut response = blocks_unproven(request_id, root, &owing, probing.repeat.as_ref());
+        let mut response = blocks_unproven(
+            request_id,
+            root,
+            &owing,
+            probing.repeat.as_ref(),
+            "the rulebook was not changed",
+        );
         response.data["probes"] = probes_json(&probes);
         response.data["fixtures"] = fixtures_json(&fixtures);
         response.data["loop"] = loop_json(&probes, &fixtures);
@@ -1993,7 +2026,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
                     Some(spec) => {
                         let layout =
                             ProjectLayout::resolve(root).map_err(|error| error.to_string())?;
-                        super::rubric::graduate(&layout, &after, &id, rule, spec)
+                        super::rubric::graduate(&layout, &after, &id, rule, spec, request)
                             .map(|(rule, graduation)| (rule, Some(graduation)))
                     }
                     None => Ok((rule, None)),
@@ -2080,7 +2113,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         Ok(drafted) => drafted,
         Err(response) => return *response,
     };
-    if let Some(probed) = probes.first() {
+    if let Some(probed) = probes.iter().find(|probed| probed.id.as_str() == id) {
         response.summary = format!("{} {}", probed.report.summary, response.summary);
     }
     let mut changes = field_changes(before.as_ref(), &after);
@@ -2914,9 +2947,21 @@ fn reviewed(
             ));
         }
     }
+    // The note says why the date moved later, so moving it earlier drops it.
+    let earlier = given.zip(held).is_some_and(|(date, held)| date < held);
+    if earlier && reason.is_some() {
+        return Err(
+            "--review-reason says why --review-by moves a date later, and this date is earlier than the one held: drop --review-reason."
+                .into(),
+        );
+    }
     let rule = Rule {
         review_by: given.or(held),
-        review_note: reason.or_else(|| trial.and_then(|rule| rule.review_note.clone())),
+        review_note: reason.or_else(|| {
+            trial
+                .filter(|_| !earlier)
+                .and_then(|rule| rule.review_note.clone())
+        }),
         ..rule
     };
     Ok(if trial.is_none() {
@@ -3661,8 +3706,8 @@ fn accept(
         .map(|entry| entry.id.clone())
         .collect::<Vec<_>>();
     let mut allowed_note = String::new();
+    let mut as_must = current.clone();
     if !at_zero.is_empty() {
-        let mut as_must = current.clone();
         // Only a rule the last commit holds as tolerate reached zero; one
         // drafted at zero is a new must rule.
         let reached = |id: &RecordId| {
@@ -3701,14 +3746,25 @@ fn accept(
                 }
             }
         }
-        let owing = as_must
-            .rules
-            .iter()
-            .filter(|entry| at_zero.contains(&entry.id) && entry.rule.owes_proof(today))
-            .collect::<Vec<_>>();
-        if !owing.is_empty() {
-            return blocks_unproven(request_id, root, &owing, None);
-        }
+    }
+    // Nor does a hand edit make a rule block without proof: only one the last
+    // commit already held so stays as it is, for the check to name.
+    let owing = as_must
+        .rules
+        .iter()
+        .filter(|entry| entry.rule.owes_proof(today))
+        .filter(|entry| {
+            !head_book.as_ref().is_some_and(|head| {
+                head.rules
+                    .iter()
+                    .any(|held| held.id == entry.id && held.rule.owes_proof(today))
+            })
+        })
+        .collect::<Vec<_>>();
+    if !owing.is_empty() {
+        return blocks_unproven(request_id, root, &owing, None, "nothing was committed");
+    }
+    if !at_zero.is_empty() {
         current = if request.preview {
             as_must
         } else {

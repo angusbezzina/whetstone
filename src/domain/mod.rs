@@ -657,7 +657,10 @@ pub enum DomainError {
 
 impl fmt::Display for DomainError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{self:?}")
+        match self {
+            Self::InvalidField(message) => formatter.write_str(message),
+            other => write!(formatter, "{other:?}"),
+        }
     }
 }
 

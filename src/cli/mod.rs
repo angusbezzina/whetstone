@@ -844,7 +844,8 @@ pub fn run() -> i32 {
                             crate::annotations::render(
                                 &root,
                                 &response.data,
-                                annotation_base.as_deref()
+                                annotation_base.as_deref(),
+                                ci
                             )
                         );
                         println!("{}", response.summary);

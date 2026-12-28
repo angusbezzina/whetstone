@@ -220,6 +220,26 @@ impl RulePack {
     }
 }
 
+/// Take off a rule what is one repository's and never travels in a pack:
+/// its leave to block unproven, its review date, why and until when it
+/// excludes a path, the commits its corrections came from, and a calibration,
+/// which measured that repository's changes. The criteria that graduated
+/// travel, since a rubric of one or two is read only with them.
+pub(super) fn drop_local_fields(rule: &mut Rule) {
+    rule.proof_allowance = None;
+    rule.review_by = None;
+    rule.review_note = None;
+    for exclusion in rule.exclude.iter_mut().flatten() {
+        (exclusion.reason, exclusion.until) = (None, None);
+    }
+    for example in rule.all_examples_mut() {
+        example.escaped = None;
+    }
+    if let Enforcer::Rubric { calibration, .. } = &mut rule.enforcer {
+        *calibration = None;
+    }
+}
+
 pub(super) fn needs(request_id: String, summary: String) -> ServiceResponse {
     let mut response = ServiceResponse::new(
         request_id,

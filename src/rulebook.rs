@@ -613,9 +613,8 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
     nest_flat_fields(&mut value)?;
     let file: RulebookFile = serde_path_to_error::deserialize(value)
         .map_err(|error| RulebookError::Invalid(format!("{}: {}", error.path(), error.inner())))?;
-    let invalid = |field: String, error: DomainError| {
-        RulebookError::Invalid(format!("{field}: {}", domain_message(&error)))
-    };
+    let invalid =
+        |field: String, error: DomainError| RulebookError::Invalid(format!("{field}: {error}"));
     let purpose = Purpose {
         statement: file.purpose.statement,
         rationale: file.purpose.rationale,
@@ -734,7 +733,7 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
     let defaults = file.defaults.when_flagged;
     defaults
         .validate()
-        .map_err(|error| RulebookError::Invalid(domain_message(&error)))?;
+        .map_err(|error| RulebookError::Invalid(error.to_string()))?;
     let review_days = file.defaults.review_days;
     if review_days.is_some_and(|days| !(1..=MAX_REVIEW_DAYS).contains(&days)) {
         return Err(RulebookError::Invalid(format!(
@@ -1033,13 +1032,6 @@ fn nest_flat_fields(value: &mut Value) -> Result<(), RulebookError> {
     Ok(())
 }
 
-fn domain_message(error: &DomainError) -> String {
-    match error {
-        DomainError::InvalidField(message) => (*message).to_string(),
-        other => other.to_string(),
-    }
-}
-
 fn digest(rule: &RuleFile) -> Result<ContentDigest, RulebookError> {
     let value = serde_json::to_value(rule)
         .map_err(|error| RulebookError::Invalid(format!("a rule cannot be encoded: {error}")))?;
@@ -1047,7 +1039,7 @@ fn digest(rule: &RuleFile) -> Result<ContentDigest, RulebookError> {
         "sha256:{:x}",
         Sha256::digest(canonical_json(&value))
     ))
-    .map_err(|error| RulebookError::Invalid(domain_message(&error)))
+    .map_err(|error| RulebookError::Invalid(error.to_string()))
 }
 
 /// The digest of what a rubric asks: its scope and criteria, and nothing

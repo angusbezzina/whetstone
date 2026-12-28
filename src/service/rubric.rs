@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 use crate::date::Date;
 use crate::domain::{
-    Calibration, CriterionCalibration, Enforcer, ExampleVerdict, Graduated, RecordId, Rule,
-    RuleExample, MAX_RULE_EXAMPLES, RUBRIC_CRITERIA,
+    ActorKind, Calibration, CriterionCalibration, Enforcer, ExampleVerdict, Graduated, RecordId,
+    Rule, RuleExample, MAX_RULE_EXAMPLES, RUBRIC_CRITERIA,
 };
 use crate::layout::ProjectLayout;
 use crate::proof::{Actual, ProofState};
@@ -130,13 +130,15 @@ fn verdict(expected: ExampleVerdict) -> &'static str {
 
 /// Move the criterion `spec` names into `rule`, the hard rule `id` as the
 /// request leaves it: the rule with the anchors it carries, proven by its
-/// examples, and what becomes of the rubric.
+/// examples, and what becomes of the rubric. With no anchor carried nothing
+/// ties the rule to the criterion, so only a person can say that it does.
 pub(super) fn graduate(
     layout: &ProjectLayout,
     book: &Rulebook,
     id: &RecordId,
     rule: Rule,
     spec: &str,
+    request: &ChangeRequest,
 ) -> Result<(Rule, Graduation), String> {
     let hard = id.as_str();
     let Some((rubric_id, number)) = named(spec) else {
@@ -209,6 +211,13 @@ pub(super) fn graduate(
         ));
     }
 
+    if carried.is_empty() && request.actor != ActorKind::Person {
+        return Err(format!(
+            "{hard} can take no anchor of criterion {number} of {rubric_id}, so nothing shows that it replaces the criterion, and only a person can say that it does: a person must run this. Or give the criterion an anchor {hard} can run (--from-diff <commit> --append-criterion {number}). {}",
+            crate::service::agent_note(request.agent_reason.as_deref())
+        ));
+    }
+
     let graduation = Graduation {
         rubric: entry.id.clone(),
         criterion: number,
@@ -225,7 +234,7 @@ pub(super) fn graduate(
                 value
             })
             .collect(),
-        after: without(entry, number, id)?,
+        after: without(entry, number, id, carried.len())?,
         before: rulebook::rule_value(entry),
     };
     Ok((proven.rule, graduation))
@@ -252,7 +261,7 @@ fn carry(
             Some(path) if !crate::domain::safe_relative_path(path) => {
                 "Its path is not repository-relative."
             }
-            Some(_) if !crate::proof::runnable(rule, anchor) => {
+            Some(_) if !rule.can_run(anchor) => {
                 "The rule runs a command that reads a project, not a single file."
             }
             Some(_) => {
@@ -304,7 +313,12 @@ fn anchor_json(number: usize, anchor: &RuleExample) -> Value {
 /// The rubric without criterion `number`, which `hard` took, its
 /// calibration renumbered with the criteria that stay; or, when none stays,
 /// why the rubric is retired.
-fn without(entry: &RuleEntry, number: usize, hard: &RecordId) -> Result<After, String> {
+fn without(
+    entry: &RuleEntry,
+    number: usize,
+    hard: &RecordId,
+    carried: usize,
+) -> Result<After, String> {
     let mut rule = entry.rule.clone();
     let Enforcer::Rubric {
         criteria,
@@ -318,6 +332,7 @@ fn without(entry: &RuleEntry, number: usize, hard: &RecordId) -> Result<After, S
     graduated.push(Graduated {
         question: criteria.remove(number - 1).question,
         rule: hard.clone(),
+        anchors_carried: u32::try_from(carried).ok(),
     });
     if criteria.is_empty() {
         let mut rules = Vec::new();
@@ -326,8 +341,21 @@ fn without(entry: &RuleEntry, number: usize, hard: &RecordId) -> Result<After, S
                 rules.push(left.rule.as_str());
             }
         }
+        let vouched = graduated
+            .iter()
+            .filter(|left| left.anchors_carried == Some(0))
+            .map(|left| format!("\"{}\"", left.question))
+            .collect::<Vec<_>>();
+        let vouched = if vouched.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " With no anchor carried, on a person's word: {}.",
+                vouched.join(", ")
+            )
+        };
         return Ok(After::Retired(format!(
-            "Every criterion graduated into a hard rule: {}.",
+            "Every criterion graduated into a hard rule: {}.{vouched}",
             rules.join(", ")
         )));
     }
@@ -366,12 +394,17 @@ impl Graduation {
 
     pub(super) fn line(&self, hard: &str) -> String {
         format!(
-            "Criterion {} of {} ({}) graduates into {hard}: {} carried, {} not carried.{}",
+            "Criterion {} of {} ({}) graduates into {hard}: {} carried, {} not carried.{}{}",
             self.criterion,
             self.rubric(),
             self.question,
             crate::retire::counted(self.carried.len(), "anchor", "anchors"),
             self.not_carried.len(),
+            if self.carried.is_empty() {
+                format!(" No anchor was carried, so {hard} is held to be the criterion's replacement on your word.")
+            } else {
+                String::new()
+            },
             if matches!(self.after, After::Retired(_)) {
                 " It was the last, so the rubric is retired."
             } else {
@@ -415,6 +448,9 @@ struct CalibrationFile {
     /// The rule's digest when it was judged.
     #[serde(default)]
     rule_digest: Option<String>,
+    /// The digest of the scope and criteria when they were judged.
+    #[serde(default)]
+    criteria_digest: Option<String>,
 }
 
 /// The rubric with the calibration `file` holds. `held` is the rule as the
@@ -444,12 +480,22 @@ pub(super) fn calibrated(
     let text = std::fs::read_to_string(file)
         .map_err(|error| format!("--calibration {shown} could not be read: {error}."))?;
     let given: CalibrationFile = serde_json::from_str(&text).map_err(|error| {
-        format!("--calibration {shown} is not a calibration: {error}. It holds judge, samples and criteria ({{criterion, agree, disagree, flags, flags_confirmed, unsure}}, whole numbers), and optionally date and rule_digest.")
+        format!("--calibration {shown} is not a calibration: {error}. It holds judge, samples and criteria ({{criterion, agree, disagree, flags, flags_confirmed, unsure}}, whole numbers), and optionally date, rule_digest and criteria_digest.")
     })?;
+    let asked = rulebook::criteria_digest(scope, criteria);
+    if let Some(digest) = given
+        .criteria_digest
+        .as_ref()
+        .filter(|digest| **digest != asked)
+    {
+        return Err(format!(
+            "--calibration {shown} judged other criteria than {id} asks now: its criteria_digest is {digest} and the rubric's is {asked}. Calibrate the rubric as it is now."
+        ));
+    }
     if let Some(digest) = &given.rule_digest {
         if digest != held.digest.as_str() {
             return Err(format!(
-                "--calibration {shown} judged another revision of {id}: its rule_digest is {digest} and the rule's is {}. Calibrate the rubric as it is now.",
+                "--calibration {shown} judged another revision of {id}: its rule_digest is {digest} and the rule's is {}. When only something other than its scope and criteria changed since, give the criteria_digest handed out with the rubric instead of rule_digest; otherwise calibrate the rubric as it is now.",
                 held.digest.as_str()
             ));
         }
@@ -467,7 +513,7 @@ pub(super) fn calibrated(
     }
     *calibration = Some(Box::new(Calibration {
         date: given.date.unwrap_or(today),
-        criteria_digest: rulebook::criteria_digest(scope, criteria),
+        criteria_digest: asked,
         judge: given.judge.trim().to_string(),
         samples: given.samples,
         criteria: given.criteria,

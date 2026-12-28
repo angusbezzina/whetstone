@@ -24,20 +24,14 @@ const REACHED_ZERO: &str = "reached zero breaks; add a flag and a pass example";
 /// proof, with the allowance it holds or else one of the rulebook's review
 /// period from `today`.
 pub(super) fn at_zero(rule: Rule, rulebook: &Rulebook, today: Date) -> Rule {
-    let mut rule = Rule {
+    Rule {
         strength: Strength::Must,
         tolerated: None,
         review_by: None,
         review_note: None,
         ..rule
-    };
-    if rule.lacks_proof() && rule.proof_allowance.is_none() {
-        rule.proof_allowance = Some(ProofAllowance {
-            until: today.plus_days(rulebook.review_period()),
-            reason: REACHED_ZERO.into(),
-        });
     }
-    rule
+    .allowed_until(today.plus_days(rulebook.review_period()), REACHED_ZERO)
 }
 
 /// What a ratchet did with one tolerate rule.

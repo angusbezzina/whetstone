@@ -35,9 +35,9 @@ use crate::domain::{
 use crate::projection::page::PageView;
 use crate::service::check::history::LastFlaggedNote;
 use crate::service::{
-    BatchField, ChangeDefinition, ChangeKind, ChangeRequest, CheckRequest, CommandService,
-    GateMode, InitAction, InitRequest, RenewedExclusions, RuleFields, ServiceRequest,
-    ServiceResponse, ServiceState,
+    AllowanceField, BatchField, ChangeDefinition, ChangeKind, ChangeRequest, CheckRequest,
+    CommandService, GateMode, InitAction, InitRequest, RenewedExclusions, RuleFields,
+    ServiceRequest, ServiceResponse, ServiceState,
 };
 
 use self::anim::{Animator, TurnDir};
@@ -1369,6 +1369,11 @@ impl App {
                         .and_then(|setup| setup.starters.get(self.setup_cursor - 1))
                         .cloned();
                     if let Some(starter) = starter {
+                        let allowance = crate::starter::allowance(&self.project_dir, &starter.id);
+                        let until = allowance
+                            .as_ref()
+                            .map(|held| format!(" It may block unproven until {}.", held.until))
+                            .unwrap_or_default();
                         let definition: Option<ChangeDefinition> =
                             serde_json::from_value(starter.edit.definition.clone()).ok();
                         let request = ChangeRequest {
@@ -1378,10 +1383,19 @@ impl App {
                             content: Some(starter.edit.content),
                             rationale: starter.edit.rationale,
                             definition: definition.map(Box::new),
+                            rule: allowance.map(|allowance| {
+                                Box::new(RuleFields {
+                                    proof_allowance: Some(AllowanceField::Given(allowance)),
+                                    ..RuleFields::default()
+                                })
+                            }),
                             actor: self.actor,
                             ..ChangeRequest::default()
                         };
-                        self.apply_change(request, &format!("Adopted starter {}.", starter.id));
+                        self.apply_change(
+                            request,
+                            &format!("Adopted starter {}.{until}", starter.id),
+                        );
                     }
                 } else if self.setup_cursor == starters_len + 1 {
                     let response = CommandService.execute(ServiceRequest::Init(InitRequest {

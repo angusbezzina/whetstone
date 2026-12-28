@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{json, Value};
-use whetstone::domain::ActorKind;
-use whetstone::service::{ChangeRequest, CommandService, ServiceRequest};
+use whetstone::domain::{ActorKind, ProofAllowance};
+use whetstone::service::{
+    AllowanceField, ChangeRequest, CommandService, RuleFields, ServiceRequest,
+};
 
-/// What proves the unwrap rule, and what a command rule says of itself: a
-/// must rule travels only with both kinds of example.
+/// What proves the unwrap rule, and only words to a rule that runs a
+/// command: a must rule travels only with both kinds its enforcer can run.
 const EXAMPLES: &str = r#"[{"input":"fn f(x: Option<u8>) { x.unwrap(); }\n","expected":"flag","reason":"It panics."},{"input":"fn f() {}\n","expected":"pass","reason":"Nothing to flag."}]"#;
 
 const UNWRAP_QUERY: &str = r#"((call_expression function: (field_expression field: (field_identifier) @method)) @match (#eq? @method \"unwrap\"))"#;
@@ -643,7 +645,7 @@ fn a_pack_rule_whose_check_the_rulebook_already_runs_is_skipped_by_name() {
     // another id.
     let own = repo.rule(
         "rule.tests-pass",
-        &format!(r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"test","command":"cargo test"}},"examples":{EXAMPLES}}}"#),
+        &format!(r#"{{"type":"rule","strength":"should","enforcer":{{"kind":"test","command":"cargo test"}},"examples":{EXAMPLES}}}"#),
     );
     assert_eq!(own["state"], "success", "{own}");
 
@@ -740,7 +742,7 @@ fn source_repository() -> Repo {
     ]);
     assert_eq!(written["state"], "success", "{written}");
     let script = &format!(
-        r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"validator","command":"sh scripts/check.sh"}},"paths":["apps/web/src/**"],"examples":{EXAMPLES}}}"#
+        r#"{{"type":"rule","strength":"should","enforcer":{{"kind":"validator","command":"sh scripts/check.sh"}},"paths":["apps/web/src/**"],"examples":{EXAMPLES}}}"#
     );
     let written = repo.wh(&[
         "change",
@@ -1649,6 +1651,10 @@ fn a_must_rule_that_fails_with_no_location_is_named_and_a_missing_file_refused()
             "--rationale",
             "A test.",
             "--allow-unvalidated",
+            "--unproven-until",
+            "9999-12-31",
+            "--unproven-reason",
+            "Not what is tested.",
             "--definition",
             &definition,
         ]);
@@ -1659,8 +1665,18 @@ fn a_must_rule_that_fails_with_no_location_is_named_and_a_missing_file_refused()
         source.wh(&["change", "--export-pack", &path, "--with-scripts"])["state"],
         "success"
     );
+    // A pack carries no allowance, so this repository gives its own.
     let target = Repo::new(&[("src/lib.rs", "pub fn f() {}\n")]);
-    let review = target.wh(&["change", "--import-pack", &path, "--preview"]);
+    let review = target.wh(&[
+        "change",
+        "--import-pack",
+        &path,
+        "--unproven-until",
+        "9999-12-31",
+        "--unproven-reason",
+        "Not what is tested.",
+        "--preview",
+    ]);
     let entries = review["data"]["review"]["entries"]
         .as_array()
         .expect("entries");
@@ -1673,7 +1689,18 @@ fn a_must_rule_that_fails_with_no_location_is_named_and_a_missing_file_refused()
         .as_str()
         .expect("reason")
         .contains("scripts/gone.mjs"));
-    let applied = target.consent(&path, &[], &[]);
+    let applied = target.person(ChangeRequest {
+        import_pack: Some(path.clone()),
+        allow_commands: true,
+        rule: Some(Box::new(RuleFields {
+            proof_allowance: Some(AllowanceField::Given(ProofAllowance {
+                until: "9999-12-31".parse().expect("date"),
+                reason: "Not what is tested.".into(),
+            })),
+            ..RuleFields::default()
+        })),
+        ..ChangeRequest::default()
+    });
     assert_eq!(
         applied["data"]["not_validatable"][0]["id"], "rule.no-script",
         "{applied}"
@@ -2010,4 +2037,76 @@ fn a_rule_with_a_fixture_directory_needs_the_flag_too() {
         exported["data"]["files"],
         json!(["whetstone/fixtures/good/x.txt"])
     );
+}
+
+#[test]
+fn an_import_drops_what_belongs_to_the_repository_a_pack_came_from() {
+    let source = Repo::new(&[("src/lib.rs", "pub fn f() {}\n")]);
+    source.rule(
+        "rule.no-unwrap",
+        &format!(
+            r#"{{"type":"rule","strength":"must","enforcer":{{"kind":"ast","query":"{UNWRAP_QUERY}","language":"rust"}},"examples":{EXAMPLES},"exclude":["gen/**"]}}"#
+        ),
+    );
+    assert_eq!(source.wh(&["change", "--accept"])["state"], "success");
+    let path = source.pack_path("local.json");
+    source.wh(&["change", "--export-pack", &path, "--include-paths"]);
+    let mut pack: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("pack")).expect("json");
+
+    // Another tool, or a hand, wrote these in.
+    let commit = "b".repeat(40);
+    let rule = &mut pack["rules"][0]["rule"];
+    rule["exclude"] = json!([{"glob": "gen/**", "reason": "Theirs.", "until": "2026-01-01"}]);
+    rule["examples"][0]["escaped"] = json!(commit);
+    let mut rubric = pack["rules"][0].clone();
+    rubric["id"] = json!("rule.tidy");
+    let criterion = json!({"question": "Is it tidy?", "examples": [
+        {"input": "good", "expected": "pass", "reason": "Yes."},
+        {"input": "bad", "expected": "flag", "reason": "No.", "escaped": commit}
+    ]});
+    let graduated = json!([
+        {"question": "One?", "rule": "rule.no-unwrap", "anchors_carried": 2},
+        {"question": "Two?", "rule": "rule.no-unwrap"}
+    ]);
+    let held = rubric["rule"].as_object_mut().expect("rule");
+    held.remove("examples");
+    held.remove("exclude");
+    held.insert("strength".into(), json!("should"));
+    held.insert("enforcer".into(), json!({
+        "kind": "rubric", "scope": "the diff", "criteria": [criterion], "graduated": graduated,
+        "calibration": {"date": "2026-12-01", "criteria_digest": format!("sha256:{}", "0".repeat(64)),
+            "judge": "theirs", "samples": 5, "criteria": [
+                {"criterion": 1, "agree": 5, "disagree": 0, "flags": 1, "flags_confirmed": 1, "unsure": 0}]}
+    }));
+    pack["rules"].as_array_mut().expect("rules").push(rubric);
+    let sealed = if pack.get("files").is_some() {
+        resealed(pack)
+    } else {
+        use sha2::{Digest, Sha256};
+        let bytes =
+            serde_json::to_vec(&json!({"principles": pack["principles"], "rules": pack["rules"]}))
+                .expect("json");
+        pack["digest"] = json!(format!("sha256:{:x}", Sha256::digest(bytes)));
+        pack.to_string()
+    };
+    std::fs::write(&path, sealed).expect("pack");
+
+    let target = Repo::new(&[("src/lib.rs", "pub fn f() {}\n")]);
+    let imported = target.consent(&path, &[], &[]);
+    assert_eq!(imported["state"], "success", "{imported:#}");
+    let book = target.rulebook();
+    let rule = |id: &str| {
+        book["rules"]
+            .as_array()
+            .expect("rules")
+            .iter()
+            .find(|rule| rule["id"] == id)
+            .unwrap_or_else(|| panic!("{id}: {imported:#}"))
+    };
+    assert_eq!(rule("rule.no-unwrap")["exclude"], json!(["gen/**"]));
+    assert!(!book.to_string().contains("escaped"), "{book:#}");
+    let enforcer = &rule("rule.tidy")["enforcer"];
+    assert_eq!(enforcer.get("calibration"), None, "{enforcer:#}");
+    assert_eq!(enforcer["graduated"], graduated);
 }

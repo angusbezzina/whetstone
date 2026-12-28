@@ -254,7 +254,8 @@ fn a_promotion_and_an_edit_are_refused_and_their_commands_add_to_the_rules_examp
         Some(2)
     );
 
-    // A rule already in the file is left alone until it is edited.
+    // A rule already in the file without proof can be edited in other ways;
+    // the check names it until it is proven.
     let repo = Repo::with_unproven();
     repo.ok(&["change", "--kind", "mission", "--content", "Ship well."]);
     let edited = repo.wh(&[
@@ -266,7 +267,8 @@ fn a_promotion_and_an_edit_are_refused_and_their_commands_add_to_the_rules_examp
         "--content",
         "Reworded.",
     ]);
-    assert_eq!(edited["state"], "needs_input", "{edited:#}");
+    assert_eq!(edited["state"], "success", "{edited:#}");
+    assert_eq!(repo.rule("rule.bare")["statement"], "Reworded.");
     let edited = repo.wh(&[
         "change",
         "--kind",
@@ -296,8 +298,16 @@ fn a_promotion_and_an_edit_are_refused_and_their_commands_add_to_the_rules_examp
             "Again.",
         ],
     );
-    assert_eq!(late["state"], "needs_input", "{late:#}");
-    assert_eq!(late["data"]["unproven_must"][0]["expired"], true);
+    assert_eq!(late["state"], "success", "{late:#}");
+    // Taking the proof away is what the request itself does.
+    let repo = Repo::new();
+    repo.ok(&dbg_rule(
+        "must",
+        &[&FLAG[..], &["--pass-example", "fn f() {}"]].concat(),
+    ));
+    let stripped = repo.wh(&edit(&FLAG));
+    assert_eq!(stripped["state"], "needs_input", "{stripped:#}");
+    assert_eq!(unproven_ids(&stripped), ["rule.no-dbg"]);
 }
 
 #[test]
@@ -650,7 +660,7 @@ fn the_fixtures_check_fails_on_a_must_rule_whose_examples_cannot_run() {
     let (code, response) = repo.on(TODAY, &["check", "--fixtures"]);
     assert_eq!(code, Some(1), "{response:#}");
     assert_eq!(response["data"]["gates"][0]["proof"], "no_evidence");
-    assert_eq!(response["data"].get("unproven_must"), None);
+    assert_eq!(unproven_ids(&response), ["rule.prose"]);
 }
 
 #[test]
@@ -726,4 +736,274 @@ fn a_batch_leaves_out_the_must_rules_it_cannot_prove_and_says_so() {
         target.rule("rule.bare")["proof_allowance"]["reason"],
         "Examples follow."
     );
+}
+
+fn rule_flags<'a>(id: &'a str, flags: &[&'a str]) -> Vec<&'a str> {
+    [&["change", "--kind", "rule", "--record-id", id], flags].concat()
+}
+
+fn prose(strength: &str) -> Value {
+    json!({"strength": strength, "enforcer": {"kind": "validator", "command": "true"}, "examples": [
+        {"input": "Bad words.", "expected": "flag", "reason": "No."},
+        {"input": "Good words.", "expected": "pass", "reason": "Yes."},
+    ]})
+}
+
+#[test]
+fn an_example_no_enforcer_can_run_proves_nothing_anywhere() {
+    let repo = Repo::new();
+    repo.hand_write("rule.cmd", prose("should"));
+    repo.commit("rules");
+    let refused = repo.wh(&rule_flags("rule.cmd", &["--strength", "must"]));
+    assert_eq!(refused["state"], "needs_input", "{refused:#}");
+    assert_eq!(unproven_ids(&refused), ["rule.cmd"]);
+    assert!(
+        summary(&refused).contains("a flag and a pass example its enforcer can run"),
+        "{refused:#}"
+    );
+
+    // One that was must already is named, counted and fails CI.
+    let repo = Repo::new();
+    repo.hand_write("rule.cmd", prose("must"));
+    repo.commit("rules");
+    assert_eq!(unproven_ids(&repo.wh(&["check"])), ["rule.cmd"]);
+    let (code, ci) = repo.on(TODAY, &["check", "--ci"]);
+    assert_eq!(code, Some(1), "{ci:#}");
+    assert!(summary(&ci).contains("rule.cmd fails the check"), "{ci:#}");
+    let map = repo.wh(&[]);
+    assert_eq!(
+        map["data"]["current"]["header"]["counts"]["unproven_must"], 1,
+        "{map:#}"
+    );
+    let adopted = repo.ok(&[&["change"], &ALLOWANCE[..]].concat());
+    assert_eq!(adopted["data"]["adopted"], json!(["rule.cmd"]));
+    repo.commit("allow it");
+    assert_eq!(repo.on(TODAY, &["check", "--ci"]).0, Some(0));
+}
+
+#[test]
+fn a_starter_rule_no_example_proves_blocks_unproven_for_the_review_period() {
+    let allowance = json!({
+        "until": "2027-01-27",
+        "reason": "a starter rule; prove it with a flag and a pass fixture",
+    });
+    let manifest = |repo: &Repo| {
+        std::fs::write(
+            repo.root.join("Cargo.toml"),
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("manifest");
+        repo.commit("manifest");
+    };
+    for (id, args) in [
+        (
+            "rule.prove-it-works",
+            &["init", "--action", "agree", "--starter", "all"][..],
+        ),
+        ("rule.rust-tests-pass", &["change", "--import-pack", "rust"]),
+    ] {
+        let repo = Repo::new();
+        manifest(&repo);
+        let drafted = repo.ok(args);
+        assert_eq!(repo.rule(id)["strength"], "must", "{drafted:#}");
+        assert_eq!(repo.rule(id)["proof_allowance"], allowance);
+        assert_eq!(
+            summary(&drafted)
+                .matches("may block unproven until 2027-01-27 (a starter rule; prove it with a flag and a pass fixture).")
+                .count(),
+            1,
+            "{drafted:#}"
+        );
+        repo.ok(&["change", "--accept"]);
+    }
+}
+
+#[test]
+fn accepting_a_hand_edit_that_leaves_a_rule_must_without_proof_is_refused() {
+    let head = |repo: &Repo| {
+        let output = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repo.root)
+            .output()
+            .expect("git");
+        String::from_utf8(output.stdout).expect("utf-8")
+    };
+    let write = |repo: &Repo, edit: &dyn Fn(&mut Value)| {
+        let mut book = repo.book();
+        edit(&mut book["rules"][0]);
+        std::fs::write(
+            repo.root.join("whetstone/rulebook.json"),
+            serde_json::to_vec_pretty(&book).expect("JSON"),
+        )
+        .expect("write");
+    };
+    let refused = |repo: &Repo, id: &str| {
+        let before = (head(repo), repo.text());
+        let response = repo.wh(&["change", "--accept"]);
+        assert_eq!(response["state"], "needs_input", "{response:#}");
+        let said = summary(&response);
+        assert!(
+            said.contains(id) && said.contains("nothing was committed"),
+            "{said}"
+        );
+        assert!(said.contains("--unproven-until"), "{said}");
+        let question = response["blocking_questions"][0].as_str().expect("one");
+        assert!(question.contains("Prove it: wh change"), "{question}");
+        assert_eq!((head(repo), repo.text()), before);
+    };
+
+    // Promoted by hand, then allowed by the command it names.
+    let repo = Repo::new();
+    repo.hand_write("rule.edited", json!({"strength": "should"}));
+    repo.commit("rules");
+    write(&repo, &|rule| rule["strength"] = json!("must"));
+    refused(&repo, "rule.edited");
+    repo.ok(&rule_flags("rule.edited", &ALLOWANCE));
+    repo.ok(&["change", "--accept"]);
+
+    // Stripped of its examples by hand.
+    let repo = Repo::new();
+    repo.ok(&dbg_rule(
+        "must",
+        &[&FLAG[..], &["--pass-example", "fn f() {}"]].concat(),
+    ));
+    repo.commit("rules");
+    write(&repo, &|rule| {
+        rule.as_object_mut().expect("rule").remove("examples");
+    });
+    refused(&repo, "rule.no-dbg");
+
+    // Added by hand. One the last commit already held so holds nothing up.
+    let repo = Repo::with_unproven();
+    repo.ok(&["change", "--kind", "mission", "--content", "Ship well."]);
+    repo.ok(&["change", "--accept"]);
+    repo.hand_write("rule.added", json!({}));
+    refused(&repo, "rule.added");
+}
+
+#[test]
+fn the_printed_drop_and_renew_commands_work_on_a_must_rule_without_proof() {
+    let repo = Repo::new();
+    repo.hand_write(
+        "rule.bare",
+        json!({"exclude": [{"glob": "gen/**", "reason": "Generated.", "until": "2026-12-27"}, "old/**"]}),
+    );
+    repo.commit("rules");
+    let view = repo.wh(&["explain", "decisions"]);
+    let commands = &view["data"]["decisions"][0]["commands"];
+    for outcome in ["renew_exclusions", "drop_exclusions"] {
+        let command = commands[outcome]
+            .as_str()
+            .unwrap_or_else(|| panic!("no {outcome}: {view:#}"));
+        let written = repo.shell(command);
+        assert_eq!(written["state"], "success", "{command}: {written:#}");
+        assert_ne!(repo.rule("rule.bare")["exclude"][0]["until"], "2026-12-27");
+        repo.ok(&["change", "--withdraw"]);
+    }
+}
+
+#[test]
+fn the_fixtures_check_offers_a_rubric_no_fixture_flags() {
+    let repo = Repo::new();
+    let criterion = |question: &str| {
+        json!({"question": question, "examples": [
+            {"input": "good", "expected": "pass", "reason": "Yes."},
+            {"input": "bad", "expected": "flag", "reason": "No."}
+        ]})
+    };
+    repo.hand_write(
+        "rule.names",
+        json!({"strength": "should", "enforcer": {"kind": "rubric", "scope": "the diff",
+            "criteria": [criterion("One?"), criterion("Two?"), criterion("Three?")]}}),
+    );
+    repo.commit("rules");
+    let (_, response) = repo.on(TODAY, &["check", "--fixtures"]);
+    let text = response.to_string();
+    assert!(!text.contains("--flag-fixture"), "{response:#}");
+    assert!(
+        text.contains("its criteria carry its examples"),
+        "{response:#}"
+    );
+}
+
+#[test]
+fn the_refusal_names_only_the_example_that_is_missing() {
+    let repo = Repo::new();
+    let refused = repo.wh(&dbg_rule("must", &FLAG));
+    let question = refused["blocking_questions"][0].as_str().expect("one");
+    for said in [summary(&refused), question] {
+        assert!(said.contains("a pass example"), "{said}");
+        assert!(!said.contains("a flag and a pass"), "{said}");
+    }
+}
+
+#[test]
+fn ci_annotates_each_must_rule_that_fails_for_lack_of_proof() {
+    let repo = Repo::with_unproven();
+    repo.hand_write("rule.cmd", prose("must"));
+    repo.commit("more");
+    let annotated = |args: &[&str]| {
+        let output = repo.run_on(TODAY, &[args, &["--format", "annotations"]].concat());
+        String::from_utf8(output.stdout).expect("utf-8")
+    };
+    let said = annotated(&["check", "--ci"]);
+    let errors = said
+        .lines()
+        .filter(|line| line.starts_with("::error"))
+        .collect::<Vec<_>>();
+    assert_eq!(errors.len(), 2, "{said}");
+    for (error, id) in errors.iter().zip(["rule.bare", "rule.cmd"]) {
+        let at = repo
+            .text()
+            .lines()
+            .position(|line| line.contains(&format!("\"id\": \"{id}\"")))
+            .expect("the rule's line")
+            + 1;
+        assert!(
+            error.starts_with(&format!(
+                "::error file=whetstone/rulebook.json,line={at},title={id}"
+            )),
+            "{error}"
+        );
+        assert!(error.contains("Prove it: wh change"), "{error}");
+    }
+    assert!(!said.contains("whetstone/policy failed:"), "{said}");
+    // Nothing fails a check outside CI for it, so nothing is annotated.
+    assert!(!annotated(&["check"]).contains("::error"));
+}
+
+#[test]
+fn a_reason_of_two_lines_is_refused_in_a_sentence() {
+    let repo = Repo::new();
+    repo.ok(&dbg_rule("should", &[]));
+    let two = "two\nlines";
+    for flags in [
+        &["--unproven-until", "2027-01-31", "--unproven-reason", two][..],
+        &["--exclude", "gen/**", "--exclude-reason", two],
+        &["--review-by", "2027-06-01", "--review-reason", two],
+    ] {
+        let flags = if flags[0] == "--unproven-until" {
+            [&["--strength", "must"], flags].concat()
+        } else {
+            flags.to_vec()
+        };
+        let output = repo.run_on(TODAY, &[edit(&flags), vec!["--json"]].concat());
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!output.status.success(), "{said}");
+        assert!(said.contains("one line"), "{said}");
+        assert!(!said.contains("InvalidField"), "{said}");
+    }
+    let bulk = Repo::with_unproven().wh(&[
+        "change",
+        "--unproven-until",
+        "2027-01-31",
+        "--unproven-reason",
+        two,
+    ]);
+    assert_eq!(bulk["state"], "needs_input", "{bulk:#}");
+    assert!(!bulk.to_string().contains("InvalidField"), "{bulk:#}");
 }

@@ -193,9 +193,17 @@ impl RubricFacts {
         }
         for left in &self.graduated {
             lines.push(format!(
-                "Graduated to {}: {}",
+                "Graduated to {}: {}{}",
                 left.rule.as_str(),
-                left.question
+                left.question,
+                match left.anchors_carried {
+                    None => String::new(),
+                    Some(0) => " (no anchor carried; replaced on a person's word)".into(),
+                    Some(count) => format!(
+                        " ({} carried)",
+                        crate::retire::counted(count as usize, "anchor", "anchors")
+                    ),
+                }
             ));
         }
         lines

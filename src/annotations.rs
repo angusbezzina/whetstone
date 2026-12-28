@@ -8,7 +8,8 @@
 //! annotated without one. A must rule that flags only outside the change
 //! still fails the check, so its flags there get one annotation without a
 //! file that names where they are. A gate that listed only its first flags
-//! gets one more annotation saying how many were left out.
+//! gets one more annotation saying how many were left out. In CI, a must rule
+//! that fails the check for lack of proof gets one on the rulebook.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -16,9 +17,11 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::rulebook::RULEBOOK_PATH;
+
 /// The workflow commands for the failed and unknown gates in a check's
-/// envelope data.
-pub fn render(project_root: &Path, data: &Value, base: Option<&str>) -> String {
+/// envelope data and, with `ci`, for the must rules that lack proof.
+pub fn render(project_root: &Path, data: &Value, base: Option<&str>, ci: bool) -> String {
     let changed = base.and_then(|base| changed_lines(project_root, base));
     let mut out = String::new();
     for gate in data
@@ -115,14 +118,51 @@ pub fn render(project_root: &Path, data: &Value, base: Option<&str>) -> String {
             command(&mut out, level, None, &title, &note, id);
         }
     }
-    fixtures(&mut out, data);
+    let owing = if ci { owing_proof(data) } else { Vec::new() };
+    fixtures(&mut out, data, &owing);
+    let line = crate::service::check::proofs::line_finder(project_root);
+    for rule in owing {
+        let id = text(rule, "id");
+        let allowance = match rule["allowance"]["until"].as_str() {
+            Some(until) => format!("its allowance ended {until}"),
+            None => "it has no allowance".to_string(),
+        };
+        let note = format!(
+            "No flag and pass example its enforcer can run proves this must rule, and {allowance}, so it fails the check. Prove it: {}",
+            text(rule, "prove")
+        );
+        command(
+            &mut out,
+            "error",
+            Some((RULEBOOK_PATH.to_string(), line(id).max(1))),
+            &format!("{id}: not proven"),
+            &note,
+            id,
+        );
+    }
     out
+}
+
+fn text<'a>(value: &'a Value, field: &str) -> &'a str {
+    value[field].as_str().unwrap_or_default()
+}
+
+/// The must rules without proof that no allowance covers today, which fail
+/// a CI check by themselves.
+fn owing_proof(data: &Value) -> Vec<&Value> {
+    data["unproven_must"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|rule| rule["allowance"].is_null() || rule["expired"] == true)
+        .collect()
 }
 
 /// A rule's fixtures that did not prove it, on the rulebook line that names
 /// the rule: `::error` for a must rule
-/// whose fixture failed or reached no verdict, `::warning` otherwise.
-fn fixtures(out: &mut String, data: &Value) {
+/// whose fixture failed or reached no verdict, `::warning` otherwise. The
+/// rules `owing` proof have an annotation of their own.
+fn fixtures(out: &mut String, data: &Value, owing: &[&Value]) {
     let gates = data
         .pointer("/fixtures/gates")
         .and_then(Value::as_array)
@@ -133,7 +173,7 @@ fn fixtures(out: &mut String, data: &Value) {
             .get("proof")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if proof == "proven" {
+        if proof == "proven" || owing.iter().any(|rule| rule["id"] == gate["id"]) {
             continue;
         }
         let must = matches!(
@@ -284,7 +324,7 @@ mod tests {
             {"id": "rule.ok", "name": "Fine", "strength": "must", "state": "pass", "failures": []}
         ]});
         assert_eq!(
-            render(temp.path(), &data, None),
+            render(temp.path(), &data, None, false),
             "::error file=src/a.rs,line=2,title=rule.must%3A No unwrap%2C ever::x.unwrap() (wh explain rule.must)\n\
              ::warning file=src/a.rs,line=1,title=rule.should%3A Short files::100%25 too long (wh explain rule.should)\n\
              ::error title=rule.repo%3A Tests pass::failed (wh explain rule.repo)\n"
@@ -302,7 +342,7 @@ mod tests {
             {"id": "rule.ok", "name": "Fine", "strength": "must", "state": "pass", "summary": "Passed.", "failures": []}
         ]});
         assert_eq!(
-            render(temp.path(), &data, None),
+            render(temp.path(), &data, None, false),
             "::error title=rule.desktop%3A Buttons are named::The rule reached no verdict, which is not a pass: The command could not reach a verdict (exit 69): PERM_DENIED (wh explain rule.desktop)\n\
              ::warning title=rule.soft%3A Soft::The rule reached no verdict, which is not a pass: The gate timed out after 900s; a timeout is not a result. (wh explain rule.soft)\n"
         );
@@ -347,7 +387,7 @@ mod tests {
              "failures": [{"location": "src/old.rs:1", "message": "long"}]}
         ]});
         assert_eq!(
-            render(root, &data, Some("HEAD")),
+            render(root, &data, Some("HEAD"), false),
             "::error file=src/a.rs,line=3,title=rule.must%3A No unwrap::in the change (wh explain rule.must)\n\
              ::error title=rule.must%3A No unwrap::2 flag(s) of this must rule are on lines this change did not touch, and they still fail the check: src/a.rs:1, src/old.rs:1. (wh explain rule.must)\n"
         );
