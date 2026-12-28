@@ -537,6 +537,8 @@ mod tests {
             schema: crate::domain::RULE_SCHEMA_V2.into(),
             tolerated: None,
             proof_allowance: None,
+            review_by: None,
+            review_note: None,
             campaign: None,
             statement: expanded.statement.clone(),
             rationale: expanded.rationale.clone(),

@@ -718,6 +718,10 @@ fn every_enforcer_kind_is_drafted_previewed_and_edited_with_flags_only() {
             .as_object_mut()
             .expect("rule")
             .remove("proof_allowance");
+        // A rule that no longer blocks is on trial from the day it stops.
+        let review_by = after["review_by"].as_str().expect("a review date");
+        assert!(review_by.parse::<whetstone::date::Date>().is_ok());
+        expected["review_by"] = json!(review_by);
         assert_eq!(after, expected, "{id}: only the strength changed");
     }
     let script = repo.rulebook()["rules"]

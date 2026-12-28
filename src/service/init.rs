@@ -234,6 +234,7 @@ fn agree(
         retired: Vec::new(),
         require_served: false,
         defaults: Default::default(),
+        review_days: None,
         revision: Revision::Uncommitted,
     });
     let mut drafted = Vec::new();
@@ -349,6 +350,10 @@ fn agree(
         after.retired.retain(|entry| entry.id != id);
         after.principles.push(PrincipleEntry { id, principle });
     }
+    let review_by = match crate::date::Date::today() {
+        Ok(today) => today.plus_days(after.review_period()),
+        Err(error) => return unknown_response("init", request_id, error),
+    };
     let starters = crate::starter::starters(root);
     let wanted = |id: &str| {
         request
@@ -378,7 +383,10 @@ fn agree(
     for starter in starters.into_iter().filter(|starter| wanted(starter.id)) {
         let entry = RecordId::new(starter.id)
             .map_err(|error| error.to_string())
-            .and_then(|id| RuleEntry::new(id, starter.rule).map_err(|error| error.to_string()));
+            .and_then(|id| {
+                RuleEntry::new(id, starter.rule.to_decide_by(review_by))
+                    .map_err(|error| error.to_string())
+            });
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => return unknown_response("init", request_id, error),

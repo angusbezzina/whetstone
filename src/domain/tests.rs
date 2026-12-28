@@ -5,6 +5,8 @@ fn rule(enforcer: Enforcer) -> Rule {
         schema: RULE_SCHEMA_V2.into(),
         tolerated: None,
         proof_allowance: None,
+        review_by: None,
+        review_note: None,
         campaign: None,
         statement: "No raw colours".into(),
         rationale: "The design system owns colour".into(),

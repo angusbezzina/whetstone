@@ -55,6 +55,12 @@
               "description": "What a rule that names no `when_flagged.priority` takes."
             }
           }
+        },
+        "review_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365,
+          "description": "The days wh change gives a new should or tolerate rule, or a must rule made one, before a decision is owed; 30 when absent. A `wh` released before it refuses a rulebook that has it."
         }
       },
       "description": "What a rule inherits when it does not say what happens to its flags itself: a rule's own value, then this, then the built-in one (discuss, flagged_lines_only, 2). Left out when empty. A `wh` released before `when_flagged` refuses a rulebook that has it or a rule's `when_flagged`."
@@ -270,6 +276,17 @@
         },
         "proof_allowance": {
           "$ref": "#/$defs/proof_allowance"
+        },
+        "review_by": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "For a should or tolerate rule, and never for a must rule: the date, written YYYY-MM-DD, after which someone owes a decision on it (promote, tighten, extend or retire). It never changes a check's verdict. A `wh` released before it refuses a rule that has it."
+        },
+        "review_note": {
+          "$ref": "#/$defs/nonempty",
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$",
+          "description": "One line of at most 200 bytes: why review_by was last moved later. Never on a must rule."
         },
         "source": {
           "$ref": "#/$defs/rule_source"

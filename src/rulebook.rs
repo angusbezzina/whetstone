@@ -17,11 +17,12 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::date::Date;
 use crate::domain::{
     Campaign, CampaignStatus, Category, ContentDigest, DomainError, Enforcer, FlagDefaults,
     Measure, Principle, PrincipleSource, ProofAllowance, Purpose, RecordId, Resolved, Rule,
     RuleExample, RuleMode, RuleSource, RuleSourceKind, Strength, WhenFlagged, YieldsTo,
-    RULE_SCHEMA_V2,
+    DEFAULT_REVIEW_DAYS, MAX_REVIEW_DAYS, RULE_SCHEMA_V2,
 };
 
 pub const RULEBOOK_SCHEMA: &str = "whetstone.rulebook.v1";
@@ -46,6 +47,9 @@ pub struct Rulebook {
     /// What a rule that names no `when_flagged` value of its own inherits
     /// (`defaults.when_flagged` in the file).
     pub defaults: FlagDefaults,
+    /// Days a new should or tolerate rule has before a decision is owed
+    /// (`defaults.review_days` in the file).
+    pub review_days: Option<u32>,
     pub revision: Revision,
 }
 
@@ -123,6 +127,12 @@ impl Rulebook {
     /// What happens to a rule's flags under this rulebook's defaults.
     pub fn when_flagged(&self, rule: &Rule) -> Resolved {
         rule.resolved(&self.defaults)
+    }
+
+    /// Days from the day a should or tolerate rule is written, or its review
+    /// date is extended, to the day it is to be decided by.
+    pub fn review_period(&self) -> u32 {
+        self.review_days.unwrap_or(DEFAULT_REVIEW_DAYS)
     }
 
     /// The principle a rule serves: the one its source names, as the record
@@ -342,11 +352,13 @@ struct RulebookFile {
 struct DefaultsFile {
     #[serde(default, skip_serializing_if = "FlagDefaults::is_empty")]
     when_flagged: FlagDefaults,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_days: Option<u32>,
 }
 
 impl DefaultsFile {
     fn is_empty(&self) -> bool {
-        self.when_flagged.is_empty()
+        self.when_flagged.is_empty() && self.review_days.is_none()
     }
 }
 
@@ -431,6 +443,10 @@ struct RuleFile {
     examples: Vec<RuleExample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     proof_allowance: Option<ProofAllowance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_by: Option<Date>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_note: Option<String>,
     source: RuleSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     campaign: Option<RecordId>,
@@ -457,6 +473,8 @@ impl RuleFile {
             enforcer: self.enforcer,
             examples: self.examples,
             proof_allowance: self.proof_allowance,
+            review_by: self.review_by,
+            review_note: self.review_note,
             source: self.source,
             campaign: self.campaign,
             paths: self.paths,
@@ -476,6 +494,8 @@ impl RuleFile {
             enforcer: rule.enforcer.clone(),
             examples: rule.examples.clone(),
             proof_allowance: rule.proof_allowance.clone(),
+            review_by: rule.review_by,
+            review_note: rule.review_note.clone(),
             source: rule.source.clone(),
             campaign: rule.campaign.clone(),
             paths: rule.paths.clone(),
@@ -682,6 +702,12 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
     defaults
         .validate()
         .map_err(|error| RulebookError::Invalid(domain_message(&error)))?;
+    let review_days = file.defaults.review_days;
+    if review_days.is_some_and(|days| !(1..=MAX_REVIEW_DAYS).contains(&days)) {
+        return Err(RulebookError::Invalid(format!(
+            "defaults.review_days is a whole number from 1 to {MAX_REVIEW_DAYS}"
+        )));
+    }
     let mut rules = Vec::with_capacity(file.rules.len());
     for (index, entry) in file.rules.into_iter().enumerate() {
         let field = format!("rules[{index}]");
@@ -723,6 +749,7 @@ pub fn parse(text: &str, revision: Revision) -> Result<Rulebook, RulebookError> 
         retired: file.retired,
         require_served: file.require_served,
         defaults,
+        review_days,
         revision,
     })
 }
@@ -787,13 +814,18 @@ pub fn render(book: &Rulebook) -> Result<String, RulebookError> {
 
 /// One entry as the file holds it: a principle, rule or campaign by id, a
 /// category as `category:<id>`, the purpose under `purpose` (or its old
-/// name, `mission`), or `defaults.when_flagged` under `defaults`.
+/// name, `mission`), or what `defaults.when_flagged` and
+/// `defaults.review_days` hold under `defaults`.
 pub fn entry(book: &Rulebook, id: &str) -> Option<Value> {
     if id == "purpose" || id == "mission" {
         return to_json(book).ok().map(|value| value["purpose"].clone());
     }
     if id == "defaults" {
-        return serde_json::to_value(book.defaults).ok();
+        let mut value = serde_json::to_value(book.defaults).ok()?;
+        if let Some(days) = book.review_days {
+            value["review_days"] = days.into();
+        }
+        return Some(value);
     }
     if let Some(category) = id.strip_prefix("category:") {
         return book
@@ -843,6 +875,7 @@ fn to_json(book: &Rulebook) -> Result<Value, RulebookError> {
         },
         defaults: DefaultsFile {
             when_flagged: book.defaults,
+            review_days: book.review_days,
         },
         campaigns,
         categories,

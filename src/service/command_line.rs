@@ -322,6 +322,19 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
         }
         None => {}
     }
+    if let Some(date) = fields.review_by {
+        args.extend(["--review-by".into(), date.to_string()]);
+    }
+    if let Some(reason) = &fields.review_note {
+        args.extend(["--review-reason".into(), quote(reason)]);
+    }
+    if let Some(days) = fields.review_days {
+        args.push("--review-days".into());
+        args.push(
+            days.held()
+                .map_or_else(|| "default".to_string(), |days| days.to_string()),
+        );
+    }
     Some(())
 }
 

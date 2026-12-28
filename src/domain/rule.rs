@@ -252,7 +252,17 @@ pub struct RuleExample {
     pub fixture: Option<String>,
 }
 
-const MAX_ALLOWANCE_REASON: usize = 200;
+const MAX_REASON: usize = 200;
+
+/// Days from the day a should or tolerate rule is written to the day it is
+/// to be decided by, when the rulebook names none.
+pub const DEFAULT_REVIEW_DAYS: u32 = 30;
+pub const MAX_REVIEW_DAYS: u32 = 365;
+
+/// Whether `reason` is one line of text, at most 200 bytes.
+fn one_line(reason: &str) -> bool {
+    !reason.trim().is_empty() && reason.len() <= MAX_REASON && !reason.contains(['\n', '\r'])
+}
 
 /// A must rule's leave to block without proof: until when, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,11 +285,7 @@ impl ProofAllowance {
     }
 
     fn validate(&self) -> Result<(), DomainError> {
-        let reason = self.reason.trim();
-        if reason.is_empty()
-            || self.reason.len() > MAX_ALLOWANCE_REASON
-            || self.reason.contains(['\n', '\r'])
-        {
+        if !one_line(&self.reason) {
             return Err(DomainError::InvalidField(
                 "a proof_allowance reason is one line of at most 200 bytes",
             ));
@@ -878,6 +884,13 @@ pub struct Rule {
     /// For a must rule: how long it may block before its examples prove it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof_allowance: Option<ProofAllowance>,
+    /// For a should or tolerate rule: the last day before a person owes it a
+    /// decision (promote, tighten, extend or retire).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_by: Option<Date>,
+    /// Why `review_by` was last moved later, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_note: Option<String>,
     pub source: RuleSource,
     /// The campaign the rule serves: one the rulebook holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -974,6 +987,22 @@ impl Rule {
             }
             allowance.validate()?;
         }
+        if self.strength == Strength::Must
+            && (self.review_by.is_some() || self.review_note.is_some())
+        {
+            return Err(DomainError::InvalidField(
+                "a must rule carries no review_by and no review_note",
+            ));
+        }
+        if self
+            .review_note
+            .as_deref()
+            .is_some_and(|note| !one_line(note))
+        {
+            return Err(DomainError::InvalidField(
+                "a review_note is one line of at most 200 bytes",
+            ));
+        }
         if self.examples.len() > MAX_RULE_EXAMPLES {
             return Err(DomainError::InvalidField("a rule has at most 32 examples"));
         }
@@ -1044,6 +1073,22 @@ impl Rule {
                 .proof_allowance
                 .as_ref()
                 .map_or(true, |allowance| allowance.expired(today))
+    }
+
+    /// This rule, to be decided by `date` unless it is must or already has
+    /// a date.
+    pub fn to_decide_by(mut self, date: Date) -> Self {
+        if self.strength != Strength::Must {
+            self.review_by.get_or_insert(date);
+        }
+        self
+    }
+
+    /// Days since the rule's review date, when that day is past.
+    pub fn review_overdue(&self, today: Date) -> Option<i64> {
+        self.review_by
+            .map(|date| today.days_since(date))
+            .filter(|days| *days > 0)
     }
 
     /// Whether this rule applies to a repository-relative path: one its

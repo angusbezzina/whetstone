@@ -174,6 +174,10 @@ pub(super) fn compile(
         Ok(allowance) => allowance,
         Err(question) => return needs(request_id, question),
     };
+    let review_by = match Date::today() {
+        Ok(today) => today.plus_days(book.review_period()),
+        Err(question) => return needs(request_id, question),
+    };
     let mut after = book.clone();
     let mut taken = BTreeSet::new();
     let mut tallies = inputs.iter().map(|_| Tally::default()).collect::<Vec<_>>();
@@ -276,7 +280,8 @@ pub(super) fn compile(
         let rule = Rule {
             proof_allowance: allowance.clone().filter(|_| rule.lacks_proof()),
             ..rule
-        };
+        }
+        .to_decide_by(review_by);
         let report = crate::probe::probe(layout, &id, &rule);
         let summary = json!({
             "file": origin.label,
@@ -749,6 +754,8 @@ fn rule_of(candidate: &Candidate, enforcer: Enforcer, origin: &Origin) -> Rule {
         schema: RULE_SCHEMA_V2.into(),
         tolerated: None,
         proof_allowance: None,
+        review_by: None,
+        review_note: None,
         campaign: None,
         statement: statement.clone(),
         rationale: match origin.kind {

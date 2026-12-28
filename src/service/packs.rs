@@ -529,6 +529,8 @@ fn starter_rule(
         schema: RULE_SCHEMA_V2.into(),
         tolerated: None,
         proof_allowance: None,
+        review_by: None,
+        review_note: None,
         campaign: None,
         statement: statement.into(),
         rationale: rationale.into(),

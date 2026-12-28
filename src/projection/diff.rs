@@ -44,6 +44,8 @@ const FIELD_ORDER: &[&str] = &[
     "mode",
     "examples",
     "proof_allowance",
+    "review_by",
+    "review_note",
     "source",
     "when_flagged.agents_may",
     "when_flagged.edit_budget",
@@ -283,6 +285,29 @@ pub fn diff(before: Option<&Value>, after: &Value) -> Vec<EntryChange> {
             reason: None,
         });
     }
+    let review_days = |book: Option<&Value>| {
+        book.and_then(|book| book["defaults"]["review_days"].as_u64())
+            .map(|days| days.to_string())
+    };
+    if review_days(before) != review_days(Some(after)) {
+        let field = FieldChange {
+            field: "review_days".into(),
+            before: review_days(before),
+            after: review_days(Some(after)),
+        };
+        // One entry says what changed in the defaults.
+        match changes.last_mut().filter(|change| change.id == "defaults") {
+            Some(change) => change.fields.push(field),
+            None => changes.push(EntryChange {
+                kind: "setting",
+                id: "defaults".into(),
+                action: "changed",
+                title: "How long a new should or tolerate rule has before a decision is owed (defaults.review_days)".into(),
+                fields: vec![field],
+                reason: None,
+            }),
+        }
+    }
     if strict(before) != strict(Some(after)) {
         changes.push(EntryChange {
             kind: "setting",
@@ -358,6 +383,9 @@ pub fn field_label(field: &str) -> &str {
         "mode" => "mode",
         "examples" => "examples",
         "proof_allowance" => "leave to block unproven",
+        "review_by" => "review date",
+        "review_note" => "reason the review date moved",
+        "review_days" => "days before a decision is owed",
         "source" => "source",
         "when_flagged.agents_may" => "when flagged: agents may",
         "when_flagged.edit_budget" => "when flagged: edit budget",

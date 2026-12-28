@@ -481,6 +481,10 @@ pub(super) fn import(
         Ok(allowance) => allowance,
         Err(question) => return needs(request_id, question),
     };
+    let review_by = match Date::today() {
+        Ok(today) => today.plus_days(book.review_period()),
+        Err(question) => return needs(request_id, question),
+    };
     let mut candidates = Vec::new();
     for packed in &pack.rules {
         let mut rule = packed.rule.clone();
@@ -519,8 +523,12 @@ pub(super) fn import(
                 prose: None,
             },
         };
-        // An allowance is this repository's to give, never the pack's.
+        // An allowance and a review date are this repository's to give,
+        // never the pack's.
         rule.proof_allowance = allowance.clone().filter(|_| rule.lacks_proof());
+        rule.review_by = None;
+        rule.review_note = None;
+        rule = rule.to_decide_by(review_by);
         let id = RecordId::new(packed.id.as_str()).ok();
         let held_here = held(&packed.id);
         let conflicts = packed

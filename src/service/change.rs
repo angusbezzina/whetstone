@@ -1068,6 +1068,16 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
             .as_deref()
             .and_then(|fields| fields.proof_allowance.as_ref())
             .map(|allowance| format!("\0unproven {allowance:?}")),
+        request
+            .rule
+            .as_deref()
+            .filter(|fields| fields.review_by.is_some() || fields.review_days.is_some())
+            .map(|fields| {
+                format!(
+                    "\0review {:?} {:?} {:?}",
+                    fields.review_by, fields.review_note, fields.review_days
+                )
+            }),
         request.source_prose.as_ref().map(|spec| format!("\0source-prose {spec}")),
         request.with_scripts.then(|| "\0with-scripts".to_string()),
     ]
@@ -1214,10 +1224,12 @@ fn unvalidated(request_id: String, probes: &[Probed]) -> ServiceResponse {
 }
 
 /// Whether two versions of a rule differ in nothing but its proof
-/// allowance, which no example or enforcer reads.
-fn same_but_allowance(old: &Rule, new: &Rule) -> bool {
+/// allowance and its review date, which no example or enforcer reads.
+fn same_but_dates(old: &Rule, new: &Rule) -> bool {
     *old == Rule {
         proof_allowance: old.proof_allowance.clone(),
+        review_by: old.review_by,
+        review_note: old.review_note.clone(),
         ..new.clone()
     }
 }
@@ -1237,7 +1249,7 @@ fn unproven_must<'a>(root: &Path, after: &'a Rulebook, today: Date) -> Vec<&'a R
                     old.id == entry.id
                         && (old.digest == entry.digest
                             || (entry.rule.proof_allowance.is_none()
-                                && same_but_allowance(&old.rule, &entry.rule)))
+                                && same_but_dates(&old.rule, &entry.rule)))
                 })
             })
         })
@@ -1338,7 +1350,7 @@ fn blocks_unproven(
 }
 
 /// Run the fixtures of every rule `after` adds or changes (beyond its proof
-/// allowance): AST examples in memory, command
+/// allowance and review date): AST examples in memory, command
 /// fixtures in a scratch directory.
 pub(super) fn fixtures_changed(root: &Path, after: &Rulebook) -> Vec<FixtureReport> {
     let before = rulebook::load(root).ok();
@@ -1352,7 +1364,7 @@ pub(super) fn fixtures_changed(root: &Path, after: &Rulebook) -> Vec<FixtureRepo
             !before.as_ref().is_some_and(|book| {
                 book.rules
                     .iter()
-                    .any(|old| old.id == entry.id && same_but_allowance(&old.rule, &entry.rule))
+                    .any(|old| old.id == entry.id && same_but_dates(&old.rule, &entry.rule))
             })
         })
         .map(|entry| crate::proof::run(&layout, &entry.id, &entry.rule, entry.digest.as_str()))
@@ -1834,6 +1846,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             retired: Vec::new(),
             require_served: false,
             defaults: crate::domain::FlagDefaults::default(),
+            review_days: None,
             revision: Revision::Uncommitted,
         },
         (None, _) => {
@@ -1864,9 +1877,10 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             }
             Err(question) => return ask(request_id, question),
         },
-        ChangeKind::Defaults => match defaults_of(request, &after.defaults) {
-            Ok(defaults) => {
+        ChangeKind::Defaults => match defaults_of(request, &after) {
+            Ok((defaults, review_days)) => {
                 after.defaults = defaults;
+                after.review_days = review_days;
                 "defaults".to_string()
             }
             Err(question) => return ask(request_id, question),
@@ -2444,6 +2458,9 @@ fn rule_of(
             ),
             (None, _, _) => return Err(shortest_rule_command(root, request)),
         };
+    if fields.review_days.is_some() {
+        return Err("--review-days sets the rulebook's period: give it with --kind defaults, and one rule's date with --review-by.".into());
+    }
     // Flags (or the page's fields) change only what they name.
     let defined_tolerated = match request.definition.as_deref() {
         Some(ChangeDefinition::Rule { tolerated, .. }) => *tolerated,
@@ -2616,6 +2633,8 @@ fn rule_of(
         enforcer: enforcer.clone(),
         examples: examples.clone(),
         proof_allowance: None,
+        review_by: None,
+        review_note: None,
         source,
         campaign,
         paths: paths.clone(),
@@ -2627,6 +2646,7 @@ fn rule_of(
         proof_allowance: allowance_after(&rule, request, current)?,
         ..rule
     };
+    let rule = reviewed(rule, request, current, book)?;
     // What an agent may do with this rule's flags — and the edit budget it
     // allows — is a person's call: an agent never widens either, by its own
     // value or by dropping one to inherit a wider default. A new rule starts
@@ -2684,16 +2704,78 @@ fn allowance_after(
     Ok(None)
 }
 
-/// The rulebook's defaults after `--kind defaults`: `--agents-may`,
-/// `--edit-budget` and `--priority` change only what they name, and
-/// `default` drops the rulebook's own value for the built-in one.
-fn defaults_of(request: &ChangeRequest, current: &FlagDefaults) -> Result<FlagDefaults, String> {
-    const USAGE: &str = "wh change --kind defaults takes --agents-may, --edit-budget and --priority (each a value, or default to fall back to the built-in one)";
+/// A rule with the review date it holds after an edit: the one given, or
+/// else the one it had. A rule that is new, or that was must, is to be
+/// decided within the rulebook's period; a must rule has nothing to decide;
+/// and a rule held without a date is not given one it did not ask for.
+fn reviewed(
+    rule: Rule,
+    request: &ChangeRequest,
+    current: Option<&Rule>,
+    book: &Rulebook,
+) -> Result<Rule, String> {
+    let fields = request.rule.as_deref();
+    let given = fields.and_then(|fields| fields.review_by);
+    let reason = fields
+        .and_then(|fields| fields.review_note.as_deref())
+        .map(|reason| reason.trim().to_string());
+    if rule.strength == Strength::Must {
+        return if given.is_some() || reason.is_some() {
+            Err("A must rule is already decided, so it has no review date: drop --review-by and --review-reason.".into())
+        } else {
+            Ok(rule)
+        };
+    }
+    if given.is_none() && reason.is_some() {
+        return Err("--review-reason says why --review-by moves a date later: give both.".into());
+    }
+    let trial = current.filter(|rule| rule.strength != Strength::Must);
+    let held = trial.and_then(|rule| rule.review_by);
+    if let (Some(date), Some(held), None) = (given, held, &reason) {
+        if date > held {
+            let request = ChangeRequest {
+                preview: false,
+                ..request.clone()
+            };
+            let command = super::command_line::change_command(&request).unwrap_or_else(|| {
+                format!(
+                    "wh change --kind rule --record-id {} --review-by {date}",
+                    request.record_id.as_deref().unwrap_or("<id>")
+                )
+            });
+            return Err(format!(
+                "Moving the review date later, from {held} to {date}, needs a reason: {command} --review-reason '<why>'"
+            ));
+        }
+    }
+    let rule = Rule {
+        review_by: given.or(held),
+        review_note: reason.or_else(|| trial.and_then(|rule| rule.review_note.clone())),
+        ..rule
+    };
+    Ok(if trial.is_none() {
+        rule.to_decide_by(Date::today()?.plus_days(book.review_period()))
+    } else {
+        rule
+    })
+}
+
+/// The rulebook's `when_flagged` defaults and review period after `--kind
+/// defaults`: `--agents-may`, `--edit-budget`, `--priority` and
+/// `--review-days` change only what they name, and `default` drops the
+/// rulebook's own value for the built-in one.
+fn defaults_of(
+    request: &ChangeRequest,
+    book: &Rulebook,
+) -> Result<(FlagDefaults, Option<u32>), String> {
+    const USAGE: &str = "wh change --kind defaults takes --agents-may, --edit-budget, --priority and --review-days (each a value, or default to fall back to the built-in one)";
+    let current = &book.defaults;
     let fields = request.rule.as_deref().cloned().unwrap_or_default();
     let others = super::RuleFields {
         agents_may: None,
         edit_budget: None,
         priority: None,
+        review_days: None,
         ..fields.clone()
     };
     if !others.is_empty()
@@ -2732,7 +2814,10 @@ fn defaults_of(request: &ChangeRequest, current: &FlagDefaults) -> Result<FlagDe
         };
         widened_by_agent(request, resolve(current), resolve(&defaults))?;
     }
-    Ok(defaults)
+    let review_days = fields
+        .review_days
+        .map_or(book.review_days, crate::domain::OrDefault::held);
+    Ok((defaults, review_days))
 }
 
 /// Refuses an agent's edit that widens what agents may do with a rule's
@@ -3191,6 +3276,9 @@ pub(super) fn changes(before: Option<&Rulebook>, after: &Rulebook) -> Vec<(Strin
             lines.push((format!("retire {id}"), format!(": {}", retired.reason)));
         }
     }
+    if before.defaults != after.defaults || before.review_days != after.review_days {
+        lines.push(("change the defaults".into(), String::new()));
+    }
     if before.require_served != after.require_served {
         lines.push((
             if after.require_served {
@@ -3415,6 +3503,8 @@ fn accept(
                 let mut rule = entry.rule.clone();
                 rule.strength = Strength::Must;
                 rule.tolerated = None;
+                rule.review_by = None;
+                rule.review_note = None;
                 match RuleEntry::new(entry.id.clone(), rule) {
                     Ok(rewritten) => *entry = rewritten,
                     Err(error) => return invalid_change(request_id, &error),

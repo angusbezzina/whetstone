@@ -311,6 +311,13 @@ pub struct RuleFields {
     /// Alone, with no rule named, it goes to every must rule that lacks
     /// proof and has none.
     pub proof_allowance: Option<AllowanceField>,
+    /// The last day before a should or tolerate rule is owed a decision.
+    pub review_by: Option<crate::date::Date>,
+    /// Why `review_by` moves later than the date the rule holds.
+    pub review_note: Option<String>,
+    /// With `--kind defaults` only: the days a new should or tolerate rule
+    /// has before a decision is owed, or `default` for the built-in period.
+    pub review_days: Option<OrDefault<u32>>,
 }
 
 /// An edit's proof allowance: one to hold, or `none` to clear the one held.

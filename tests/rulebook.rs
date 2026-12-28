@@ -182,7 +182,9 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
             "priority": 0,
             "batch": "by-crate",
             "unsure": [{"paths": ["tests/**"], "exclude": ["tests/golden/**"], "matching": "fixture", "reason": "fixtures may flag"}]
-        }
+        },
+        "review_by": "2027-01-31",
+        "review_note": "The count is still falling."
     });
     // Only a must rule holds an allowance, and only a tolerate rule a count.
     let unproven_rule = json!({
@@ -211,7 +213,7 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
     let book = json!({
         "schema": RULEBOOK_SCHEMA,
         "purpose": {"statement": "Ship code people can trust.", "rationale": "Trust is the product."},
-        "defaults": {"when_flagged": {"agents_may": "confirm_first", "edit_budget": "flagged_lines_only", "priority": 3}},
+        "defaults": {"when_flagged": {"agents_may": "confirm_first", "edit_budget": "flagged_lines_only", "priority": 3}, "review_days": 14},
         "campaigns": [{"id": "campaign.green", "statement": "A green tree.", "why": "Red hides news.",
             "status": "retired", "measures": [{"rule": "rule.full", "target": 0}]}],
         "categories": [
@@ -245,6 +247,10 @@ fn the_published_schema_names_exactly_the_fields_the_reader_accepts() {
         .chain(keys(&book["categories"][1]))
         .collect();
     assert_eq!(keys(&defs["category"]["properties"]), category_keys);
+    assert_eq!(
+        keys(&schema["properties"]["defaults"]["properties"]),
+        keys(&book["defaults"])
+    );
     assert_eq!(
         keys(&schema["properties"]["defaults"]["properties"]["when_flagged"]["properties"]),
         keys(&book["defaults"]["when_flagged"])

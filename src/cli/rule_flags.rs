@@ -6,9 +6,11 @@ use std::path::Path;
 
 use clap::{Args, ValueEnum};
 
+use crate::date::Date;
 use crate::domain::{
     AgentReach, CampaignStatus, Criterion, EditBudget, Enforcer, ExampleVerdict, Measure,
     OrDefault, ProofAllowance, RecordId, RuleExample, RuleMode, Strength, Unsure, YieldsTo,
+    MAX_REVIEW_DAYS,
 };
 use crate::service::{
     AllowanceField, BatchField, CriterionExampleAppend, HierarchyFields, RuleFields,
@@ -507,6 +509,56 @@ pub(super) struct RuleFlags {
         help_heading = "Examples"
     )]
     unproven_reason: Option<String>,
+    /// The day by which a should or tolerate rule is to be promoted,
+    /// tightened, extended or retired (YYYY-MM-DD). A new one gets the
+    /// rulebook's period from today without it. Moving a held date later
+    /// needs --review-reason.
+    #[arg(
+        long,
+        value_name = "DATE",
+        value_parser = parse_date,
+        conflicts_with_all = ["accept", "withdraw", "retire", "export_pack", "import_pack", "require_served", "from_text", "from_file", "from_finding"],
+        help_heading = "Review"
+    )]
+    review_by: Option<Date>,
+    /// With --review-by: why the date moves later, in one line.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        requires = "review_by",
+        help_heading = "Review"
+    )]
+    review_reason: Option<String>,
+    /// With --kind defaults: the days a new should or tolerate rule has
+    /// before a decision is owed, 1 to 365 (30 when the rulebook names
+    /// none), or `default`.
+    #[arg(
+        long,
+        value_name = "1-365|default",
+        value_parser = parse_review_days,
+        help_heading = "Review"
+    )]
+    review_days: Option<OrDefault<u32>>,
+}
+
+fn parse_date(value: &str) -> Result<Date, String> {
+    value.trim().parse()
+}
+
+fn parse_review_days(value: &str) -> Result<OrDefault<u32>, String> {
+    if value == "default" {
+        return Ok(OrDefault::DEFAULT);
+    }
+    value
+        .parse()
+        .ok()
+        .filter(|days| (1..=MAX_REVIEW_DAYS).contains(days))
+        .map(OrDefault::Value)
+        .ok_or_else(|| {
+            format!(
+                "a review period is a whole number of days from 1 to {MAX_REVIEW_DAYS}, or default"
+            )
+        })
 }
 
 /// The proof allowance `--unproven-until` and `--unproven-reason` give.
@@ -850,6 +902,9 @@ impl RuleFlags {
             add_criterion_examples: (!add_criterion_examples.is_empty())
                 .then_some(add_criterion_examples),
             proof_allowance,
+            review_by: self.review_by,
+            review_note: self.review_reason,
+            review_days: self.review_days,
         };
         Ok((!fields.is_empty()).then_some(fields))
     }
