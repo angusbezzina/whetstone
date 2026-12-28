@@ -198,7 +198,7 @@
         "last_flagged": { "type": ["object", "null"], "description": "As data.last_flagged of wh explain <rule id>." },
         "retire_candidate": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/retire_candidate" }] },
         "rubric": { "$ref": "#/$defs/rubric_facts" },
-        "history": { "type": "object", "description": "Only with --history, for a rule whose check can be replayed: the report wh check --history gives." }
+        "history": { "type": "object", "description": "Only with --history: the report wh check --history gives, which for a rule that cannot be replayed says why in not_replayable." }
       }
     },
     "rubric_facts": {

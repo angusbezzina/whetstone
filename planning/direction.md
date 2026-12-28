@@ -208,7 +208,8 @@ holds, the gates enforce the principles through the rules.
 Decided by the owner on 2026-12-04, reversing the removal of judgment
 enforcers and the 2026-11-30 ruling that what no checker covers never sits
 in a field. A rule may carry a rubric in place of an enforcer: a scope
-(what of a change it judges) and three to seven criteria, each one question
+(what of a change it judges) and three to seven criteria (fewer once some
+have graduated into hard rules; see The evidence loop), each one question
 answered yes, no or unsure, with pass and flag examples in the example
 shape and when to answer unsure. The guards:
 - a rubric rule never passes and never blocks in Whetstone: `wh check`

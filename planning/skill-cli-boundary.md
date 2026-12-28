@@ -31,20 +31,27 @@ host-specific code. A check's evidence (command output) is written under
   principle from a pack (pstack's or the one distilled from Matt Pocock's
   skills, both compiled into `wh`, or a repository's own, each pinned to a
   version) or the owner's own;
-- `rules`: each with an id, a statement, a rationale, one `strength`
-  (`must`, `should`, `tolerate`), one `enforcer` (mechanical or soft `rubric`),
-  optional labelled `examples`, a `source`, optional `paths` and `exclude`
-  (absent: `**/generated/**`), `mode` (`tree`, or `change`: checked only
-  against a base), what agents may do with its flags (`agents_may`, and
-  `edit_budget`: `flagged_lines_only`, `same_file_mechanical`,
-  `delete_symbol`, `cross_file`; absent means `flagged_lines_only`,
-  person-only widening, invalid on rubric rules; `sweep` and `sweep_scope`,
-  their old names, still read), and how a sweep files them
-  (`sweep_priority`, `sweep_unsure` and `batch`: `by-file`, `by-crate`);
-  each example is `{input, expected: pass|flag, reason}` with an optional
-  `path` (the file the input stands for) and, for a command enforcer, an
-  optional `fixture` (a repository directory the command runs in, by
-  convention `whetstone/fixtures/<rule>/<name>/`);
+- `rules`: each with an id, a statement, a rationale, one `strength` (`must`,
+  `should`, `tolerate`), one `enforcer` (mechanical or soft `rubric`, which may
+  record the criteria that `graduated` and its last `calibration`), optional
+  labelled `examples`, a `source`, optional `paths` and `exclude` (absent:
+  `**/generated/**`; an entry is a glob, or `{glob, reason, until}`),
+  `proof_allowance` on a must rule without proof (`until` and `reason`),
+  `review_by` and `review_note` on a should or tolerate rule, `mode` (`tree`,
+  or `change`: checked only against a base), what agents may do with its flags
+  (`agents_may`, and `edit_budget`: `flagged_lines_only`,
+  `same_file_mechanical`, `delete_symbol`, `cross_file`; absent means
+  `flagged_lines_only`, person-only widening, invalid on rubric rules; `sweep`
+  and `sweep_scope`, their old names, still read), and how a sweep files them
+  (`sweep_priority`, `sweep_unsure` and `batch`: `by-file`, `by-crate`); each
+  example is `{input, expected: pass|flag, reason}` with an optional `path`
+  (the file the input stands for) and, for a command enforcer, an optional
+  `fixture` (a repository directory the command runs in, by convention
+  `whetstone/fixtures/<rule>/<name>/`) and, when a correction added it,
+  `escaped` (the commit it came from, or `patch`);
+- `defaults` (optional): what a rule inherits when it flags
+  (`when_flagged`), and `review_days`, the days a new should or tolerate rule
+  has before a decision is owed (30 when absent);
 - `retired`: the ids taken out of the rulebook, each with its reason;
 - `require_served` (optional, default false): strict mode, under which
   `wh change --accept` refuses a rulebook in which a principle has no rule
@@ -63,7 +70,8 @@ the rule's own enforcer and reports the rule's proof (`proven`, `failing`,
 is parsed in memory; a command example runs in a scratch copy of its
 fixture under `.git/whetstone/`, where the report is kept as evidence for
 the rule's digest and the fixture's. Proof is computed, never stored in
-the file.
+the file. A must rule needs a flag and a pass example: `wh check --ci` and
+`--fixtures` fail on one that has neither them nor a live `proof_allowance`.
 
 ### findings.json
 
@@ -106,6 +114,14 @@ Every command with `--json` returns `whetstone.command-response.v1`
 `--json` never prompts. A failed check's findings each carry a repair route
 and the exact `wh check --rule <id>` that rechecks them, so an agent can
 repair and recheck in a loop without knowing anything else about Whetstone.
+
+A check also names what is owed on the rulebook itself, each list present
+only when it is not empty: `data.unproven_must`, `data.decisions_owed`,
+`data.expired_exclusions` and `data.tolerate_slack`. Only the first can
+change a verdict, under `--ci` and `--fixtures`. A `wh check --ci` that a
+rule's flags fail lists the blocking rules in `data.failed_must`.
+`wh explain decisions` gives the facts and a command per outcome for each
+rule owed a decision (`data.decisions`).
 
 Bare `wh --json` (and `wh dash --json`) carries the rulebook map in
 `data.current`: the same projection the dashboard renders, with each rule's
@@ -174,16 +190,17 @@ and `--ci` scaffolds the workflow:
 2. **Pre-push**: `wh check` for the commits being pushed, against the
    remote's base.
 3. **CI**: the required status `whetstone/policy`, run as
-   `wh check --ci --base <base> --format annotations` so each flag appears
-   as a GitHub annotation beside the code. It enforces the committed
-   rulebook and refuses an uncommitted edit to it. On a push to main, the
-   scaffold (`assets/ci/whetstone.yml`) also runs the sweep and uploads
-   `findings.json` as the `scan-findings` artifact. On a pull request a
-   rubric covers, or that puts a principle's trade-off in play, a step
-   after the check writes the decision brief
-   (`wh explain --base <base> --format markdown`) to the job summary; it
-   needs no added permission, cannot change the status and writes nothing
-   on any other pull request. No comment is posted.
+   `wh check --ci --base <base> --format annotations` so each flag appears as a
+   GitHub annotation beside the code. When it fails on them, it ends with
+   `whetstone/policy failed: <rule id>` lines, one per blocking rule, which the
+   scaffold copies to the job summary so a host can count them. It enforces the
+   committed rulebook and refuses an uncommitted edit to it. On a push to main,
+   the scaffold (`assets/ci/whetstone.yml`) also runs the sweep and uploads
+   `findings.json` as the `scan-findings` artifact. On a pull request a rubric
+   covers, or that puts a principle's trade-off in play, a step after the check
+   writes the decision brief (`wh explain --base <base> --format markdown`) to
+   the job summary; it needs no added permission, cannot change the status and
+   writes nothing on any other pull request. No comment is posted.
 
 The pre-push hook checks exactly what is pushed: it refuses (unknown, with
 the reason) when the pushed commit is not checked out or tracked files have
@@ -205,6 +222,20 @@ the rulebook and the workflow. Whetstone keeps no second trust root.
   ... --definition <json>` drafts an edit to the file;
 - `--serves <principle id>` on a rule change names the principle the rule
   serves (one the rulebook holds) and writes it as the rule's source;
+- `--unproven-until <date> --unproven-reason ...` lets a must rule block
+  before its examples prove it; with no rule named, it covers every must rule
+  that lacks proof. Without it, `wh change` refuses to write such a rule;
+- `--review-by <date>` moves a should or tolerate rule's decision date
+  (`--review-reason ...` when it moves later), and `--kind defaults
+  --review-days <N>` sets the period new rules get;
+- `--exclude <glob>` replaces a rule's exclusions, with `--exclude-reason ...`
+  and `--exclude-until <date>` to say why and until when; `--renew-exclude
+  <glob>` gives one a later last day;
+- `--ratchet` lowers each tolerate rule's count, or that of the rule
+  `--record-id` names, to what its enforcer finds;
+- `--graduate <rubric id>=<N>` moves criterion N of a rubric into the hard
+  rule `--record-id` names, and `--calibration <file>` records a host's
+  measurement on a rubric;
 - `--retire <id> --rationale ...` drafts a retirement, and refuses a
   principle that rules still serve;
 - `--require-served true|false` drafts strict mode on or off;
@@ -232,7 +263,9 @@ the rulebook and the workflow. Whetstone keeps no second trust root.
   and `--map-path <from>=<to>` choose and re-aim what arrives;
 - `--export-pack <file>` writes the committed rules as a rule pack
   (`whetstone.rule-pack.v2`), with `--only <id>`, `--keep-paths <rule id>`,
-  `--include-paths`, `--with-file <path>`, `--pack-name` and `--pack-version`.
+  `--include-paths`, `--with-scripts`, `--with-file <path>`, `--pack-name` and
+  `--pack-version`. A rule that needs a script or fixture file is left out,
+  and named, without `--with-scripts`.
   With `--preview --json` it returns what each rule needs to travel. With
   `--principles`, it writes the rulebook's own principles as a principle pack
   (`whetstone.principle-pack.v1`) instead.
@@ -333,8 +366,9 @@ storing state in `wh`, three additive host-owned schemas live under
   `(rule, rule_digest, commit, judge_model)` with `criteria: [{index,
   reasoning, answer: "yes" | "no" | "unsure"}]` enforcing reasoning-before-verdict
   so hosts can run held-out calibration (Cohen's kappa, flag precision,
-  `unsure` rate, discriminability) whenever a rubric's digest or judge model
-  changes.
+  `unsure` rate, discriminability) whenever a rubric's scope, criteria or judge
+  model change. The judgements stay with the host; a person may commit the counts
+  per criterion on the rubric with `--calibration`.
 - **[guidance-ablation-v1.schema.json](../references/guidance-ablation-v1.schema.json):**
   One blinded ablation of a repository's remaining guidance (the Skill's
   `references/guidance-ablation.md`): the held-out tasks with their rubric and

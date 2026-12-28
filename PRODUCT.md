@@ -29,8 +29,9 @@ The dashboard has to carry four facts from them:
     blocks.
   - **Validation:** **hard check** (one mechanical enforcer: `ast`, `lint`,
     `formatter`, `test`, `validator`, proven by its examples) or **soft
-    rubric** (3 to 7 yes/no criteria with pass/flag examples that a host
-    judges, never proven mechanically and never blocking).
+    rubric** (3 to 7 yes/no criteria, fewer once some have graduated into
+    hard checks, with pass/flag examples that a host judges, never proven
+    mechanically and never blocking).
 - A revision is a commit, and the changelog is the file's Git history.
 - Agents and hosts read the same file via `--json` and `findings.json`.
   `wh dash` is the person's terminal view of the exact same `PageView`.
@@ -92,7 +93,8 @@ The interface is split into three clean layers:
      narrow top/bottom-bordered revolving **`CAMPAIGNS ▸`** ticker directly
      below, and strictly aligned sections with no borders between them:
      **Issues** (`!` health items & white drafts) → **Decisions** (rules past
-     their review date; `Enter` offers promote, tighten, extend and retire)
+     their review date or with an expired exclusion; `Enter` offers promote,
+     tighten, extend and retire, or renew and drop for the exclusion)
      → **Categories** (when `>= 2`
      categories) or **Principles** directly (when `0–1` categories, with
      `✓ 1/1 verified` checkmarks) → **Retired** at the bottom. Changelog is

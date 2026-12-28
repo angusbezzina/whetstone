@@ -58,6 +58,21 @@ and what must not move.
   rules, the principles they serve, the trade-offs and campaigns in play,
   and a bounded fallback for unread paths) behind the envelope's JSON, the
   terminal text and `--format markdown`.
+- **Proof and dates.** `Rule::lacks_proof` in `src/domain/rule.rs` is the
+  one definition of an unproven must rule; `src/service/change.rs` refuses
+  to write one and `src/service/check/proofs.rs` names it and fails CI.
+  `src/date.rs` is the calendar date behind every dated field, and
+  `WH_TODAY` stands in for today in tests.
+- **Decisions and outcomes.** `src/projection/decisions.rs` is the one list
+  of rules owed a decision (`wh check`, `wh explain decisions`, the map and
+  `wh dash` read it) with the command for each outcome;
+  `src/projection/trajectory.rs` holds caught, fought and escapes. In
+  `src/service/check/`, `decisions.rs`, `exclusions.rs` and `slack.rs` add
+  the `Decision owed:`, `Expired:` and `Ratchet:` lines, which never change
+  a verdict. `src/service/ratchet.rs` lowers the counts.
+- **Rubrics.** `src/service/rubric.rs` graduates a criterion and records a
+  calibration; `src/projection/rubric.rs` is what `wh explain <rubric>` says
+  of each criterion.
 - **The agent contract.** `src/contract.rs` is the block `wh init --action
   wire` writes between the `whetstone:agent-contract` markers in a
   repository's `AGENTS.md`. Keep it under 25 lines and true to the commands.
@@ -65,12 +80,13 @@ and what must not move.
   `assets/pstack/principles.json` and `assets/mattpocock/principles.json`,
   loaded by `src/catalogue.rs`. Rule packs, including the built-in rust,
   typescript and python packs, live in `src/service/packs.rs`
-  ([schema](references/rule-pack-v2.schema.json)):
-  `src/service/pack_export.rs` writes one, `src/service/pack_import.rs`
-  reviews and applies one, `src/service/pack_files.rs` holds what a pack may
-  carry and where it may write, and `src/projection/pack.rs` is the plan the
-  page and the CLI share. Reading a pack runs nothing; its commands and files
-  need a person's consent.
+  ([schema](references/rule-pack-v2.schema.json)): `src/service/pack_export.rs`
+  writes one, `src/service/pack_import.rs` reviews and applies one,
+  `src/service/pack_files.rs` holds what a pack may carry and where it may
+  write, and `src/projection/pack.rs` is the plan the page and the CLI share; a
+  rule that needs a script or fixture file is left out without
+  `--with-scripts`. Reading a pack runs nothing; its commands and files need a
+  person's consent.
 - **Hosts.** `action.yml` is the reusable Action. Its hidden runner is
   `wh act` (`src/act.rs`). The Action is a host like any other: it uses only
   the three contracts in

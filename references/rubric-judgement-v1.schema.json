@@ -29,7 +29,7 @@
     "rule_digest": {
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$",
-      "description": "Canonical JSON sha256 digest of the rubric rule evaluated. Re-calibrate whenever `rule_digest` or `judge_model` changes."
+      "description": "Canonical JSON sha256 digest of the rubric rule evaluated. Any edit to the rule changes it; re-calibrate when the scope or a criterion changes (`wh explain <rule id>` then marks the recorded calibration stale) or `judge_model` does."
     },
     "commit": {
       "type": "string",
