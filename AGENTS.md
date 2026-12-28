@@ -101,7 +101,10 @@ versatile, beside three pstack principles, with the trade-offs
 `planning/direction.md` settles as `yields_to` (versatile yields to simple
 and to subtract-before-you-add, and minimize-reader-load to
 prove-it-works); seven must rules, listed below; and one should rubric,
-`rule.contracts-hold`, for review corrections a host judges. The must rules:
+`rule.contracts-hold`, which a host judges. It now holds one criterion, that
+new output stays silent when nothing applies to its reader: three were
+graduated into must rules on 2026-12-28 (the command surface, the contracts
+only added to, and the host-neutral code). The must rules:
 
 - rustfmt, and clippy's `dead_code`;
 - an AST rule against `dbg!`, `todo!` and `unimplemented!`;

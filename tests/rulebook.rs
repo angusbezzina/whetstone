@@ -146,7 +146,13 @@ fn whetstones_own_rulebook_holds_its_owners_judgment() {
     );
     assert!(matches!(
         &rule("rule.contracts-hold").enforcer,
-        Enforcer::Rubric { criteria, .. } if criteria.len() == 4
+        Enforcer::Rubric { criteria, graduated, .. }
+            if criteria.len() == 1
+                && graduated.iter().map(|left| left.rule.as_str()).eq([
+                    "rule.five-command-surface",
+                    "rule.contracts-only-added-to",
+                    "rule.host-neutral-code",
+                ])
     ));
     let digests = book
         .rules

@@ -80,61 +80,13 @@
   "rules": [
     {
       "id": "rule.contracts-hold",
-      "statement": "A change to wh keeps the fixed decisions a reviewer would otherwise have to restate: five commands, contracts only added to, nothing host-specific, silence when nothing applies.",
-      "rationale": "These are the corrections the owner makes in review that no mechanical enforcer can express (planning/direction.md: Public surface, Findings, Hosts); the rubric hands them to whoever changes src/ before review.",
+      "statement": "A change to wh adds no output that speaks when nothing applies to its reader.",
+      "rationale": "This is the correction the owner makes in review that no tool can hold (planning/direction.md: Findings); the rubric hands it to whoever changes src/ before review. The command surface, the added-only contracts and the host-neutral code were criteria here until must rules took them over.",
       "strength": "should",
       "enforcer": {
         "kind": "rubric",
         "scope": "the behaviour a change adds or alters in wh: commands, flags, envelope and findings fields, and printed output",
         "criteria": [
-          {
-            "question": "Does new behaviour enter through one of the five commands (a flag, a wh change request or an envelope field) rather than a new top-level command?",
-            "unsure": "The change only renames internal functions and no command line changes.",
-            "examples": [
-              {
-                "input": "A new wh brief command that prints what wh explain --for already holds.",
-                "expected": "flag",
-                "reason": "The answer is no."
-              },
-              {
-                "input": "wh explain gains --base <ref> to brief a branch — a flag on an existing command.",
-                "expected": "pass",
-                "reason": "The answer is yes."
-              }
-            ]
-          },
-          {
-            "question": "Are fields of the envelope, findings.json and the rulebook only added, with none renamed, removed or given a new meaning?",
-            "unsure": "A field that was never released (added and changed inside one unreleased version).",
-            "examples": [
-              {
-                "input": "data.rules[].chain is replaced by a principle id, breaking a host that read the chain.",
-                "expected": "flag",
-                "reason": "The answer is no."
-              },
-              {
-                "input": "data.principles is added beside data.rules, and every rule keeps its chain.",
-                "expected": "pass",
-                "reason": "The answer is yes."
-              }
-            ]
-          },
-          {
-            "question": "Is wh free of host-specific code: no named agent, editor or CI vendor branch, file or API beyond the scaffolded GitHub workflow and the Action's hidden runner?",
-            "unsure": "A change inside assets/ci or src/act.rs, which are GitHub's by design.",
-            "examples": [
-              {
-                "input": "wh reads CLAUDE_* environment variables to decide what to print.",
-                "expected": "flag",
-                "reason": "The answer is no."
-              },
-              {
-                "input": "The brief is written as Markdown any host can show; the scaffolded workflow appends it to the Job Summary.",
-                "expected": "pass",
-                "reason": "The answer is yes."
-              }
-            ]
-          },
           {
             "question": "Does each new output stay silent when nothing applies to its reader?",
             "unsure": "A summary line that existing tests and hosts already parse.",
@@ -150,6 +102,20 @@
                 "reason": "The answer is yes."
               }
             ]
+          }
+        ],
+        "graduated": [
+          {
+            "question": "Does new behaviour enter through one of the five commands (a flag, a wh change request or an envelope field) rather than a new top-level command?",
+            "rule": "rule.five-command-surface"
+          },
+          {
+            "question": "Are fields of the envelope, findings.json and the rulebook only added, with none renamed, removed or given a new meaning?",
+            "rule": "rule.contracts-only-added-to"
+          },
+          {
+            "question": "Is wh free of host-specific code: no named agent, editor or CI vendor branch, file or API beyond the scaffolded GitHub workflow and the Action's hidden runner?",
+            "rule": "rule.host-neutral-code"
           }
         ]
       },
