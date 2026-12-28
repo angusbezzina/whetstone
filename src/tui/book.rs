@@ -2,8 +2,9 @@
 //!
 //! Home (`Contents`) shows:
 //!   1. Issues (health items + pending drafts, when present)
-//!   2. Categories (when `>= 2` categories) or Principles (when `0-1` categories)
-//!   3. Retired (when present)
+//!   2. Decisions (rules past their review date, when present)
+//!   3. Categories (when `>= 2` categories) or Principles (when `0-1` categories)
+//!   4. Retired (when present)
 //!
 //! Campaigns (`M`), Changelog (`C`) and Defaults (`T`) are opened by keyboard
 //! shortcut rather than crowding the Home table.
@@ -134,6 +135,8 @@ impl PrincipleTally {
 pub enum PageTarget {
     HealthItem(usize),
     PendingDraft(String),
+    /// A rule owed a decision.
+    Decision(String),
     Campaign(String),
     Category(String),
     Principle {
@@ -352,7 +355,15 @@ pub fn page_targets(view: &PageView, current: &Page, search: &str) -> Vec<PageTa
                 }
             }
 
-            // 2. Categories (multi-category repos) OR Principles (0-1 category repos)
+            // 2. Rules owed a decision
+            for decision in &view.decisions_owed {
+                let statement = find_rule(view, &decision.id).map_or("", |r| r.statement.as_str());
+                if matches(&[&decision.id, statement, "decision"]) {
+                    items.push(PageTarget::Decision(decision.id.clone()));
+                }
+            }
+
+            // 3. Categories (multi-category repos) OR Principles (0-1 category repos)
             if has_multiple_categories(view) {
                 for chap in chapters(view) {
                     let stmt = chap.statement.as_deref().unwrap_or("");
@@ -382,7 +393,7 @@ pub fn page_targets(view: &PageView, current: &Page, search: &str) -> Vec<PageTa
                 }
             }
 
-            // 3. Retired at the bottom
+            // 4. Retired at the bottom
             for entry in &view.retired {
                 if matches(&[&entry.id, &entry.reason, "retired"]) {
                     items.push(PageTarget::Retired(entry.id.clone()));

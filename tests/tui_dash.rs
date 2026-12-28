@@ -17,7 +17,7 @@ use ratatui::Terminal;
 use whetstone::domain::ActorKind;
 use whetstone::service::{ChangeKind, ChangeRequest, CommandService, ServiceRequest, ServiceState};
 use whetstone::tui::anim::Animator;
-use whetstone::tui::book::Page;
+use whetstone::tui::book::{Page, PageTarget};
 use whetstone::tui::editor::{template_for_edit, template_for_new, NewRecordKind};
 use whetstone::tui::theme::Theme;
 use whetstone::tui::{App, Overlay, PromptKind, StepAction};
@@ -2839,4 +2839,155 @@ fn an_inherited_value_is_tagged_default_and_the_defaults_page_edits_what_rules_i
         "› Agents may    Fix it once a person approves the plan (confirm_first)",
         "{page}"
     );
+}
+
+/// The rulebook's rule as the file holds it.
+fn rule_in_file(root: &Path, id: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(root.join("whetstone/rulebook.json")).expect("rulebook");
+    let book: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    book["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .find(|rule| rule["id"] == id)
+        .cloned()
+        .unwrap_or(serde_json::Value::Null)
+}
+
+#[test]
+fn home_lists_the_rules_owed_a_decision_and_enter_offers_every_outcome() {
+    let repo = rich_repo();
+    let root = repo.path();
+    // A date long past, whatever day the test runs.
+    for id in ["rule.no-dbg", "rule.clear-names"] {
+        wh_ok(
+            root,
+            &[
+                "change",
+                "--kind",
+                "rule",
+                "--record-id",
+                id,
+                "--review-by",
+                "2020-01-01",
+            ],
+        );
+    }
+    wh_ok(root, &["change", "--accept", "--rationale", "Date them."]);
+
+    // The dashboard, the check and `wh explain decisions` name the same rules.
+    let mut app = App::open(root, false, ActorKind::Person).expect("open TUI");
+    let owed = serde_json::to_value(&app.page.decisions_owed).expect("JSON");
+    assert_eq!(owed.as_array().map(Vec::len), Some(2));
+    assert_eq!(wh_ok(root, &["check"])["data"]["decisions_owed"], owed);
+    assert_eq!(
+        wh_ok(root, &[])["data"]["current"]["decisions_owed"],
+        owed,
+        "the map carries the dashboard's list"
+    );
+    let explained = wh_ok(root, &["explain", "decisions"]);
+    assert_eq!(explained["data"]["decisions"][1]["id"], "rule.no-dbg");
+
+    let decide = |app: &mut App, id: &str, outcome: &str| {
+        app.turn_to(Page::Contents, whetstone::tui::anim::TurnDir::Back);
+        app.cursor = app
+            .targets()
+            .iter()
+            .position(|t| *t == PageTarget::Decision(id.to_string()))
+            .unwrap_or_else(|| panic!("{id} is not on Home"));
+        app.handle_key(key(KeyCode::Enter));
+        let Overlay::Picker(picker) = &app.overlay else {
+            panic!("no picker: {:?}", app.overlay);
+        };
+        let at = picker
+            .options
+            .iter()
+            .position(|option| option.label == outcome)
+            .unwrap_or_else(|| panic!("no {outcome} for {id}"));
+        for _ in 0..at {
+            app.handle_key(key(KeyCode::Down));
+        }
+        app.handle_key(key(KeyCode::Enter));
+    };
+    let type_text = |app: &mut App, text: &str| {
+        for ch in text.chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+    };
+
+    for (width, height) in [(120, 45), (80, 45)] {
+        let screen = render_text(&app, width, height);
+        let at = |text: &str| {
+            screen
+                .find(text)
+                .unwrap_or_else(|| panic!("no {text}:\n{screen}"))
+        };
+        assert!(at("Decisions") < at("rule.no-dbg"), "{screen}");
+        assert!(screen.contains("days overdue"), "{screen}");
+    }
+
+    // A rubric never blocks, so promoting it is not offered.
+    app.cursor = app
+        .targets()
+        .iter()
+        .position(|t| *t == PageTarget::Decision("rule.clear-names".into()))
+        .expect("the rubric");
+    app.handle_key(key(KeyCode::Enter));
+    let screen = render_text(&app, 100, 40);
+    assert!(screen.contains("Decide rule.clear-names"), "{screen}");
+    assert!(screen.contains("Extend"), "{screen}");
+    assert!(!screen.contains("Promote"), "{screen}");
+    app.handle_key(key(KeyCode::Esc));
+
+    decide(&mut app, "rule.no-dbg", "Open");
+    let screen = render_text(&app, 120, 45);
+    assert!(
+        screen.contains("Decision owed: review date 2020-01-01"),
+        "{screen}"
+    );
+
+    decide(&mut app, "rule.no-dbg", "Tighten");
+    assert!(matches!(app.overlay, Overlay::InlineEditor(_)));
+    app.handle_key(key(KeyCode::Esc));
+
+    // Extending asks why, and writes the date the projection offered.
+    let extend_to = app.page.decisions_owed[1].extend_to.to_string();
+    decide(&mut app, "rule.no-dbg", "Extend");
+    app.handle_key(key(KeyCode::Enter));
+    assert!(
+        matches!(&app.overlay, Overlay::Prompt(_)),
+        "a reason is required"
+    );
+    type_text(&mut app, "Still noisy.");
+    let rule = rule_in_file(root, "rule.no-dbg");
+    assert_eq!(rule["review_by"], extend_to, "{:?}", app.status);
+    assert_eq!(rule["review_note"], "Still noisy.");
+    assert!(!app
+        .targets()
+        .contains(&PageTarget::Decision("rule.no-dbg".into())));
+
+    decide(&mut app, "rule.clear-names", "Retire");
+    type_text(&mut app, "Nobody reads it.");
+    assert!(rule_in_file(root, "rule.clear-names").is_null());
+    assert!(app.page.decisions_owed.is_empty());
+
+    git(root, &["checkout", "--quiet", "--", "whetstone"]);
+    app.reload();
+    decide(&mut app, "rule.no-dbg", "Promote");
+    let rule = rule_in_file(root, "rule.no-dbg");
+    assert_eq!(rule["strength"], "must", "{:?}", app.status);
+    assert_eq!(rule.get("review_by"), None);
+
+    // Read-only, Enter opens the rule and offers nothing.
+    git(root, &["checkout", "--quiet", "--", "whetstone"]);
+    let mut app = App::open(root, true, ActorKind::Person).expect("open TUI");
+    app.cursor = app
+        .targets()
+        .iter()
+        .position(|t| *t == PageTarget::Decision("rule.no-dbg".into()))
+        .expect("the rule");
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.overlay, Overlay::None));
+    assert!(matches!(&app.current, Page::Rule { id, .. } if id == "rule.no-dbg"));
 }

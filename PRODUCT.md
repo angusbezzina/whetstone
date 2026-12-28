@@ -91,7 +91,9 @@ The interface is split into three clean layers:
    - **Home:** Capitalized editorial **Project Title & Mission** at the top,
      narrow top/bottom-bordered revolving **`CAMPAIGNS ▸`** ticker directly
      below, and strictly aligned sections with no borders between them:
-     **Issues** (`!` health items & white drafts) → **Categories** (when `>= 2`
+     **Issues** (`!` health items & white drafts) → **Decisions** (rules past
+     their review date; `Enter` offers promote, tighten, extend and retire)
+     → **Categories** (when `>= 2`
      categories) or **Principles** directly (when `0–1` categories, with
      `✓ 1/1 verified` checkmarks) → **Retired** at the bottom. Changelog is
      opened via **`C`** rather than crowding Home.
