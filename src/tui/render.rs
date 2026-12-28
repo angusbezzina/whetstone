@@ -1241,8 +1241,12 @@ fn render_rule_page(app: &App, id: &str, width: usize) -> (Vec<Line<'static>>, O
                     );
                     vec![vec![Span::styled(truncate(&text, value_w), theme.fg())]]
                 }
-                LastFlaggedNote::NotFlagged { commits_inspected } => {
-                    let text = not_in_last(*commits_inspected).replacen('n', "N", 1);
+                LastFlaggedNote::NotFlagged {
+                    commits_inspected,
+                    commits_no_verdict,
+                } => {
+                    let text =
+                        not_in_last(*commits_inspected, *commits_no_verdict).replacen('n', "N", 1);
                     vec![vec![Span::styled(text, theme.dim())]]
                 }
                 LastFlaggedNote::NotReplayed { command } => {
