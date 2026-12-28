@@ -300,6 +300,12 @@ enum Command {
         /// principle.
         #[arg(long, value_name = "true|false", conflicts_with_all = ["kind", "accept", "withdraw", "retire", "from_text", "from_file", "from_finding", "export_pack", "import_pack"], help_heading = "Drafts")]
         require_served: Option<bool>,
+        /// Lower each tolerate rule's count (or that of the rule --record-id
+        /// names) to the breaks its enforcer finds over the whole tree. It
+        /// never raises a count. A rule at zero is written as must, with an
+        /// allowance to block unproven when no example proves it yet.
+        #[arg(long, conflicts_with_all = ["kind", "content", "definition", "rationale", "history", "accept", "withdraw", "retire", "allow_unvalidated", "serves", "from_text", "from_file", "start_at", "source_prose", "from_finding", "export_pack", "import_pack", "only", "require_served", "RuleFlags", "HierarchyFlags"], help_heading = "Drafts")]
+        ratchet: bool,
         #[command(flatten)]
         rule_flags: rule_flags::RuleFlags,
         #[command(flatten)]
@@ -670,6 +676,7 @@ pub fn run() -> i32 {
             map_paths,
             allow_commands,
             require_served,
+            ratchet,
             mut rule_flags,
             hierarchy_flags,
         }) => {
@@ -730,6 +737,7 @@ pub fn run() -> i32 {
                 allow_commands,
                 require_served,
                 history,
+                ratchet,
             }))
         }
         Some(Command::Check {

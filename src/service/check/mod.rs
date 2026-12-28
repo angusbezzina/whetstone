@@ -31,6 +31,7 @@ mod fixes;
 pub(crate) mod history;
 pub(crate) mod proofs;
 mod report;
+pub(crate) mod slack;
 
 pub(crate) use report::{code_tree_digest, Finding, SnapshotBinding};
 use report::{CheckReport, CheckResult, CheckState, EvidencePointer, RuleReference};
@@ -746,6 +747,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         let gates = proofs::run(layout, &finder, &to_prove, jobs, today);
         proofs::fold(&mut response, gates, started.elapsed().as_secs_f64());
     }
+    slack::attach(&mut response, &selection.rules, &outcomes);
     proofs::attach_unproven(&mut response, &rulebook, &request, today);
     response
 }

@@ -437,21 +437,60 @@ fn an_allowance_that_cannot_hold_is_refused() {
 }
 
 #[test]
-fn a_tolerate_rule_at_zero_becomes_must_only_with_proof() {
+fn a_tolerate_rule_that_reaches_zero_without_proof_is_must_with_a_dated_allowance() {
+    let allowance = json!({
+        "until": "2027-01-27",
+        "reason": "reached zero breaks; add a flag and a pass example",
+    });
     let repo = Repo::new();
     repo.hand_write(
         "rule.no-dbg",
         json!({"strength": "tolerate", "tolerated": 1}),
     );
     repo.commit("rules");
-    let refused = repo.wh(&edit(&["--tolerate", "0"]));
+    repo.ok(&edit(&["--tolerate", "0"]));
+    let rule = repo.rule("rule.no-dbg");
+    assert_eq!(rule["strength"], "must", "{rule}");
+    assert_eq!(rule.get("tolerated"), None);
+    assert_eq!(rule["proof_allowance"], allowance);
+    repo.ok(&["change", "--withdraw"]);
+
+    // Promoting it by strength is not reaching zero: that needs the proof.
+    let refused = repo.wh(&edit(&["--strength", "must"]));
     assert_eq!(refused["state"], "needs_input", "{refused:#}");
-    let before = repo.text().replace("\"tolerated\": 1", "\"tolerated\": 0");
-    std::fs::write(repo.root.join("whetstone/rulebook.json"), &before).expect("write");
-    let refused = repo.wh(&["change", "--accept"]);
+    assert_eq!(unproven_ids(&refused), ["rule.no-dbg"]);
+
+    // A count edited to zero by hand is accepted the same way.
+    let by_hand = repo.text().replace("\"tolerated\": 1", "\"tolerated\": 0");
+    std::fs::write(repo.root.join("whetstone/rulebook.json"), &by_hand).expect("write");
+    let preview = repo.wh(&["change", "--accept", "--preview"]);
+    assert_eq!(preview["state"], "needs_decision", "{preview:#}");
+    assert_eq!(repo.text(), by_hand);
+    let accepted = repo.ok(&["change", "--accept"]);
+    assert!(summary(&accepted).contains("2027-01-27"), "{accepted:#}");
+    let rule = repo.rule("rule.no-dbg");
+    assert_eq!(rule["strength"], "must", "{rule}");
+    assert_eq!(rule["proof_allowance"], allowance);
+}
+
+#[test]
+fn a_new_rule_at_zero_is_a_must_rule_that_needs_proof() {
+    let repo = Repo::new();
+    let before = repo.text();
+    let refused = repo.wh(&dbg_rule("tolerate", &["--tolerate", "0"]));
     assert_eq!(refused["state"], "needs_input", "{refused:#}");
     assert_eq!(unproven_ids(&refused), ["rule.no-dbg"]);
     assert_eq!(repo.text(), before);
+
+    repo.hand_write(
+        "rule.no-dbg",
+        json!({"strength": "tolerate", "tolerated": 0}),
+    );
+    let by_hand = repo.text();
+    let refused = repo.wh(&["change", "--accept"]);
+    assert_eq!(refused["state"], "needs_input", "{refused:#}");
+    assert_eq!(unproven_ids(&refused), ["rule.no-dbg"]);
+    assert_eq!(repo.text(), by_hand);
 }
 
 #[test]

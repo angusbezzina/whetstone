@@ -86,6 +86,9 @@ fn respond(request: ChangeRequest) -> ServiceResponse {
     if let Some(strict) = request.require_served {
         return require_served(root, request_id, strict, &request);
     }
+    if request.ratchet {
+        return super::ratchet::ratchet(&layout, request_id, &request, today);
+    }
     if let Some(target) = request.export_pack.as_deref() {
         return super::pack_export::export(&layout, request_id, target, &request);
     }
@@ -980,7 +983,7 @@ fn hunks(text: &str) -> Vec<Hunk> {
 }
 
 /// Whether the request names no change at all (`wh change` alone).
-fn nothing_asked(request: &ChangeRequest) -> bool {
+pub(super) fn nothing_asked(request: &ChangeRequest) -> bool {
     request.kind.is_none()
         && request.record_id.is_none()
         && request.content.is_none()
@@ -1070,6 +1073,7 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
             .map(|allowance| format!("\0unproven {allowance:?}")),
         request.source_prose.as_ref().map(|spec| format!("\0source-prose {spec}")),
         request.with_scripts.then(|| "\0with-scripts".to_string()),
+        request.ratchet.then(|| "\0ratchet".to_string()),
     ]
     .into_iter()
     .flatten()
@@ -1080,7 +1084,7 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
     )
 }
 
-fn ask(request_id: String, question: impl Into<String>) -> ServiceResponse {
+pub(super) fn ask(request_id: String, question: impl Into<String>) -> ServiceResponse {
     let mut response = ServiceResponse::new(
         request_id,
         "change",
@@ -1707,7 +1711,7 @@ fn duplicate(request_id: String, after: &Rulebook, rule: &str, held: &str) -> Se
     response
 }
 
-fn invalid_change(request_id: String, error: &RulebookError) -> ServiceResponse {
+pub(super) fn invalid_change(request_id: String, error: &RulebookError) -> ServiceResponse {
     let mut response = ServiceResponse::new(
         request_id,
         "change",
@@ -2043,7 +2047,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
 }
 
 /// The field-level before and after, as the page's pending band shows it.
-fn field_changes(
+pub(super) fn field_changes(
     before: Option<&Rulebook>,
     after: &Rulebook,
 ) -> Vec<crate::projection::diff::EntryChange> {
@@ -2456,6 +2460,12 @@ fn rule_of(
         defined_tolerated,
         current,
     )?;
+    let at_zero = tolerated == Some(0);
+    let (strength, tolerated) = if at_zero {
+        (Strength::Must, None)
+    } else {
+        (strength, tolerated)
+    };
     let campaign = match cleared(
         request
             .hierarchy
@@ -2627,6 +2637,13 @@ fn rule_of(
         proof_allowance: allowance_after(&rule, request, current)?,
         ..rule
     };
+    // A tolerate rule that this edit brings to zero may block unproven for a
+    // while; a new rule, or a promotion by strength, needs its proof now.
+    let rule = if at_zero && current.is_some_and(|rule| rule.strength == Strength::Tolerate) {
+        super::ratchet::at_zero(rule, book, Date::today()?)
+    } else {
+        rule
+    };
     // What an agent may do with this rule's flags — and the edit budget it
     // allows — is a person's call: an agent never widens either, by its own
     // value or by dropping one to inherit a wider default. A new rule starts
@@ -2762,8 +2779,9 @@ fn widened_by_agent(
 }
 
 /// A rule's strength and tolerated count after an edit. `--tolerate` alone
-/// makes a rule tolerate; a tolerate rule needs a count; the count of a
-/// tolerate rule only falls; and at zero the rule is written as must.
+/// makes a rule tolerate; a tolerate rule needs a count; and the count of a
+/// tolerate rule only falls. A count of zero is the caller's to write as
+/// must.
 fn tolerance(
     given: Option<Strength>,
     given_count: Option<u32>,
@@ -2800,11 +2818,7 @@ fn tolerance(
             ));
         }
     }
-    Ok(if count == 0 {
-        (Strength::Must, None)
-    } else {
-        (Strength::Tolerate, Some(count))
-    })
+    Ok((Strength::Tolerate, Some(count)))
 }
 
 /// A flag that says something else than the `--definition` given with it.
@@ -3383,7 +3397,8 @@ fn accept(
         Err(error) => return rulebook_unreadable(request_id, &error),
     };
     // A tolerated count only falls, whoever edited the file; and a rule
-    // whose count reached zero is accepted as must.
+    // whose count reached zero is accepted as must, with an allowance to
+    // block unproven when it lacks proof.
     let head_book = committed(root).and_then(Result::ok);
     if let Some(head) = &head_book {
         let raised = raised_counts(head, &current);
@@ -3408,13 +3423,36 @@ fn accept(
         })
         .map(|entry| entry.id.clone())
         .collect::<Vec<_>>();
+    let mut allowed_note = String::new();
     if !at_zero.is_empty() {
         let mut as_must = current.clone();
+        // Only a rule the last commit holds as tolerate reached zero; one
+        // drafted at zero is a new must rule.
+        let reached = |id: &RecordId| {
+            head_book.as_ref().is_some_and(|head| {
+                head.rules
+                    .iter()
+                    .any(|held| held.id == *id && held.rule.strength == Strength::Tolerate)
+            })
+        };
         for entry in &mut as_must.rules {
             if at_zero.contains(&entry.id) {
-                let mut rule = entry.rule.clone();
-                rule.strength = Strength::Must;
-                rule.tolerated = None;
+                let rule = if reached(&entry.id) {
+                    super::ratchet::at_zero(entry.rule.clone(), &current, today)
+                } else {
+                    Rule {
+                        strength: Strength::Must,
+                        tolerated: None,
+                        ..entry.rule.clone()
+                    }
+                };
+                if let Some(allowance) = &rule.proof_allowance {
+                    allowed_note.push_str(&format!(
+                        " {} reached zero breaks and is must; no example proves it yet, so it may block unproven until {}.",
+                        entry.id.as_str(),
+                        allowance.until
+                    ));
+                }
                 match RuleEntry::new(entry.id.clone(), rule) {
                     Ok(rewritten) => *entry = rewritten,
                     Err(error) => return invalid_change(request_id, &error),
@@ -3429,12 +3467,14 @@ fn accept(
         if !owing.is_empty() {
             return blocks_unproven(request_id, root, &owing, None);
         }
-        if !request.preview {
-            current = match rulebook::write(root, &as_must) {
+        current = if request.preview {
+            as_must
+        } else {
+            match rulebook::write(root, &as_must) {
                 Ok(book) => book,
                 Err(error) => return invalid_change(request_id, &error),
-            };
-        }
+            }
+        };
     }
     // Strict mode holds the chain at the moment the rulebook is committed.
     let coverage = current.coverage();
@@ -3518,7 +3558,7 @@ fn accept(
             request_id,
             "change",
             ServiceState::NeedsDecision,
-            format!("Review the commit before {RULEBOOK_PATH} is accepted."),
+            format!("Review the commit before {RULEBOOK_PATH} is accepted.{allowed_note}"),
         );
         response.permitted_actions = vec!["repeat without --preview to commit it".into()];
         response.data = json!({
@@ -3548,7 +3588,7 @@ fn accept(
         "change",
         ServiceState::Success,
         format!(
-            "Accepted: {RULEBOOK_PATH} was committed as {}. Share it the way you share any commit.",
+            "Accepted: {RULEBOOK_PATH} was committed as {}. Share it the way you share any commit.{allowed_note}",
             &commit[..12.min(commit.len())]
         ),
     );
