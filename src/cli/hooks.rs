@@ -34,6 +34,9 @@ pub(super) fn run_git_hook(
             if let Some(line) = super::render::judgement_line(&response) {
                 eprintln!("{line}");
             }
+            if let Some(line) = crate::service::check::proofs::unproven_line(&response) {
+                eprintln!("{line}");
+            }
             0
         }
         ServiceState::Success => {
@@ -43,6 +46,9 @@ pub(super) fn run_git_hook(
                 elapsed.as_secs_f64()
             );
             if let Some(line) = super::render::judgement_line(&response) {
+                eprintln!("{line}");
+            }
+            if let Some(line) = crate::service::check::proofs::unproven_line(&response) {
                 eprintln!("{line}");
             }
             0

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::date::Date;
 use crate::domain::{ContentDigest, Enforcer, RecordId, Rule, RuleMode, Strength};
 use crate::gates::{ArtifactFailure, FileSet, GateOutcome, GateState};
 use crate::layout::ProjectLayout;
@@ -28,7 +29,7 @@ use super::{
 pub(crate) mod findings;
 mod fixes;
 pub(crate) mod history;
-mod proofs;
+pub(crate) mod proofs;
 mod report;
 
 pub(crate) use report::{code_tree_digest, Finding, SnapshotBinding};
@@ -179,6 +180,10 @@ fn invalid(summary: &str) -> ServiceResponse {
 }
 
 pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
+    let today = match Date::today() {
+        Ok(today) => today,
+        Err(error) => return invalid(&error),
+    };
     if request.rules.len() > MAX_RULE_FILTERS || request.exclude_rules.len() > MAX_RULE_FILTERS {
         return invalid(&format!(
             "A check accepts at most {MAX_RULE_FILTERS} rule filters."
@@ -336,7 +341,10 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
             );
         }
         let jobs = request.jobs.unwrap_or_else(default_jobs);
-        return proofs::fixtures_response(request_id, layout, &rulebook, &proving, jobs);
+        let mut response =
+            proofs::fixtures_response(request_id, layout, &rulebook, &proving, jobs, today);
+        proofs::attach_unproven(&mut response, &rulebook, &request, today);
+        return response;
     }
     // Build the working FileSet and at most one repository FileSet for the
     // entire check (reused by gates, coverage, suppressions and retire).
@@ -599,6 +607,7 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         let mut response = nothing_ran(request_id, &request, &rulebook, &selection, &outcomes);
         attach_findings(&mut response, scan_findings.as_ref());
         attach_judgement(&mut response, &rulebook, &request, &selection);
+        proofs::attach_unproven(&mut response, &rulebook, &request, today);
         return response;
     }
     let required = results.iter().any(|result| result.required);
@@ -734,9 +743,10 @@ pub(super) fn check(mut request: CheckRequest) -> ServiceResponse {
         let started = std::time::Instant::now();
         let finder = proofs::line_finder(&project);
         let jobs = request.jobs.unwrap_or_else(default_jobs);
-        let gates = proofs::run(layout, &finder, &to_prove, jobs);
+        let gates = proofs::run(layout, &finder, &to_prove, jobs, today);
         proofs::fold(&mut response, gates, started.elapsed().as_secs_f64());
     }
+    proofs::attach_unproven(&mut response, &rulebook, &request, today);
     response
 }
 
