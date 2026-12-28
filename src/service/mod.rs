@@ -31,6 +31,7 @@ mod pack_files;
 mod pack_import;
 mod packs;
 mod ratchet;
+mod rubric;
 mod snapshot;
 mod trail;
 
@@ -495,6 +496,12 @@ pub struct ChangeRequest {
     /// of an existing rubric rule, the before as a flag anchor and the after
     /// as a pass anchor, with the reviewer's reason (`rationale`).
     pub append_criterion: Option<usize>,
+    /// Move a rubric's criterion into the hard rule `record_id` names:
+    /// `<rubric rule id>=<N>`, N from 1.
+    pub graduate: Option<String>,
+    /// Record on the rubric `record_id` names the calibration this JSON
+    /// file holds.
+    pub calibration: Option<PathBuf>,
     /// Draft a rule from a template (`list` lists them), with `params`.
     pub template: Option<String>,
     /// With `template`: its parameters as `name=value`.

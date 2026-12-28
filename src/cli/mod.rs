@@ -695,6 +695,8 @@ pub fn run() -> i32 {
                 from_diff: taken.from_diff,
                 append_examples: taken.append_examples,
                 append_criterion: taken.append_criterion,
+                graduate: taken.graduate,
+                calibration: taken.calibration,
                 project_dir,
                 request_id,
                 kind: kind.map(Into::into),

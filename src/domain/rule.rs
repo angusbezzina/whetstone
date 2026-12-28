@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{require_text, safe_relative_path, DomainError};
+use super::{require_text, safe_relative_path, DomainError, RecordId};
 use crate::date::Date;
 
 pub const RULE_SCHEMA_V2: &str = "whetstone.rule.v2";
@@ -41,7 +41,8 @@ impl Strength {
     }
 }
 
-/// The most criteria a rubric holds, and the fewest.
+/// The most criteria a rubric is written with, and the fewest. One whose
+/// criteria graduated into hard rules holds fewer.
 pub const RUBRIC_CRITERIA: std::ops::RangeInclusive<usize> = 3..=7;
 const MAX_RUBRIC_SCOPE: usize = 200;
 const MAX_RUBRIC_QUESTION: usize = 300;
@@ -59,6 +60,91 @@ pub struct Criterion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsure: Option<String>,
     pub examples: Vec<RuleExample>,
+}
+
+/// A question that left the rubric, and the hard rule that took it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Graduated {
+    pub question: String,
+    pub rule: RecordId,
+}
+
+/// How a host's judge compared with people on a set of changes: whole
+/// numbers a person commits, measured outside Whetstone, which ran no judge
+/// and holds no single verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Calibration {
+    pub date: Date,
+    /// The digest of the scope and criteria that were judged
+    /// ([`crate::rulebook::criteria_digest`]); once the rubric's own differs,
+    /// the calibration is stale.
+    pub criteria_digest: String,
+    /// The judge that was measured, by the name the host gives it.
+    pub judge: String,
+    /// The changes judged.
+    pub samples: u32,
+    pub criteria: Vec<CriterionCalibration>,
+}
+
+/// One criterion's counts in a [`Calibration`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CriterionCalibration {
+    /// The criterion's number in the rubric, from 1.
+    pub criterion: usize,
+    /// The changes on which the judge and the person agreed.
+    pub agree: u32,
+    pub disagree: u32,
+    /// The changes the judge flagged, and those of them a person confirmed.
+    pub flags: u32,
+    pub flags_confirmed: u32,
+    /// The changes the judge gave no answer for.
+    pub unsure: u32,
+}
+
+impl Calibration {
+    fn validate(&self) -> Result<(), DomainError> {
+        if !one_line(&self.judge) {
+            return Err(DomainError::InvalidField(
+                "a rubric calibration names its judge in one line of at most 200 bytes",
+            ));
+        }
+        super::ContentDigest::new(self.criteria_digest.as_str())?;
+        if self.samples == 0 || self.criteria.is_empty() {
+            return Err(DomainError::InvalidField(
+                "a rubric calibration counts at least one sample of at least one criterion",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for counted in &self.criteria {
+            if !(1..=*RUBRIC_CRITERIA.end()).contains(&counted.criterion)
+                || !seen.insert(counted.criterion)
+            {
+                return Err(DomainError::InvalidField(
+                    "a rubric calibration counts each criterion once, by its number",
+                ));
+            }
+            let counts = [
+                counted.agree,
+                counted.disagree,
+                counted.flags,
+                counted.unsure,
+            ];
+            if counts.iter().any(|count| *count > self.samples) {
+                return Err(DomainError::InvalidField(
+                    "no count of a rubric calibration is over its samples",
+                ));
+            }
+            if counted.flags_confirmed > counted.flags {
+                return Err(DomainError::InvalidField(
+                    "a rubric calibration confirms at most the flags it counts",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The one mechanical check that holds a rule.
@@ -85,6 +171,12 @@ pub enum Enforcer {
         /// What of a change the rubric judges.
         scope: String,
         criteria: Vec<Criterion>,
+        /// The criteria a hard rule took over, in the order they left.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        graduated: Vec<Graduated>,
+        /// The last calibration recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        calibration: Option<Box<Calibration>>,
     },
 }
 
@@ -112,6 +204,22 @@ impl Enforcer {
     /// Whether this is soft validation, judged by a host.
     pub fn is_rubric(&self) -> bool {
         matches!(self, Self::Rubric { .. })
+    }
+
+    /// The enforcer as a host reads it before it judges: a rubric without
+    /// the criteria that left it and without what its judge was measured at.
+    pub fn as_judged(&self) -> Self {
+        match self {
+            Self::Rubric {
+                scope, criteria, ..
+            } => Self::Rubric {
+                scope: scope.clone(),
+                criteria: criteria.clone(),
+                graduated: Vec::new(),
+                calibration: None,
+            },
+            other => other.clone(),
+        }
     }
 
     /// Whether pre-commit runs the enforcer on the staged index: an AST
@@ -159,17 +267,31 @@ impl Enforcer {
             }
             Self::Formatter { tool } => require_text(tool),
             Self::Test { command } | Self::Validator { command } => require_text(command),
-            Self::Rubric { scope, criteria } => {
+            Self::Rubric {
+                scope,
+                criteria,
+                graduated,
+                calibration,
+            } => {
                 require_text(scope)?;
                 if scope.chars().count() > MAX_RUBRIC_SCOPE {
                     return Err(DomainError::InvalidField(
                         "a rubric scope is at most 200 characters",
                     ));
                 }
-                if !RUBRIC_CRITERIA.contains(&criteria.len()) {
+                if criteria.is_empty()
+                    || criteria.len() > *RUBRIC_CRITERIA.end()
+                    || criteria.len() + graduated.len() < *RUBRIC_CRITERIA.start()
+                {
                     return Err(DomainError::InvalidField(
-                        "a rubric has three to seven criteria",
+                        "a rubric has three to seven criteria, less those that graduated",
                     ));
+                }
+                for left in graduated {
+                    require_text(&left.question)?;
+                }
+                if let Some(calibration) = calibration {
+                    calibration.validate()?;
                 }
                 for criterion in criteria {
                     require_text(&criterion.question)?;

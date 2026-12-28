@@ -1072,11 +1072,18 @@ pub fn build_inline_change(
                             None
                         }
                     }
-                    Enforcer::Rubric { criteria, .. } => {
+                    Enforcer::Rubric {
+                        criteria,
+                        graduated,
+                        calibration,
+                        ..
+                    } => {
                         if state.field("rubric_scope").is_some_and(FormField::changed) {
                             Some(Enforcer::Rubric {
                                 scope: val("rubric_scope"),
                                 criteria,
+                                graduated,
+                                calibration,
                             })
                         } else {
                             None
@@ -1360,6 +1367,8 @@ pub fn build_inline_change(
                 enforcer: Enforcer::Rubric {
                     scope,
                     criteria: starter_rubric_criteria(),
+                    graduated: Vec::new(),
+                    calibration: None,
                 },
                 examples: Vec::new(),
                 source: None,

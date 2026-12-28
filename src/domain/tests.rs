@@ -343,6 +343,8 @@ fn edit_budget_orders_narrowest_to_widest_and_is_refused_on_rubrics() {
     let mut rubric = rule(Enforcer::Rubric {
         scope: "diff".into(),
         criteria: vec![criterion.clone(), criterion.clone(), criterion],
+        graduated: Vec::new(),
+        calibration: None,
     });
     rubric.strength = Strength::Should;
     rubric.examples.clear();
@@ -421,6 +423,8 @@ fn rubric_rule() -> Rule {
     let mut rubric = rule(Enforcer::Rubric {
         scope: "diff".into(),
         criteria: vec![criterion.clone(), criterion.clone(), criterion],
+        graduated: Vec::new(),
+        calibration: None,
     });
     rubric.strength = Strength::Should;
     rubric.examples.clear();

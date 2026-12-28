@@ -22,6 +22,7 @@ use crate::domain::Rule;
 use crate::layout::ProjectLayout;
 use crate::projection::brief::{BriefScope, BriefView};
 use crate::projection::decisions::{self, DecisionFacts, DecisionsView, Review};
+use crate::projection::rubric::RubricFacts;
 use crate::projection::trajectory::{self, RuleTrajectory};
 use crate::rulebook::{self, RuleEntry, Rulebook, RulebookError, RULEBOOK_PATH};
 
@@ -176,7 +177,7 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         Ok(decisions) => decisions,
         Err(error) => return unknown_response("explain", request_id, error),
     };
-    let (mut trajectory, retire_candidates) = {
+    let (mut trajectory, retire_candidates, rubric) = {
         let (log, versions) = log_and_versions(root);
         let files = crate::gates::FileSet::repository(root)
             .unwrap_or_default()
@@ -200,7 +201,8 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         let mut trajectory =
             RuleTrajectory::compute(&rule_id, rule, &log, &versions, in_scope, suppressions);
         trajectory.confirm_rises(&rule_id, root);
-        (trajectory, candidates)
+        let rubric = RubricFacts::read(&rule_id, rule, &versions);
+        (trajectory, candidates, rubric)
     };
     let super::check::history::Recent {
         last_flagged,
@@ -281,6 +283,11 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         principle.as_ref(),
         &decisions,
     ) + &proof_text(&proof)
+        + &rubric
+            .iter()
+            .flat_map(RubricFacts::lines)
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
         + &rule
             .proof_allowance
             .as_ref()
@@ -337,6 +344,9 @@ pub(crate) fn explain(request: ExplainRequest) -> ServiceResponse {
         "last_changed": decisions.last(),
         "text": text,
     });
+    if let Some(rubric) = &rubric {
+        response.data["rubric"] = json!(rubric);
+    }
     if let Some(note) = &last_flagged {
         response.data["last_flagged"] = json!(note);
     }
@@ -614,6 +624,7 @@ fn decisions_view(
                 stalled: stalled_since.is_some(),
                 stalled_since,
                 last_flagged,
+                rubric: RubricFacts::read(id, rule, &versions),
                 retire_candidate: candidates
                     .iter()
                     .find(|candidate| candidate.rule == id)
@@ -672,9 +683,28 @@ fn log_and_versions(root: &Path) -> (Vec<RulebookCommit>, Vec<Option<Value>>) {
     (log, versions)
 }
 
-/// The brief (`wh explain --for/--base --format markdown`) or the rules owed
-/// a decision (`wh explain decisions --format markdown`) as Markdown: the
-/// same view the envelope carries, or the envelope that says why there is
+/// A rubric rule with what is known of each criterion, as Markdown.
+fn rubric_markdown(entry: &rulebook::RuleEntry, facts: &RubricFacts) -> String {
+    use std::fmt::Write as _;
+    let rule = &entry.rule;
+    let (_, judged) = crate::gates::mechanism_label(rule);
+    let mut out = format!(
+        "# `{}`\n\n{} (`{}`)\n\n- Why: {}\n- Judges: {judged}\n",
+        entry.id.as_str(),
+        rule.statement,
+        rule.strength.label(),
+        rule.rationale,
+    );
+    for line in facts.lines() {
+        let _ = writeln!(out, "- {line}");
+    }
+    out
+}
+
+/// The brief (`wh explain --for/--base --format markdown`), the rules owed
+/// a decision (`wh explain decisions --format markdown`) or a rubric rule
+/// (`wh explain <rule id> --format markdown`) as Markdown: the same view the
+/// envelope carries, or the envelope that says why there is
 /// none (nothing asked for, an unknown base, no rulebook).
 pub fn explain_markdown(request: ExplainRequest) -> Result<String, Box<ServiceResponse>> {
     let request_id = request
@@ -686,11 +716,11 @@ pub fn explain_markdown(request: ExplainRequest) -> Result<String, Box<ServiceRe
     let nothing_to_render = |request_id| {
         Box::new(needs(
             request_id,
-            "--format markdown is the brief for a change (--for <paths> or --base <ref>) or the rules owed a decision (wh explain decisions)."
+            "--format markdown is the brief for a change (--for <paths> or --base <ref>) the rules owed a decision (wh explain decisions) or one rubric rule (wh explain <rule id>)."
                 .into(),
         ))
     };
-    if !brief && target != DECISIONS {
+    if !brief && target.is_empty() {
         return Err(nothing_to_render(request_id));
     }
     let layout = ProjectLayout::resolve(&request.project_dir)
@@ -699,6 +729,13 @@ pub fn explain_markdown(request: ExplainRequest) -> Result<String, Box<ServiceRe
     let book =
         rulebook::load(root).map_err(|error| Box::new(unreadable(request_id.clone(), &error)))?;
     if !brief {
+        let named = book.rules.iter().find(|entry| entry.id.as_str() == target);
+        if let Some(entry) = named.filter(|entry| entry.rule.enforcer.is_rubric()) {
+            let (_, versions) = log_and_versions(root);
+            if let Some(facts) = RubricFacts::read(target, &entry.rule, &versions) {
+                return Ok(rubric_markdown(entry, &facts));
+            }
+        }
         if !names_decisions(&book, target) {
             return Err(nothing_to_render(request_id));
         }

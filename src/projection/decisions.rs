@@ -238,7 +238,7 @@ fn commands(id: &str, rule: &Rule, today: Date, extended: Date) -> DecisionComma
 fn tighten_note(rule: &Rule) -> &'static str {
     match &rule.enforcer {
         Enforcer::Ast { .. } => "leave out paths it should not read (--exclude), read fewer (--path) or narrow the pattern (--ast)",
-        Enforcer::Rubric { .. } => "leave out paths it should not read (--exclude), read fewer (--path) or reword the criteria hosts misjudge (--rubric-scope with every --criterion)",
+        Enforcer::Rubric { .. } => "leave out paths it should not read (--exclude), read fewer (--path), reword the criteria hosts misjudge (--rubric-scope with every --criterion) or move one into a hard rule (--graduate)",
         _ => "leave out paths it should not read (--exclude), read fewer (--path) or narrow what its command reports",
     }
 }
@@ -265,6 +265,9 @@ pub struct DecisionFacts {
     pub last_flagged: Option<LastFlaggedNote>,
     /// Why the rule is worth retiring, when it is.
     pub retire_candidate: Option<crate::retire::Candidate>,
+    /// For a rubric rule: each criterion's anchors and calibration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rubric: Option<super::rubric::RubricFacts>,
     /// The replay `--history` asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryReport>,
@@ -306,6 +309,9 @@ impl DecisionFacts {
         }
         if let Some(note) = &self.last_flagged {
             lines.push(note.line());
+        }
+        if let Some(rubric) = &self.rubric {
+            lines.extend(rubric.lines());
         }
         if let Some(candidate) = &self.retire_candidate {
             lines.push(format!("Worth retiring: {}", candidate.why));

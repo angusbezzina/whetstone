@@ -90,6 +90,15 @@ pub fn change_command(request: &ChangeRequest) -> Option<String> {
         if request.append_examples {
             flag("append-examples", None);
         }
+        if let Some(criterion) = request.append_criterion {
+            flag("append-criterion", Some(&criterion.to_string()));
+        }
+    }
+    if let Some(spec) = &request.graduate {
+        flag("graduate", Some(spec));
+    }
+    if let Some(file) = &request.calibration {
+        flag("calibration", Some(file.to_str()?));
     }
     if let Some(name) = &request.template {
         flag("template", Some(name));
@@ -204,7 +213,9 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
         Some(Enforcer::Formatter { tool }) => flag("formatter", tool),
         Some(Enforcer::Test { command }) => flag("test", command),
         Some(Enforcer::Validator { command }) => flag("validator", command),
-        Some(Enforcer::Rubric { scope, criteria }) => {
+        Some(Enforcer::Rubric {
+            scope, criteria, ..
+        }) => {
             flag("rubric-scope", scope);
             for criterion in criteria {
                 flag("criterion", &criterion.question);
@@ -324,7 +335,7 @@ fn rule_flags(fields: &RuleFields, args: &mut Vec<String>) -> Option<()> {
     }
     if let Some(criterion_added) = &fields.add_criterion_examples {
         for item in criterion_added {
-            if item.example.escaped.is_some() {
+            if item.example.escaped.is_some() || item.example.path.is_some() {
                 return None;
             }
             let (kind, default) = match item.example.expected {

@@ -95,7 +95,7 @@ fn map_rule(rule: &mut Rule, maps: &[(String, String)]) {
         map_all(&mut unsure.paths);
         map_all(&mut unsure.exclude);
     }
-    for example in &mut rule.examples {
+    for example in rule.all_examples_mut() {
         if let Some(path) = &mut example.path {
             *path = mapped(path, maps);
         }

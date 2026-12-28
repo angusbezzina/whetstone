@@ -909,7 +909,9 @@ pub(crate) fn judgement_json(rulebook: &Rulebook, item: &SelectedJudgement) -> V
     let selected = &item.selected;
     let rule = &selected.rule;
     let (scope, criteria) = match &rule.enforcer {
-        Enforcer::Rubric { scope, criteria } => (scope.as_str(), criteria.as_slice()),
+        Enforcer::Rubric {
+            scope, criteria, ..
+        } => (scope.as_str(), criteria.as_slice()),
         _ => ("", &[][..]),
     };
     let category = rulebook.category_for(rule);

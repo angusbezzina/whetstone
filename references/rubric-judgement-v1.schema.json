@@ -61,9 +61,9 @@
     },
     "criteria": {
       "type": "array",
-      "minItems": 3,
+      "minItems": 1,
       "maxItems": 7,
-      "description": "Per-criterion judgements in 1-based rubric order. Each item requires concrete `reasoning` before the `answer` verdict.",
+      "description": "Per-criterion judgements in 1-based rubric order, one per criterion the rubric holds: three to seven, or fewer once criteria graduated into hard rules. Each item requires concrete `reasoning` before the `answer` verdict.",
       "items": {
         "type": "object",
         "additionalProperties": false,

@@ -329,6 +329,11 @@ fn packed_rule(book: &Rulebook, entry: &RuleEntry, keep: bool) -> PackedRule {
     for example in rule.all_examples_mut() {
         example.escaped = None;
     }
+    // A calibration measured one repository's changes. The criteria that
+    // graduated travel, since a rubric of one or two is read only with them.
+    if let crate::domain::Enforcer::Rubric { calibration, .. } = &mut rule.enforcer {
+        *calibration = None;
+    }
     rule.review_by = None;
     rule.review_note = None;
     if let Some(served) = book.principle_for(&entry.rule) {
@@ -339,7 +344,7 @@ fn packed_rule(book: &Rulebook, entry: &RuleEntry, keep: bool) -> PackedRule {
         rule.paths.clear();
         rule.when_flagged.unsure.clear();
         rule.exclude = rule.exclude.filter(Vec::is_empty);
-        for example in &mut rule.examples {
+        for example in rule.all_examples_mut() {
             example.path = None;
         }
     }

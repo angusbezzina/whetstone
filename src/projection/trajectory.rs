@@ -474,6 +474,36 @@ pub fn compute_all(
         .collect()
 }
 
+/// How many of a criterion's `anchors` were added after a version of the
+/// rulebook first held its question; `None` when no version does. A
+/// reworded question counts as a new criterion.
+pub fn added_since_asked(
+    rule_id: &str,
+    question: &str,
+    anchors: &[RuleExample],
+    versions: &[Option<Value>],
+) -> Option<usize> {
+    let first = versions.iter().rev().flatten().find_map(|book| {
+        find_rule(book, rule_id)?
+            .pointer("/enforcer/criteria")?
+            .as_array()?
+            .iter()
+            .find(|criterion| criterion["question"] == question)
+    })?;
+    let first = first["examples"].as_array().cloned().unwrap_or_default();
+    let count = anchors
+        .iter()
+        .filter(|anchor| {
+            !first.iter().any(|held| {
+                held["input"] == anchor.input
+                    && serde_json::to_value(anchor.expected)
+                        .is_ok_and(|expected| held["expected"] == expected)
+            })
+        })
+        .count();
+    Some(count)
+}
+
 /// The day since when a tolerate rule's count has not fallen: the day of the
 /// commit that last set its review date or, when no commit holds that date,
 /// `period_start`. `None` when the count has fallen since, when the rule is

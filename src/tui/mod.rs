@@ -2536,7 +2536,10 @@ impl App {
         };
         let note = match &mut def {
             ChangeDefinition::Rule {
-                enforcer: Enforcer::Rubric { scope, criteria },
+                enforcer:
+                    Enforcer::Rubric {
+                        scope, criteria, ..
+                    },
                 ..
             } => match mutate(scope, criteria) {
                 Ok(note) => note,

@@ -818,7 +818,10 @@ fn check(rule: &Rule) -> Check {
 }
 
 fn rubric_view(enforcer: &Enforcer) -> Option<RubricView> {
-    let Enforcer::Rubric { scope, criteria } = enforcer else {
+    let Enforcer::Rubric {
+        scope, criteria, ..
+    } = enforcer
+    else {
         return None;
     };
     Some(RubricView {

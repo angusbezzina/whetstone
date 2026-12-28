@@ -190,12 +190,14 @@ fn render_rule(
         escape(&rule.rationale),
     );
     match &rule.enforcer {
-        Enforcer::Rubric { scope, criteria } => {
+        Enforcer::Rubric {
+            scope, criteria, ..
+        } => {
             let _ = write!(
                 out,
-                "<dt>Judges</dt><dd>{} ({} criteria)</dd>",
+                "<dt>Judges</dt><dd>{} ({})</dd>",
                 escape(scope),
-                criteria.len()
+                crate::retire::counted(criteria.len(), "criterion", "criteria")
             );
         }
         _ => {

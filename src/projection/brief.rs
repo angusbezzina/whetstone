@@ -665,14 +665,16 @@ fn brief_rule(
         proof_allowance: rule.proof_allowance.clone(),
         mechanism,
         command,
-        enforcer: rule.enforcer.clone(),
+        enforcer: rule.enforcer.as_judged(),
         runs_at: super::runs_at(rule),
         mode: rule.mode.label(),
         covers: covered.to_vec(),
         chain: chain(book, rule),
         recheck: format!("wh check --rule {}", entry.id.as_str()),
         rubric: match &rule.enforcer {
-            Enforcer::Rubric { scope, criteria } => Some(BriefRubric {
+            Enforcer::Rubric {
+                scope, criteria, ..
+            } => Some(BriefRubric {
                 scope: scope.clone(),
                 criteria: criteria.clone(),
             }),
@@ -687,7 +689,10 @@ fn brief_judgement(
     covered: &[String],
 ) -> Option<BriefJudgement> {
     let rule = &entry.rule;
-    let Enforcer::Rubric { scope, criteria } = &rule.enforcer else {
+    let Enforcer::Rubric {
+        scope, criteria, ..
+    } = &rule.enforcer
+    else {
         return None;
     };
     let category = book.category_for(rule);

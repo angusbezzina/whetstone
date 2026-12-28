@@ -119,6 +119,28 @@ pub fn display(field: &str, value: &Value) -> Option<String> {
                     .join(", "),
             )
         }
+        Value::Object(object) if field == "enforcer" && object.contains_key("criteria") => {
+            let count = |key: &str| {
+                object
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len)
+            };
+            let mut text = format!(
+                "rubric: {}",
+                crate::retire::counted(count("criteria"), "criterion", "criteria")
+            );
+            if count("graduated") > 0 {
+                text.push_str(&format!(", {} graduated", count("graduated")));
+            }
+            if let Some(date) = object
+                .get("calibration")
+                .and_then(|calibration| calibration["date"].as_str())
+            {
+                text.push_str(&format!(", calibrated {date}"));
+            }
+            Some(text)
+        }
         Value::Object(object) if field == "enforcer" => {
             let kind = object.get("kind").and_then(Value::as_str).unwrap_or("?");
             let detail = ["tool", "command", "query"]

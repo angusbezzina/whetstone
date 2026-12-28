@@ -1050,6 +1050,13 @@ fn digest(rule: &RuleFile) -> Result<ContentDigest, RulebookError> {
     .map_err(|error| RulebookError::Invalid(domain_message(&error)))
 }
 
+/// The digest of what a rubric asks: its scope and criteria, and nothing
+/// else of the rule, so recording a calibration does not make it stale.
+pub fn criteria_digest(scope: &str, criteria: &[crate::domain::Criterion]) -> String {
+    let asked = serde_json::json!({"scope": scope, "criteria": criteria});
+    format!("sha256:{:x}", Sha256::digest(canonical_json(&asked)))
+}
+
 /// Canonical JSON: object keys sorted by their UTF-8 bytes, no insignificant
 /// whitespace, strings and numbers as serde_json writes them. Fields at their
 /// default are left out before this, so `"paths": []` and no paths are equal.

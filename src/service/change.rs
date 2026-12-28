@@ -74,6 +74,9 @@ fn respond(request: ChangeRequest) -> ServiceResponse {
         Err(error) => return unknown_response("change", request_id, error),
     };
     let root = layout.project_root();
+    if let Some(question) = super::rubric::misused(&request) {
+        return ask(request_id, question);
+    }
     if request.accept {
         return accept(root, request_id, &request, today);
     }
@@ -682,7 +685,7 @@ fn append_criterion(
     if criterion == 0 || criterion > criteria {
         return ask(
             request_id,
-            format!("{id} has {criteria} criteria, numbered 1 to {criteria}; --append-criterion {criterion} names none of them (wh explain {id})."),
+            format!("{id} has {}, numbered 1 to {criteria}; --append-criterion {criterion} names none of them (wh explain {id}).", crate::retire::counted(criteria, "criterion", "criteria")),
         );
     }
     let escaped = match escaped_in(root, spec) {
@@ -710,7 +713,7 @@ fn append_criterion(
                     input: lines.clone(),
                     expected,
                     reason: format!("{reason} ({side}, {spec}, {})", hunk.path),
-                    path: None,
+                    path: Some(hunk.path.clone()),
                     fixture: None,
                     escaped: Some(escaped.clone()),
                 },
@@ -1123,6 +1126,8 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
         request.source_prose.as_ref().map(|spec| format!("\0source-prose {spec}")),
         request.with_scripts.then(|| "\0with-scripts".to_string()),
         request.ratchet.then(|| "\0ratchet".to_string()),
+        request.graduate.as_ref().map(|spec| format!("\0graduate {spec}")),
+        request.calibration.as_ref().map(|file| format!("\0calibration {}", file.display())),
     ]
     .into_iter()
     .flatten()
@@ -1898,6 +1903,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         }
     };
     let hierarchy = request.hierarchy.as_deref().cloned().unwrap_or_default();
+    let mut graduation = None;
     let id = match kind {
         ChangeKind::Campaign => match campaign_of(request, &content, &hierarchy, &after) {
             Ok(entry) => {
@@ -1971,16 +1977,37 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             }
             if kind == ChangeKind::Rule {
                 let current = after.rules.iter().find(|entry| entry.id == id);
-                let entry = match rule_of(
-                    root,
-                    request,
-                    content,
-                    current.map(|entry| &entry.rule),
-                    &after,
-                ) {
-                    Ok(rule) => RuleEntry::new(id.clone(), rule),
+                let rule = match &request.calibration {
+                    Some(file) => Date::today().and_then(|today| {
+                        super::rubric::calibrated(file, id.as_str(), current, today)
+                    }),
+                    None => rule_of(
+                        root,
+                        request,
+                        content,
+                        current.map(|entry| &entry.rule),
+                        &after,
+                    ),
+                };
+                let moved = rule.and_then(|rule| match &request.graduate {
+                    Some(spec) => {
+                        let layout =
+                            ProjectLayout::resolve(root).map_err(|error| error.to_string())?;
+                        super::rubric::graduate(&layout, &after, &id, rule, spec)
+                            .map(|(rule, graduation)| (rule, Some(graduation)))
+                    }
+                    None => Ok((rule, None)),
+                });
+                let entry = match moved {
+                    Ok((rule, moved)) => {
+                        graduation = moved;
+                        RuleEntry::new(id.clone(), rule)
+                    }
                     Err(question) => return ask(request_id, question),
                 };
+                if let Some(graduation) = &graduation {
+                    graduation.apply(&mut after);
+                }
                 match entry {
                     Ok(entry) => {
                         after.rules.retain(|entry| entry.id != id);
@@ -2021,6 +2048,7 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
     if before
         .as_ref()
         .is_some_and(|book| entry_json(book, &id) == diff["after"] && !reinstated)
+        && graduation.is_none()
     {
         let mut response = ServiceResponse::new(
             request_id,
@@ -2056,7 +2084,8 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
         response.summary = format!("{} {}", probed.report.summary, response.summary);
     }
     let mut changes = field_changes(before.as_ref(), &after);
-    changes.retain(|change| change.id == id);
+    let rubric = graduation.as_ref().map(super::rubric::Graduation::rubric);
+    changes.retain(|change| change.id == id || Some(change.id.as_str()) == rubric);
     set_data(
         &mut response,
         json!({
@@ -2075,6 +2104,10 @@ fn edit(root: &Path, request_id: String, request: &ChangeRequest) -> ServiceResp
             "probes": probes_json(&probes),
         }),
     );
+    if let Some(graduation) = &graduation {
+        response.summary = format!("{} {}", graduation.line(&id), response.summary);
+        response.data["graduation"] = graduation.data(&id);
+    }
     if request.preview {
         if let (Some(limit), ChangeKind::Rule) = (request.history, kind) {
             if let Some(entry) = written.rules.iter().find(|entry| entry.id.as_str() == id) {
@@ -2573,8 +2606,9 @@ fn rule_of(
                     crate::domain::ExampleVerdict::Flag => "add-criterion-flag",
                 };
                 return Err(format!(
-                    "--{flag}: criterion {} is out of range for `{record_label}` (has {count} criteria, numbered 1 to {count}).",
-                    item.criterion
+                    "--{flag}: criterion {} is out of range for `{record_label}` (has {}, numbered 1 to {count}).",
+                    item.criterion,
+                    crate::retire::counted(count, "criterion", "criteria")
                 ));
             }
             let target = &mut criteria[item.criterion - 1];
@@ -2589,6 +2623,7 @@ fn rule_of(
             target.examples.push(item.example.clone());
         }
     }
+    super::rubric::kept(&mut enforcer, current)?;
     let paths = fields.paths.clone().unwrap_or(paths);
     let exclude = match fields.exclude.clone() {
         Some(given) => Some(exclusions_after(given, exclude.as_deref(), current)?),
@@ -3908,8 +3943,6 @@ fn superseded(
     (superseded, unproven)
 }
 
-/// The untracked files that only rules being withdrawn run or mention: what
-/// an import wrote and withdrawing leaves in place.
 /// The tolerate rules whose count an edit raised, as `id (held -> new)`.
 fn raised_counts(head: &Rulebook, current: &Rulebook) -> Vec<String> {
     current
@@ -3928,6 +3961,8 @@ fn raised_counts(head: &Rulebook, current: &Rulebook) -> Vec<String> {
         .collect()
 }
 
+/// The untracked files that only rules being withdrawn run or mention: what
+/// an import wrote and withdrawing leaves in place.
 fn untracked_after_withdraw(root: &Path, head: &Rulebook, current: &Rulebook) -> Vec<String> {
     let named = current
         .rules

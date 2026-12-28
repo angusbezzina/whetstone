@@ -303,6 +303,25 @@ pub(super) struct RuleFlags {
         help_heading = "Rubric"
     )]
     criterion_unsure: Vec<String>,
+    /// Move criterion N (1-based) of a rubric rule into the hard rule
+    /// --record-id names, which exists or is drafted by the same request.
+    /// The criterion's anchors that are source text (they name a path) join
+    /// the hard rule's examples, which must then prove it. The criterion
+    /// leaves the rubric, whose remaining ones are renumbered; the last one
+    /// to leave retires it.
+    #[arg(
+        long,
+        value_name = "RUBRIC=N",
+        conflicts_with_all = ["calibration", "append_examples", "append_criterion", "rubric_scope"],
+        help_heading = "Rubric"
+    )]
+    graduate: Option<String>,
+    /// Record how a judge compared with people on this rubric, from a JSON
+    /// file: judge, samples, criteria ({criterion, agree, disagree, flags,
+    /// flags_confirmed, unsure}, whole numbers) and optionally date and the
+    /// rule_digest that was judged. The host measures it; wh runs no judge.
+    #[arg(long, value_name = "FILE", help_heading = "Rubric")]
+    calibration: Option<std::path::PathBuf>,
     /// Append a pass example onto criterion N of an existing soft rubric, as
     /// `N=<input>` or `N=<input> — <reason>` (repeatable). Preserves existing
     /// criteria and examples.
@@ -781,7 +800,12 @@ fn rubric(
         let (index, text) = numbered(value, count, "criterion-unsure")?;
         criteria[index].unsure = Some(text);
     }
-    Ok(Enforcer::Rubric { scope, criteria })
+    Ok(Enforcer::Rubric {
+        scope,
+        criteria,
+        graduated: Vec::new(),
+        calibration: None,
+    })
 }
 
 /// Parse `N=<input>` or `N=<input> — <reason>` for appending onto an existing rubric's criterion N.
@@ -832,11 +856,14 @@ pub(super) struct TakenFlags {
     pub(super) from_diff: Option<String>,
     pub(super) append_examples: bool,
     pub(super) append_criterion: Option<usize>,
+    pub(super) graduate: Option<String>,
+    pub(super) calibration: Option<std::path::PathBuf>,
 }
 
 impl RuleFlags {
-    /// The template, its parameters, `from_diff`, `append_examples` and
-    /// `append_criterion`, taken out of the flags.
+    /// The template, its parameters, `from_diff`, `append_examples`,
+    /// `append_criterion`, `graduate` and `calibration`, taken out of the
+    /// flags.
     pub(super) fn take_template(&mut self) -> TakenFlags {
         TakenFlags {
             template: self.template.take(),
@@ -844,6 +871,8 @@ impl RuleFlags {
             from_diff: self.from_diff.take(),
             append_examples: std::mem::take(&mut self.append_examples),
             append_criterion: self.append_criterion.take(),
+            graduate: self.graduate.take(),
+            calibration: self.calibration.take(),
         }
     }
 

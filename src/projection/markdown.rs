@@ -443,9 +443,9 @@ fn render_rule(out: &mut String, rule: &RuleView, detail: bool) {
     if let Some(rubric) = &rule.rubric {
         let _ = writeln!(
             out,
-            "  - Rubric scope: {} ({} criteria)",
+            "  - Rubric scope: {} ({})",
             rubric.scope,
-            rubric.criteria.len()
+            crate::retire::counted(rubric.criteria.len(), "criterion", "criteria")
         );
         for (idx, criterion) in rubric.criteria.iter().enumerate() {
             let unsure = criterion

@@ -588,9 +588,14 @@ pub fn mechanism_label(rule: &Rule) -> (String, String) {
         Enforcer::Formatter { tool } => ("Formatter".into(), tool.clone()),
         Enforcer::Lint { tool, code } => ("Lint".into(), format!("{tool} ({code})")),
         Enforcer::Ast { query, .. } => ("AST query".into(), query.clone()),
-        Enforcer::Rubric { scope, criteria } => (
+        Enforcer::Rubric {
+            scope, criteria, ..
+        } => (
             "Rubric".into(),
-            format!("{scope} ({} criteria, judged by the host)", criteria.len()),
+            format!(
+                "{scope} ({}, judged by the host)",
+                crate::retire::counted(criteria.len(), "criterion", "criteria")
+            ),
         ),
     }
 }

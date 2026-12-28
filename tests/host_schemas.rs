@@ -88,7 +88,8 @@ fn rubric_judgement_schema_enforces_reasoning_before_verdict_and_aligns_with_rub
         schema["properties"]["schema"]["const"],
         json!("whetstone.rubric-judgement.v1")
     );
-    assert_eq!(schema["properties"]["criteria"]["minItems"], json!(3));
+    // A rubric whose criteria graduated is judged on the ones it has left.
+    assert_eq!(schema["properties"]["criteria"]["minItems"], json!(1));
     assert_eq!(schema["properties"]["criteria"]["maxItems"], json!(7));
 
     let crit_required: Vec<&str> = schema["properties"]["criteria"]["items"]["required"]

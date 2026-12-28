@@ -12,6 +12,7 @@ pub mod diff;
 pub mod markdown;
 pub mod pack;
 pub mod page;
+pub mod rubric;
 pub mod trajectory;
 
 use serde::Serialize;
