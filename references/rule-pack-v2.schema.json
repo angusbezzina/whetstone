@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/angusbezzina/whetstone/references/rule-pack-v2.schema.json",
   "title": "Whetstone rule pack",
-  "description": "Accepted rules and principles from one repository, with the files their commands run, for another repository to import as drafts. It is version 1 plus optional fields, each absent when empty, so whetstone.rule-pack.v1 packs are still read. The digest proves a pack is intact, not that it is trustworthy: a pack's commands run and its files arrive only with a person's consent.",
+  "description": "Accepted rules and principles from one repository, for another repository to import as drafts. The script and fixture files the rules need are carried only when the exporter asked for them (--with-scripts); otherwise those rules are left out. It is version 1 plus optional fields, each absent when empty, so whetstone.rule-pack.v1 packs are still read. The digest proves a pack is intact, not that it is trustworthy: a pack's commands run and its files arrive only with a person's consent.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "name", "version", "source", "digest", "rules"],

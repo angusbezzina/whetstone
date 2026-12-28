@@ -1,5 +1,5 @@
 //! Rule packs: a self-describing JSON file of accepted, mission-independent
-//! rules and principles, with the files their commands run, that another
+//! rules and principles, and the files they need when asked, that another
 //! repository imports as drafts.
 //!
 //! `pack_export` writes a pack from the committed rulebook and `pack_import`

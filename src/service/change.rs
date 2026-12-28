@@ -1069,6 +1069,7 @@ fn default_request_id(layout: &ProjectLayout, request: &ChangeRequest) -> String
             .and_then(|fields| fields.proof_allowance.as_ref())
             .map(|allowance| format!("\0unproven {allowance:?}")),
         request.source_prose.as_ref().map(|spec| format!("\0source-prose {spec}")),
+        request.with_scripts.then(|| "\0with-scripts".to_string()),
     ]
     .into_iter()
     .flatten()

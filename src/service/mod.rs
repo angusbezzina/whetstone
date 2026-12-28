@@ -530,6 +530,9 @@ pub struct ChangeRequest {
     pub only: Vec<String>,
     /// With `export_pack`: the rules that keep their repository paths.
     pub keep_paths: Vec<String>,
+    /// With `export_pack`: carry the script and fixture files the rules need;
+    /// without it those rules are left out.
+    pub with_scripts: bool,
     /// With `export_pack`: tracked files to carry beyond those a command names.
     pub with_files: Vec<String>,
     /// With `export_pack`: the pack's name.
